@@ -1,0 +1,36 @@
+{
+  "description": "initialize handshake (ACP protocol v1). The Swift client decodes these in S3; the engine test replays them.",
+  "engineVersion": "0.1.0",
+  "exchange": [
+    {
+      "send": {
+        "jsonrpc": "2.0",
+        "id": 0,
+        "method": "initialize",
+        "params": {
+          "protocolVersion": 1,
+          "clientCapabilities": { "fs": { "readTextFile": false, "writeTextFile": false }, "terminal": false },
+          "clientInfo": { "name": "rf-code-mac", "title": "RF Code", "version": "0.1.0" }
+        }
+      },
+      "expect": {
+        "jsonrpc": "2.0",
+        "id": 0,
+        "result": {
+          "protocolVersion": 1,
+          "agentCapabilities": {
+            "loadSession": false,
+            "promptCapabilities": { "image": false, "audio": false, "embeddedContext": false },
+            "mcpCapabilities": { "http": false, "sse": false }
+          },
+          "agentInfo": { "name": "rf-engine", "title": "RF Code Engine", "version": "0.1.0" },
+          "authMethods": []
+        }
+      }
+    },
+    {
+      "send": { "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": 1 } },
+      "expect": { "jsonrpc": "2.0", "id": 1, "error": { "code": -32600, "message": "Already initialized" } }
+    }
+  ]
+}
