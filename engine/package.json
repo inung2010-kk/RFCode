@@ -1,0 +1,20 @@
+{
+  "name": "rf-engine",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "start": "bun src/main.ts",
+    "test": "bun test",
+    "typecheck": "tsc --noEmit",
+    "build": "bun build src/main.ts --compile --minify --outfile dist/rf-engine",
+    "build:darwin-arm64": "bun build src/main.ts --compile --minify --target=bun-darwin-arm64 --outfile dist/darwin-arm64/rf-engine",
+    "build:darwin-x64": "bun build src/main.ts --compile --minify --target=bun-darwin-x64 --outfile dist/darwin-x64/rf-engine",
+    "build:windows-x64": "bun build src/main.ts --compile --minify --target=bun-windows-x64 --outfile dist/windows-x64/rf-engine.exe"
+  },
+  "devDependencies": {
+    "@types/bun": "1.4.2",
+    "typescript": "5.9.3"
+  }
+}
