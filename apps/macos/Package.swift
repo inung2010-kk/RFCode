@@ -14,6 +14,7 @@ let package = Package(
         .target(name: "RFCodeUI", dependencies: ["RFEngineKit"]),
         .executableTarget(name: "RFCodeApp", dependencies: ["RFCodeUI", "RFEngineKit"]),
         .testTarget(name: "RFCodeUITests", dependencies: ["RFCodeUI", "RFEngineKit"]),
+        .testTarget(name: "RFEngineKitTests", dependencies: ["RFEngineKit"]),
     ],
     swiftLanguageModes: [.v6]
 )
