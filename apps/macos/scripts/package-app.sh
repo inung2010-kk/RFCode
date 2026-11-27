@@ -58,11 +58,13 @@ xcrun xcstringstool compile Resources/Localizable.xcstrings --output-directory "
 
 # presets.json + SHA-256 check: added when the engine ships presets (method to be fixed with FORGE).
 
+# The only codesign call in this script (verify-bundle.sh --lint enforces it). Refuses --deep:
+# it would replace the engine's entitlements with the app's.
+sign_inner() { for a in "$@"; do [[ "$a" != --deep ]] || exit 70; done; codesign --force --options runtime --timestamp=none -s "$SIGN_ID" "$@"; }
+
 # Inside-out: engine first, then the app.
-codesign --force --options runtime --timestamp=none \
-    --entitlements packaging/rf-engine.entitlements -s "$SIGN_ID" "$APP/Contents/Helpers/rf-engine"
-codesign --force --options runtime --timestamp=none \
-    --entitlements packaging/RFCode.entitlements -s "$SIGN_ID" "$APP"
+sign_inner --entitlements packaging/rf-engine.entitlements "$APP/Contents/Helpers/rf-engine"
+sign_inner --entitlements packaging/RFCode.entitlements "$APP"
 
 BUNDLE_ID="$BUNDLE_ID" scripts/verify-bundle.sh "$APP"
 echo "built: $APP"

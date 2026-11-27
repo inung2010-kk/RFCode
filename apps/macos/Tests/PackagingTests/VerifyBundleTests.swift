@@ -84,13 +84,52 @@ import Testing
         #expect(try verify(#"plutil -replace LSMinimumSystemVersion -string 13.0 "$A/Contents/Info.plist"; codesign -f -o runtime -s - "$A" 2>/dev/null"#) == "verify-bundle: minimum macOS")
     }
 
-    @Test func packagingScriptNeverSignsDeep() throws {
+    /// GUARD (가)·(나): entitlements are an exact allow-list, so a deep re-sign or an extra key fails.
+    @Test func entitlementsAreAnExactAllowList() throws {
+        #expect(try verify(#"codesign -f --deep -o runtime -s - --entitlements packaging/RFCode.entitlements "$A" 2>/dev/null"#)
+            == "verify-bundle: engine entitlements:")  // output is trimmed
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let extra = dir.appendingPathComponent("extra.entitlements")
+        try PropertyListSerialization.data(fromPropertyList: ["com.apple.security.cs.allow-jit": true,
+            "com.apple.security.cs.allow-unsigned-executable-memory": true,
+            "com.apple.security.cs.disable-executable-page-protection": true], format: .xml, options: 0).write(to: extra)
+        #expect(try verify(engineEntitlements: extra.path).hasPrefix("verify-bundle: engine entitlements: com.apple.security.cs.allow-jit com.apple"))
+        #expect(try verify(#"codesign -f -o runtime -s - --entitlements packaging/rf-engine.entitlements "$A" 2>/dev/null"#)
+            == "verify-bundle: app entitlements: com.apple.security.cs.allow-jit")
+    }
+
+    /// GUARD (다): nothing extra in Helpers or MacOS, no symlinks anywhere.
+    @Test func noExtraFilesOrLinks() throws {
+        let resign = #"; codesign -f -o runtime -s - --entitlements packaging/RFCode.entitlements "$A" 2>/dev/null"#
+        #expect(try verify(#"cp "$A/Contents/Helpers/rf-engine" "$A/Contents/Helpers/other""# + resign).hasPrefix("verify-bundle: unexpected file in Helpers"))
+        #expect(try verify(#"cp /usr/bin/true "$A/Contents/MacOS/extra""# + resign).hasPrefix("verify-bundle: unexpected file in MacOS"))
+        #expect(try verify(#"mkdir -p "$A/Contents/Resources"; ln -s /etc "$A/Contents/Resources/l""#).hasPrefix("verify-bundle: symlink in bundle"))  // checked before signatures
+    }
+
+    func lint(_ text: String) throws -> Int32 {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".sh")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try text.write(to: file, atomically: true, encoding: .utf8)
+        return try run("scripts/verify-bundle.sh --lint '\(file.path)'")
+    }
+
+    @Test func packagingScriptPassesLint() throws {
         #expect(try run("scripts/verify-bundle.sh --lint scripts/package-app.sh") == 0)
-        let bad = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".sh")
-        defer { try? FileManager.default.removeItem(at: bad) }
-        try "codesign --force --deep -s - x.app\n".write(to: bad, atomically: true, encoding: .utf8)
-        #expect(try run("scripts/verify-bundle.sh --lint '\(bad.path)'") != 0)
-        try "# codesign --deep in a comment is fine\ncodesign --verify --deep x.app\n".write(to: bad, atomically: true, encoding: .utf8)
-        #expect(try run("scripts/verify-bundle.sh --lint '\(bad.path)'") == 0)
+    }
+
+    /// GUARD (라) 4 bypasses of the old line grep, plus --deep handed to sign_inner.
+    @Test(arguments: ["codesign --force \\\n    --deep -s - x.app\n",
+                      "codesign --force --deep -s - x.app  # --verify\n",
+                      "D=--deep; codesign $D -s - x.app\n",
+                      "codesign --force --deep -s - x.app && codesign --verify x.app\n",
+                      "sign_inner() { codesign --force -s - \"$@\"; }\nsign_inner --deep x.app\n"])
+    func lintRejects(_ script: String) throws {
+        #expect(try lint(script) != 0)
+    }
+
+    @Test func lintAllowsCommentsAndTheOneSigner() throws {
+        #expect(try lint("# codesign --deep in a comment is fine\nsign_inner() { codesign --force -s - \"$@\"; }\nsign_inner x.app\n") == 0)
     }
 }
