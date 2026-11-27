@@ -1,0 +1,18 @@
+{
+  "description": "Errors before and around initialize. Every reply is one JSON-RPC line on stdout.",
+  "engineVersion": "0.1.0",
+  "exchange": [
+    {
+      "send": { "jsonrpc": "2.0", "id": 1, "method": "session/new", "params": { "cwd": "/tmp/project" } },
+      "expect": { "jsonrpc": "2.0", "id": 1, "error": { "code": -32002, "message": "Not initialized" } }
+    },
+    {
+      "send": { "jsonrpc": "2.0", "id": 2, "method": "initialize", "params": {} },
+      "expect": { "jsonrpc": "2.0", "id": 2, "error": { "code": -32602, "message": "Invalid params" } }
+    },
+    {
+      "send": { "jsonrpc": "2.0", "method": "session/cancel", "params": {} },
+      "expect": null
+    }
+  ]
+}
