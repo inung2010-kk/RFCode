@@ -2,19 +2,11 @@ import SwiftUI
 
 /// Settings tabs in PRD §5-5 S7 order. Contents arrive in later PRs.
 public enum SettingsTab: String, CaseIterable, Identifiable, Sendable {
-    case connection, models, permissions, general, about
+    case connection = "Connection", models = "Models", permissions = "Permissions", general = "General", about = "About"
 
     public var id: String { rawValue }
-
-    public var titleKey: String {
-        switch self {
-        case .connection: "Connection"
-        case .models: "Models"
-        case .permissions: "Permissions"
-        case .general: "General"
-        case .about: "About"
-        }
-    }
+    /// String Catalog key (English source text).
+    public var titleKey: String { rawValue }
 
     public var systemImage: String {
         switch self {

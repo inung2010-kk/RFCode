@@ -18,12 +18,8 @@ public struct ShortcutSpec: Hashable, Sendable, CustomStringConvertible {
     }
 
     var keyboardShortcut: KeyboardShortcut {
-        var flags: EventModifiers = []
-        if modifiers.contains(.control) { flags.insert(.control) }
-        if modifiers.contains(.option) { flags.insert(.option) }
-        if modifiers.contains(.shift) { flags.insert(.shift) }
-        if modifiers.contains(.command) { flags.insert(.command) }
-        return KeyboardShortcut(KeyEquivalent(Character(key)), modifiers: flags)
+        let map: [Modifier: EventModifiers] = [.control: .control, .option: .option, .shift: .shift, .command: .command]
+        return KeyboardShortcut(KeyEquivalent(Character(key)), modifiers: EventModifiers(modifiers.compactMap { map[$0] }))
     }
 }
 
@@ -31,18 +27,12 @@ public struct ShortcutSpec: Hashable, Sendable, CustomStringConvertible {
 /// Quit, Close Window, Edit, Window, sidebar toggle) come from SwiftUI and are listed in
 /// `systemShortcuts` only so tests can check for collisions.
 public enum AppCommand: String, CaseIterable, Sendable {
-    case newSession
-    case openFolder
-    case stopResponse
+    case newSession = "New Session"
+    case openFolder = "Open Folder…"
+    case stopResponse = "Stop Response"
 
     /// String Catalog key (English source text).
-    public var titleKey: String {
-        switch self {
-        case .newSession: "New Session"
-        case .openFolder: "Open Folder…"
-        case .stopResponse: "Stop Response"
-        }
-    }
+    public var titleKey: String { rawValue }
 
     public var shortcut: ShortcutSpec {
         switch self {
