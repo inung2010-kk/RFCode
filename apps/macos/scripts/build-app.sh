@@ -39,6 +39,6 @@ codesign --force --sign - --timestamp=none "$APP"
 [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Contents/Info.plist")" == "$BUNDLE_ID" ]]
 [[ "$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$APP/Contents/Info.plist")" == "14.0" ]]
 [[ -x "$APP/Contents/MacOS/$EXECUTABLE" ]]
-! grep -q '__[A-Z_]*__' "$APP/Contents/Info.plist"
+if grep -q '__[A-Z_]*__' "$APP/Contents/Info.plist"; then echo "unreplaced placeholder in Info.plist" >&2; exit 1; fi
 codesign --verify --strict "$APP"
 echo "built: $APP"
