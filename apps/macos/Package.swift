@@ -15,6 +15,9 @@ let package = Package(
         .executableTarget(name: "RFCodeApp", dependencies: ["RFCodeUI", "RFEngineKit"]),
         .testTarget(name: "RFCodeUITests", dependencies: ["RFCodeUI", "RFEngineKit"]),
         .testTarget(name: "RFEngineKitTests", dependencies: ["RFEngineKit"]),
+        // Test-only engine stand-in (never shipped in release); package-app.sh --allow-stub.
+        .executableTarget(name: "rf-stub-engine", path: "TestSupport/rf-stub-engine"),
+        .testTarget(name: "PackagingTests"),
     ],
     swiftLanguageModes: [.v6]
 )
