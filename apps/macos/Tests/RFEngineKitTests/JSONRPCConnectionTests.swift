@@ -17,6 +17,13 @@ final class FakeEngine: Sendable {
     func send(_ text: String) { toApp.fileHandleForWriting.write(Data((text + "\n").utf8)) }
     func endOfFile() { try? toApp.fileHandleForWriting.close() }
 
+    /// Writes on a thread of its own (blocks while the app is not reading); stops at the first error.
+    func sendInBackground(_ data: Data) {
+        let handle = toApp.fileHandleForWriting
+        _ = fcntl(handle.fileDescriptor, F_SETNOSIGPIPE, 1)
+        Thread { try? handle.write(contentsOf: data) }.start()
+    }
+
     struct NoLine: Error {}
 
     /// Next line the app wrote, as a JSON object. Fails after 5 s without a byte (a missing reply
@@ -64,7 +71,7 @@ struct JSONRPCConnectionTests {
         let engine = await FakeEngine()
         let reply = Task { try await engine.connection.request(.listPresets, timeout: .milliseconds(50)) }
         let id = try engine.next()["id"] as! Int
-        Task { try await Task.sleep(for: .seconds(5)); reply.cancel() }  // no timeout fired -> Cancellation, fails
+        _ = Task { try await Task.sleep(for: .seconds(5)); reply.cancel() }  // no timeout fired -> Cancellation, fails
         await #expect(throws: ConnectionError.timeout) { try await reply.value }
         engine.send(#"{"jsonrpc":"2.0","id":\#(id),"result":1}"#)
         engine.send(#"{"jsonrpc":"2.0","id":999,"result":1}"#)
@@ -144,5 +151,58 @@ struct JSONRPCConnectionTests {
         let engine = await FakeEngine()
         try engine.fromApp.fileHandleForReading.close()
         await #expect(throws: ConnectionError.writeFailed(errno: EPIPE)) { try await engine.connection.request(.listPresets) }
+    }
+
+    // GUARD #6 HIGH-1: the engine not reading must not stall the actor (timeouts, receive, close).
+    static let big = String(repeating: "a", count: 200_000)  // > the 64 KB pipe buffer
+
+    @Test func engineNotReadingStillTimesOutAndStaysResponsive() async throws {
+        let engine = await FakeEngine()
+        let clock = ContinuousClock(), start = clock.now
+        await #expect(throws: ConnectionError.timeout) {
+            try await engine.connection.request(.listPresets, ["p": Self.big], timeout: .milliseconds(200))
+        }
+        #expect(clock.now - start < .seconds(2))
+        #expect(await engine.connection.closedBy == nil)  // actor answers while the writer is stuck
+    }
+
+    @Test func closeWhileEngineNotReadingFailsPending() async throws {
+        let engine = await FakeEngine()
+        let reply = Task { try await engine.connection.request(.prompt, ["p": Self.big]) }
+        try await settle()
+        await engine.connection.close()
+        await #expect(throws: ConnectionError.engineTerminated) { try await reply.value }
+    }
+
+    @Test func bothSidesWritingAMegabyteDoNotDeadlock() async throws {
+        let engine = await FakeEngine()
+        let update = #"{"jsonrpc":"2.0","method":"session/update","params":{"t":""# + String(repeating: "u", count: 1000) + "\"}}\n"
+        engine.sendInBackground(Data(String(repeating: update, count: 1000).utf8))
+        let reply = Task { try await engine.connection.request(.prompt, ["p": String(repeating: "b", count: 1 << 20)]) }
+        var received = 0
+        for await _ in engine.connection.notifications { received += 1; if received == 1000 { break } }
+        let id = try engine.next()["id"] as! Int  // the 1 MB request arrived whole
+        engine.send(#"{"jsonrpc":"2.0","id":\#(id),"result":1}"#)
+        #expect(try await reply.value == Data("1".utf8) && received == 1000)
+    }
+
+    // GUARD #6 MEDIUM-1: a slow consumer means every notification arrives or the connection closes.
+    @Test func notificationBacklogClosesInsteadOfDropping() async throws {
+        let engine = await FakeEngine()
+        engine.sendInBackground(Data(String(repeating: #"{"jsonrpc":"2.0","method":"session/update","params":{}}"# + "\n", count: 3000).utf8))
+        try await Task.sleep(for: .milliseconds(500))
+        var received = 0
+        for await _ in engine.connection.notifications { received += 1 }
+        #expect(await engine.connection.closedBy == .backlogFull && received == Limits.maxQueuedLines)
+        try? engine.toApp.fileHandleForReading.close()  // frees the background writer
+    }
+
+    @Test func unsentBytesOverTheCapCloseTheConnection() async throws {
+        let engine = await FakeEngine()  // never reads
+        let chunk = String(repeating: "c", count: Limits.maxLineBytes * 9 / 10)
+        let replies = (0..<3).map { _ in Task { try await engine.connection.request(.prompt, ["p": chunk]) } }
+        _ = Task { try await Task.sleep(for: .seconds(5)); replies.forEach { $0.cancel() } }  // no cap -> fails
+        for reply in replies { await #expect(throws: ConnectionError.backlogFull) { try await reply.value } }
+        #expect(await engine.connection.closedBy == .backlogFull)
     }
 }

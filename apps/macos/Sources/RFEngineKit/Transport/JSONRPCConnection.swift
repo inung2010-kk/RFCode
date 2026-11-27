@@ -1,7 +1,8 @@
 import Foundation
 
 package enum ConnectionError: Error, Equatable {
-    case timeout, engineTerminated, lineTooLong, protocolViolation, writeFailed(errno: Int32)
+    /// backlogFull: a bounded queue overflowed; close, never drop silently (like a broken line, §9.1-4).
+    case timeout, engineTerminated, lineTooLong, protocolViolation, backlogFull, writeFailed(errno: Int32)
     case remote(code: Int, message: String)
 }
 
@@ -44,8 +45,9 @@ extension NSLock {
 }
 
 /// One engine run (one generation). Line-delimited JSON-RPC over two fds; ids count from 1.
-/// Ends on EOF, an over-long or malformed line, a write error or `close`: then every pending request
-/// fails, every responder goes dead and `notifications` finishes. Never reused: restart = new object.
+/// Ends on EOF, an over-long or malformed line, a write error, a full backlog or `close`: then every
+/// pending request fails, every responder goes dead and both streams finish. Never reused: restart =
+/// new object. Writes go through `LineWriter`, so the actor never blocks on the engine.
 package actor JSONRPCConnection {
     package let generation: Int
     package nonisolated let notifications: AsyncStream<(IncomingNotification, Data?)>
@@ -53,27 +55,27 @@ package actor JSONRPCConnection {
     package private(set) var droppedResponses = 0, unknownNotifications: [String: Int] = [:]
     package private(set) var closedBy: ConnectionError?
 
-    private let writeFD: Int32
+    private let writer: LineWriter
     private let reader: PipeReader
     private let abandonResults: [IncomingMethod: Data]
     private let notify: AsyncStream<(IncomingNotification, Data?)>.Continuation
     private let incoming: AsyncStream<IncomingRequest>.Continuation
     private var nextID = 1
-    private var pending: [Int: CheckedContinuation<Data, Error>] = [:]
+    private var pending: [Int: (continuation: CheckedContinuation<Data, Error>, timer: Task<Void, Never>?)] = [:]
 
     /// `abandonResults`: raw JSON result sent for a responder dropped unanswered.
     package init(readFD: Int32, writeFD: Int32, generation: Int, abandonResults: [IncomingMethod: Data] = [:],
                  reader: PipeReader? = nil) {
-        _ = fcntl(writeFD, F_SETNOSIGPIPE, 1)  // a dead engine gives EPIPE, not a SIGPIPE that kills the app
-        self.writeFD = writeFD
+        writer = LineWriter(fd: writeFD)
         self.generation = generation
         self.abandonResults = abandonResults
         self.reader = reader ?? PipeReader(fd: readFD)
-        (notifications, notify) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(Limits.maxQueuedLines))
-        (requests, incoming) = AsyncStream.makeStream()
+        (notifications, notify) = AsyncStream.makeStream(bufferingPolicy: .bufferingOldest(Limits.maxQueuedLines))
+        (requests, incoming) = AsyncStream.makeStream(bufferingPolicy: .bufferingOldest(Limits.maxQueuedRequests))
     }
 
     package func start() {
+        writer.start { [weak self] failure in Task { await self?.close(.writeFailed(errno: failure)) } }
         let lines = reader.lines()
         Task { [reader] in
             do {
@@ -95,12 +97,13 @@ package actor JSONRPCConnection {
         let id = nextID
         nextID += 1
         let line = try JSONRPCMessage.line(RequestEnvelope(id: id, method: method.rawValue, params: params))
-        if let limit = timeout ?? method.defaultTimeout {
-            Task { try? await Task.sleep(for: limit); fail(id, ConnectionError.timeout) }
-        }
+        let limit = timeout ?? method.defaultTimeout
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                pending[id] = continuation
+                let timer = limit.map { limit in
+                    Task { try? await Task.sleep(for: limit); if !Task.isCancelled { fail(id, ConnectionError.timeout) } }
+                }
+                pending[id] = (continuation, timer)
                 write(line)
             }
         } onCancel: {
@@ -117,7 +120,8 @@ package actor JSONRPCConnection {
         guard closedBy == nil else { return }
         closedBy = reason
         reader.stop()
-        for continuation in pending.values { continuation.resume(throwing: reason) }
+        writer.stop()
+        for entry in pending.values { entry.timer?.cancel(); entry.continuation.resume(throwing: reason) }
         pending.removeAll()
         notify.finish()
         incoming.finish()
@@ -139,7 +143,14 @@ package actor JSONRPCConnection {
     }
 
     private func fail(_ id: Int, _ error: any Error) {
-        pending.removeValue(forKey: id)?.resume(throwing: error)
+        settle(id)?.resume(throwing: error)
+    }
+
+    /// Takes the pending request and stops its timer (no sleeping timers pile up).
+    private func settle(_ id: Int?) -> CheckedContinuation<Data, Error>? {
+        guard let id, let entry = pending.removeValue(forKey: id) else { return nil }
+        entry.timer?.cancel()
+        return entry.continuation
     }
 
     /// false = connection closed (stop reading).
@@ -151,18 +162,21 @@ package actor JSONRPCConnection {
         }
         switch message {
         case .response(let id, let result):
-            if let continuation = id.flatMap({ pending.removeValue(forKey: $0) }) { continuation.resume(returning: result) }
+            if let continuation = settle(id) { continuation.resume(returning: result) }
             else { droppedResponses += 1 }
         case .error(let id, let code, let text):
-            if let continuation = id.flatMap({ pending.removeValue(forKey: $0) }) {
+            if let continuation = settle(id) {
                 continuation.resume(throwing: ConnectionError.remote(code: code, message: text))
             } else { droppedResponses += 1 }
         case .notification(let method, let params):
-            if let known = IncomingNotification(rawValue: method) { notify.yield((known, params)) }
-            else { unknownNotifications[method, default: 0] += 1 }
+            guard let known = IncomingNotification(rawValue: method) else { unknownNotifications[method, default: 0] += 1; break }
+            if case .dropped = notify.yield((known, params)) { close(.backlogFull) }
         case .request(let id, let method, let params):
             if let known = IncomingMethod(rawValue: method) {
-                incoming.yield(IncomingRequest(method: known, params: params, responder: Responder(self, generation, id, known)))
+                if case .dropped = incoming.yield(IncomingRequest(method: known, params: params,
+                                                                  responder: Responder(self, generation, id, known))) {
+                    close(.backlogFull)
+                }
             } else if let line = try? JSONRPCMessage.line(ErrorEnvelope(id: id, error: .init(code: -32601, message: "Method not found"))) {
                 write(line)
             }
@@ -170,18 +184,9 @@ package actor JSONRPCConnection {
         return closedBy == nil
     }
 
-    /// Whole line or close: write(2) loop, EINTR retried, EPIPE/other errors close the connection.
+    /// Queued for the writer thread; past `Limits.maxQueuedWriteBytes` unsent, the connection closes.
     private func write(_ line: Data) {
         guard closedBy == nil else { return }
-        let failure: Int32? = line.withUnsafeBytes { bytes in
-            var offset = 0
-            while offset < bytes.count {
-                let count = Darwin.write(writeFD, bytes.baseAddress! + offset, bytes.count - offset)
-                if count < 0 { if errno == EINTR { continue }; return errno }
-                offset += count
-            }
-            return nil
-        }
-        if let failure { close(.writeFailed(errno: failure)) }
+        if !writer.enqueue(line) { close(.backlogFull) }
     }
 }
