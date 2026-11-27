@@ -1,0 +1,17 @@
+{
+  "CFBundleDevelopmentRegion": "en",
+  "CFBundleDisplayName": "__APP_NAME__",
+  "CFBundleExecutable": "__EXECUTABLE__",
+  "CFBundleIdentifier": "__BUNDLE_ID__",
+  "CFBundleInfoDictionaryVersion": "6.0",
+  "CFBundleLocalizations": ["en"],
+  "CFBundleName": "__APP_NAME__",
+  "CFBundlePackageType": "APPL",
+  "CFBundleShortVersionString": "__VERSION__",
+  "CFBundleVersion": "__BUILD__",
+  "LSApplicationCategoryType": "public.app-category.developer-tools",
+  "LSMinimumSystemVersion": "14.0",
+  "NSHighResolutionCapable": true,
+  "NSHumanReadableCopyright": "Copyright (c) 2026 Road Financial. MIT License.",
+  "NSPrincipalClass": "NSApplication"
+}

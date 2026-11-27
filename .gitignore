@@ -6,3 +6,4 @@ dist/
 *.xcuserstate
 xcuserdata/
 .env*
+apps/macos/build/

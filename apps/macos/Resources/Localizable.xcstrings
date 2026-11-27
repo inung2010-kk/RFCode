@@ -1,0 +1,18 @@
+{
+  "sourceLanguage" : "en",
+  "strings" : {
+    "About" : {},
+    "Connection" : {},
+    "General" : {},
+    "Models" : {},
+    "New Session" : {},
+    "No Sessions" : {},
+    "Open a Folder to Start" : {},
+    "Open Folder…" : {},
+    "Permissions" : {},
+    "RF Code works inside a folder you trust." : {},
+    "Session" : {},
+    "Stop Response" : {}
+  },
+  "version" : "1.0"
+}
