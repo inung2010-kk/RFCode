@@ -40,12 +40,12 @@ describe("rf-engine over stdio", () => {
 // Contract files the Swift side decodes in S3 (§2.5). The engine must produce exactly these replies.
 describe("protocol-examples", () => {
   for (const name of readdirSync(EXAMPLES).filter((f) => f.endsWith(".json"))) {
-    test(name, () => {
+    test(name, async () => {
       const ex = JSON.parse(readFileSync(join(EXAMPLES, name), "utf8"));
       const c = new Connection(ex.engineVersion);
       let last: unknown = null;
       for (const step of ex.exchange) {
-        const out = c.handle(new TextEncoder().encode(JSON.stringify(step.send)));
+        const out = await c.handle(new TextEncoder().encode(JSON.stringify(step.send)));
         last = out === null ? null : JSON.parse(out);
         expect(last).toEqual(step.expect);
       }

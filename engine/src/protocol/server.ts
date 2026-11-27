@@ -1,10 +1,11 @@
 import { initializeResult, readInitializeParams } from "./acp";
 import { encodeError, encodeResult, ErrorCode, parseLine, type Id } from "./jsonrpc";
 
-type Handler = (params: unknown) => unknown;
+/** Handlers may be async; the reply waits for the result instead of serializing a Promise (GUARD #3 LOW-2). */
+type Handler = (params: unknown) => unknown | Promise<unknown>;
 
 /**
- * Dispatches one connection's messages. Pure: takes a line, returns the text to write (or nothing),
+ * Dispatches one connection's messages: takes a line, resolves to the text to write (or nothing),
  * so the stdio loop in main.ts stays a few lines and everything here is unit-tested.
  */
 export class Connection {
@@ -22,7 +23,7 @@ export class Connection {
     this.methods.set(method, handler);
   }
 
-  handle(line: Uint8Array): string | null {
+  async handle(line: Uint8Array): Promise<string | null> {
     const msg = parseLine(line);
     switch (msg.kind) {
       case "invalid":
@@ -40,7 +41,7 @@ export class Connection {
     }
   }
 
-  private request(id: Id, method: string, params: unknown): string {
+  private async request(id: Id, method: string, params: unknown): Promise<string> {
     if (method === "initialize") {
       if (this.initialized) return encodeError(id, ErrorCode.InvalidRequest, "Already initialized");
       if (!readInitializeParams(params)) return encodeError(id, ErrorCode.InvalidParams, "Invalid params");
@@ -51,7 +52,7 @@ export class Connection {
     const handler = this.methods.get(method);
     if (!handler) return encodeError(id, ErrorCode.MethodNotFound, "Method not found");
     try {
-      return encodeResult(id, handler(params) ?? null);
+      return encodeResult(id, (await handler(params)) ?? null);
     } catch {
       // The reason stays out of the reply: handler errors may carry paths or provider text.
       this.diag(`handler failed: ${method.slice(0, 64)}`);
