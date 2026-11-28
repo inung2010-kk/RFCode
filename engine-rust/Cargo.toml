@@ -2,7 +2,7 @@
 name = "rf-engine"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.80"
+rust-version = "1.82"
 license = "MIT"
 publish = false
 description = "RF Code agent engine: line-delimited JSON-RPC (ACP v1) over stdio"
@@ -10,6 +10,7 @@ description = "RF Code agent engine: line-delimited JSON-RPC (ACP v1) over stdio
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+tokio = { version = "1", default-features = false, features = ["rt", "io-std", "io-util", "sync", "time", "macros"] }
 
 [lints.rust]
 unsafe_code = "forbid"
