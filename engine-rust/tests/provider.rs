@@ -1,0 +1,142 @@
+// OpenAI Chat Completions stream decoding (RF-ENGINE-ARCH §3.6). Synthetic streams only: no network,
+// no real provider output copied. Each stream is also fed split at every byte, since sockets cut anywhere.
+
+use rf_engine::provider::{Delta, Stream, StreamError, MAX_EVENT_BYTES, MAX_TOOL_ARGS_BYTES};
+// SSE framing itself (cuts, CRLF, BOM, limits) is tested in tests/sse.rs.
+
+fn all(chunks: &[&[u8]]) -> (Vec<Delta>, Result<(), StreamError>) {
+    let mut s = Stream::new();
+    let mut out = vec![];
+    for c in chunks {
+        match s.push(c) {
+            Ok(d) => out.extend(d),
+            Err(e) => return (out, Err(e)),
+        }
+    }
+    (out, s.finish())
+}
+
+fn every_split(stream: &[u8]) -> (Vec<Delta>, Result<(), StreamError>) {
+    let whole = all(&[stream]);
+    for cut in 0..=stream.len() {
+        assert_eq!(all(&[&stream[..cut], &stream[cut..]]), whole, "cut at {cut}");
+    }
+    let bytes: Vec<&[u8]> = stream.chunks(1).collect();
+    assert_eq!(all(&bytes), whole, "byte by byte");
+    whole
+}
+
+const TEXT: &str = concat!(
+    ": keep-alive\n\n",
+    "data: {\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"\"}}]}\n\n",
+    "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"안녕\"}}]}\n\n",
+    "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\" 🙂\"}}]}\n\n",
+    "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+    "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":3}}\n\n",
+    "data: [DONE]\n\n",
+);
+
+fn text_deltas() -> Vec<Delta> {
+    vec![
+        Delta::Text("안녕".into()),
+        Delta::Text(" 🙂".into()),
+        Delta::Finish("stop".into()),
+        Delta::Usage { input: 12, output: 3 },
+        Delta::Done,
+    ]
+}
+
+#[test]
+fn text_stream_survives_any_split_including_inside_utf8() {
+    assert_eq!(every_split(TEXT.as_bytes()), (text_deltas(), Ok(())));
+}
+
+#[test]
+fn tool_call_pieces_keep_index_id_name_and_args() {
+    let s = concat!(
+        "data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"\"}}]}}]}\n\n",
+        "data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"{\\\"path\\\":\"}}]}}]}\n\n",
+        "data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":1,\"id\":\"c2\",\"function\":{\"name\":\"glob\"}}]}}]}\n\n",
+        "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
+        "data: [DONE]\n\n",
+    );
+    let tc = |index, id: Option<&str>, name: Option<&str>, args: &str| Delta::ToolCall {
+        index,
+        id: id.map(Into::into),
+        name: name.map(Into::into),
+        args: args.into(),
+    };
+    let want = vec![
+        tc(0, Some("c1"), Some("read"), ""),
+        tc(0, None, None, "{\"path\":"),
+        tc(1, Some("c2"), Some("glob"), ""),
+        Delta::Finish("tool_calls".into()),
+        Delta::Done,
+    ];
+    assert_eq!(every_split(s.as_bytes()), (want, Ok(())));
+}
+
+#[test]
+fn other_choices_are_not_shown() {
+    let s = "data: {\"choices\":[{\"index\":1,\"delta\":{\"content\":\"x\"}},{\"index\":0,\"delta\":{\"content\":\"y\"}}]}\n\ndata: [DONE]\n\n";
+    assert_eq!(all(&[s.as_bytes()]).0, vec![Delta::Text("y".into()), Delta::Done]);
+}
+
+#[test]
+fn stream_error_keeps_only_a_short_code_never_the_provider_text() {
+    let s = "data: {\"error\":{\"message\":\"secret detail sk-test-0000 /Users/x\",\"code\":\"rate_limit_exceeded\"}}\n\ndata: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"late\"}}]}\n\n";
+    let (d, end) = every_split(s.as_bytes());
+    assert_eq!(d, vec![Delta::Error { code: Some("rate_limit_exceeded".into()) }]);
+    assert_eq!(end, Ok(()));
+    assert!(!format!("{d:?}").contains("secret"));
+    let numeric = "data: {\"error\":{\"message\":\"m\",\"code\":429}}\n\n";
+    assert_eq!(all(&[numeric.as_bytes()]).0, vec![Delta::Error { code: Some("429".into()) }]);
+}
+
+#[test]
+fn nothing_after_done_is_read() {
+    let s = "data: [DONE]\n\ndata: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"x\"}}]}\n\ngarbage\n\n";
+    assert_eq!(every_split(s.as_bytes()), (vec![Delta::Done], Ok(())));
+}
+
+#[test]
+fn cut_connection_is_truncated_unless_a_finish_reason_came() {
+    let cut = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"a\"}}]}\n\ndata: {\"choi";
+    assert_eq!(all(&[cut.as_bytes()]), (vec![Delta::Text("a".into())], Err(StreamError::Truncated)));
+    let finished = "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"length\"}]}\n\n";
+    assert_eq!(all(&[finished.as_bytes()]), (vec![Delta::Finish("length".into())], Ok(())));
+    // An event with no blank line after it is not dispatched (SSE rule).
+    let undispatched = "data: [DONE]";
+    assert_eq!(all(&[undispatched.as_bytes()]), (vec![], Err(StreamError::Truncated)));
+}
+
+#[test]
+fn bad_payload_is_an_error_and_stops_the_stream() {
+    let s = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"a\"}}]}\n\ndata: not json\n\n";
+    let mut st = Stream::new();
+    assert_eq!(st.push(s.as_bytes()), Err(StreamError::BadChunk));
+    assert_eq!(st.push(b"data: [DONE]\n\n"), Ok(vec![]));
+    let bad_utf8 = b"data: \xff\xfe\n\n";
+    assert_eq!(all(&[bad_utf8]).1, Err(StreamError::BadChunk));
+    let huge = format!("data: {}\n", "x".repeat(MAX_EVENT_BYTES + 1));
+    assert_eq!(all(&[huge.as_bytes()]).1, Err(StreamError::EventTooLong));
+}
+
+#[test]
+fn tool_call_limits() {
+    let at = |i: usize| {
+        format!(
+            "data: {{\"choices\":[{{\"index\":0,\"delta\":{{\"tool_calls\":[{{\"index\":{i},\"id\":\"c\"}}]}}}}]}}\n\n"
+        )
+    };
+    assert!(all(&[at(63).as_bytes()]).0.len() == 1);
+    assert_eq!(all(&[at(64).as_bytes()]).1, Err(StreamError::TooManyToolCalls));
+    let piece = "x".repeat(512 * 1024);
+    let args = format!("data: {{\"choices\":[{{\"index\":0,\"delta\":{{\"tool_calls\":[{{\"index\":0,\"function\":{{\"arguments\":\"{piece}\"}}}}]}}}}]}}\n\n");
+    let mut st = Stream::new();
+    assert!(st.push(args.as_bytes()).is_ok());
+    assert!(st.push(args.as_bytes()).is_ok()); // exactly 1 MiB
+    assert!(MAX_TOOL_ARGS_BYTES == 2 * piece.len());
+    let one_more = "data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"y\"}}]}}]}\n\n";
+    assert_eq!(st.push(one_more.as_bytes()), Err(StreamError::ToolArgsTooLong));
+}
