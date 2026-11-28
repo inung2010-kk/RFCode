@@ -93,12 +93,12 @@ engine-rust/
 - 비동기 실행기: tokio, `current_thread` 런타임. 취소, 자식 프로세스, 공급자 HTTP 스트림, 시간 제한이 동시에 돌기 때문에 필요하다. 사용 기능은 필요한 것만 켠다(`rt`, `io-std`, `io-util`, `process`, `sync`, `time`, `macros`). 키체인 같은 막히는 호출은 `spawn_blocking`으로 돌린다. 기능 목록은 R1·R2에서 확정한다.
 - 작업 셋:
   - reader: stdin을 읽어 LineFramer(8 MiB)로 자르고 파싱한다. 제어 메시지(`session/cancel` 알림, 엔진이 보낸 요청에 대한 응답, 즉 승인 결과)는 큐를 거치지 않고 바로 처리한다(취소 토큰 켜기, oneshot 채우기). 나머지 요청은 dispatcher 큐로 보낸다.
-  - dispatcher: 요청마다 작업을 띄운다. 동시에 처리하는 요청 수에 상한을 둔다(32 [추정]).
-  - writer: stdout을 가진 유일한 작업이다. 크기 제한 있는 채널(64 메시지 [추정])로 메시지를 받아 쓰고 flush한다.
+  - dispatcher: 요청마다 작업을 띄운다. 동시에 처리하는 요청 수에 상한을 둔다(32 [추정, T1]).
+  - writer: stdout을 가진 유일한 작업이다. 크기 제한 있는 채널(64 메시지 [추정, T2])로 메시지를 받아 쓰고 flush한다.
 - 불변식 (GUARD 회귀 사례에 대응)
   - I1 양방향 쓰기 교착 없음: reader는 stdout에 쓰지 않는다. reader가 멈추는 경우는 요청 상한이 찼을 때뿐이다. 클라이언트가 stdout을 계속 읽는 한 진행이 보장된다. 시험: 클라이언트가 stdout을 읽지 않고 요청 1만 개를 보낸 뒤 읽기 시작해도 모든 응답이 오고, 엔진 메모리는 줄 상한 × 채널 용량을 넘지 않는다.
   - I2 알림 무음 누락 없음: 출력 채널에는 `send().await`만 쓴다. `try_send`처럼 버릴 수 있는 호출은 쓰지 않는다(clippy `disallowed_methods`로 막음). 쓰기 실패는 버리지 않고 종료 경로로 보낸다. 시험: 느린 클라이언트에게 알림 1만 개를 보내도 개수와 순서가 그대로다.
-  - I3 writer 종료 뒤 fd 처리: fd 1은 writer만 쓴다. `print!`·`println!`·`dbg!`는 clippy `disallowed_macros`로 막고, 진단은 stderr 전용 함수로만 쓴다. 종료 순서는 다음과 같다: 입력 종료 → 새 요청 거절 → 진행 중 작업 취소(2초 [추정]) → 자식 프로세스 그룹 종료 → writer가 채널을 비우고 flush → writer 작업 join → 프로세스 종료. fd 1을 직접 닫지 않는다. 종료 전에 writer가 끝났는지 확인한다.
+  - I3 writer 종료 뒤 fd 처리: fd 1은 writer만 쓴다. `print!`·`println!`·`dbg!`는 clippy `print_stdout`·`dbg_macro` deny로 막고(#8 Cargo.toml에 있음), 진단은 stderr 전용 함수로만 쓴다. 종료 순서는 다음과 같다: 입력 종료 → 새 요청 거절 → 진행 중 작업 취소(2초 [추정, T3]) → 자식 프로세스 그룹 종료 → writer가 채널을 비우고 flush → writer 작업 join → 프로세스 종료. fd 1을 직접 닫지 않는다. 종료 전에 writer가 끝났는지 확인한다.
 - stdout이 EPIPE이면 상대가 사라진 것으로 보고 stdin EOF와 같은 종료 경로를 탄다. exit 0, stderr 한 줄. Rust 표준 라이브러리는 SIGPIPE를 무시로 두므로 쓰기는 에러로 돌아온다.
 - panic: release profile은 `panic = "abort"`. 처리기 실패는 `Result`로 `-32603`을 만든다. panic은 버그로 보고 엔진을 멈춘다. 앱은 자동으로 재기동하지 않는다(설계 LOW-2). 진행 중이던 승인은 앱 쪽에서 거절로 처리한다(S2b).
 
@@ -106,7 +106,7 @@ engine-rust/
 
 - 프롬프트 하나에 취소 토큰 하나를 둔다. `session/cancel`이 오면 토큰을 켠다. 토큰이 켜지면 하위 작업이 차례로 끝난다.
   - 공급자 HTTP 스트림: 해당 future를 버리면 연결이 닫힌다.
-  - 도구 프로세스: 프로세스 그룹에 SIGTERM, 2초 [추정] 뒤 SIGKILL(설계 E9).
+  - 도구 프로세스: 프로세스 그룹에 SIGTERM, 2초 [추정, T4] 뒤 SIGKILL(설계 E9).
   - 대기 중인 승인: 거절로 끝낸다. 취소 뒤에 도착한 승인 응답은 버린다(id 대응 표에서 지움).
 - 프롬프트 응답은 ACP `stopReason: "cancelled"`. 필드 이름은 ACP 현재 버전으로 [확인 필요](S2 계획 §10과 같은 미확인 항목).
 - 시험: 취소 뒤 그 프롬프트의 `session/update`가 더 나오지 않는다. 자식 프로세스와 그 자손이 모두 사라진다.
@@ -180,7 +180,7 @@ engine-rust/
 
 - Bun 제거 PR 조건: 모든 행의 Rust 열이 병합됐고, GUARD가 승인했고, 앱 기본 엔진이 Rust로 바뀐 뒤 통합 시험이 통과했을 것.
 
-## 10. PR 순서 (각 400줄 이하 [추정])
+## 10. PR 순서 (각 400줄 이하, 줄 수는 [추정, T5])
 
 1. R1 FORGE: #8(R1a 골격·줄 분리)과 #9(R1b stdio·initialize·계약 시험). 열린 PR, GUARD 검토 대기. `edge-cases.json`(C1~C3)이 빠져 있으면 R1c 또는 R2에 넣는다.
 2. R2 FORGE: stdio 루프(reader·dispatcher·writer), I1~I3 시험, 8 MiB→exit 2, EOF·EPIPE→exit 0.
@@ -192,6 +192,28 @@ engine-rust/
 
 - 확인함: main e072e6e의 Bun 엔진 동작(§3.1은 `engine/src/protocol/*.ts`와 fixture를 읽고 정리), 패키징·검사 스크립트의 `allow-jit`·`__bun` 의존, 로컬 rustc·cargo 1.99.1, §4.4 실측 2건.
 - 미확인: Rust release 바이너리의 크기·시작 시간·메모리(BUILD), 빈 권한 목록에서 hardened runtime·공증 통과(B1, 공증은 회사 인증서가 필요해 지금은 하지 않음), 키체인 crate 선택, ACP 취소 필드 이름, Windows 타깃 빌드 가능 여부, tokio 기능 목록.
+
+### 11.1 [추정]·[확인 필요] 항목의 확인 방법
+
+값은 상수 파일 한 곳에 둔다(`src/limits.rs` 제안, 설계 §9.1 결정 8과 같은 방식). 실측 결과는 해당 PR 본문에 명령·조건·결과로 남기고, 이 표의 "결과" 칸을 후속 문서 PR로 채운다.
+
+| # | 항목 | 확인 방법(통과 기준) | 담당·시점 | 결과 |
+|---|---|---|---|---|
+| T1 | 동시 요청 상한 32 | stdio 시험으로 느린 처리기 요청 100개를 보낸다. 33번째부터 reader가 멈추고, 응답이 나가면 다시 진행하는지 본다. 앱의 실제 최대 동시 요청 수(S2a `EngineConnection` pending 수)보다 크면 통과 | FORGE R2, SWIFT 값 회신 | 미측정 |
+| T2 | 출력 채널 64 | I1·I2 시험(알림 1만 개, 느린 클라이언트)에서 순서·개수가 같고, 엔진 RSS 증가가 8 MiB × 64 이하인지 본다(`/usr/bin/time -l` 최대 RSS) | FORGE R2 | 미측정 |
+| T3 | 종료 시 취소 대기 2초 | 취소에 응하지 않는 가짜 처리기로 stdin을 닫는다. 2초 ±0.2초 안에 exit 0이고, writer flush 뒤 끝나는지 본다. 앱 종료 대기(S2 계획 3초)보다 짧아야 함 | FORGE R2, SWIFT S2b 대조 | 미측정 |
+| T4 | SIGTERM→SIGKILL 2초 | SIGTERM을 무시하는 자식(`trap '' TERM; sleep 60`)과 그 손자를 띄운다. 2초 뒤 그룹 전체가 사라지고 좀비가 없는지 본다(`ps -g <pgid>` 0줄) | FORGE2 E9 | 미측정 |
+| T5 | PR당 400줄 | PR마다 `git diff --stat origin/main...HEAD`로 센다. Cargo.lock·생성 fixture는 따로 적는다(#8 방식) | PR 작성자 | PR마다 |
+| C3 | Swift가 짝 없는 서러게이트 escape를 안 만듦 | S2a 시험: `JSONEncoder`로 `"\u{D800}"`을 담을 수 없음(Swift String이 거부) + 실제 출력 바이트에 `\ud8`가 0건 | SWIFT S2a | 미측정 |
+| K1 | 키체인 crate(`security-framework`) | crates.io 페이지에서 라이선스·최근 릴리스·`unsafe` 노출 여부를 확인한다. 개발 서명 빌드에서 add→copy→delete 시험 1회(합성 값만) | FORGE2 E13 | 미확인 |
+| K2 | data protection keychain 1차 미사용 | Apple 문서 `kSecUseDataProtectionKeychain`의 요구 권한을 확인해 PR에 URL을 적는다 | FORGE2 E13 | 미확인 |
+| A1 | ACP 취소 필드(`stopReason: "cancelled"`) | ACP 공식 스키마의 현재 버전에서 이름을 확인하고, fixture에 한 건 추가 | FORGE R2 | 미확인 |
+| B1 | 빈 엔진 권한으로 hardened runtime 실행 | ad-hoc 서명(`codesign -f -o runtime -s -`)으로 엔진을 띄워 initialize fixture가 통과하는지, DYLD 주입이 거절되는지 본다. 공증은 회사 인증서가 생긴 뒤(CEO) | BUILD R3 | 미측정 |
+| B2 | `__TEXT` 1바이트 변조 거부 | 서명된 복사본의 `__TEXT` 안 1바이트를 바꾸고 `codesign --verify --strict` 실패 또는 실행 거부를 확인한다 | BUILD R3 | 미측정 |
+| B3 | 크기·시작 시간·유휴 메모리 | release universal 바이너리에서 `stat -f%z`, initialize 왕복 시간 중앙값(30회), 유휴 RSS. Bun 바이너리와 같은 조건으로 잰다 | BUILD R3 | 미측정 |
+| W1 | Windows 빌드 가능 여부 | `rustup target list --installed`, `cargo check --target x86_64-pc-windows-msvc`. 타깃·링커가 없으면 원인만 기록 | FORGE 1차 | 미확인 |
+| P1 | tokio 기능 목록 | R2 PR의 `Cargo.toml`과 `cargo tree -e features -i tokio` 출력을 PR에 첨부한다 | FORGE R2 | 미확인 |
+| F1 | 자식에게 엔진 fd가 새지 않음 | 엔진이 연 파일의 fd 번호가 자식 `/dev/fd`에 없음 | FORGE2 E9 | 미측정 |
 
 ## 12. CEO 결정 필요
 
