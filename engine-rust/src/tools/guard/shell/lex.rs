@@ -2,8 +2,6 @@
 //! statements and words, and commands nested in `$(…)`, backticks and `<(…)`. Each function mirrors the one of the
 //! same name in rf-code guards.mjs (a0ae9e1); the verdicts that use them are in `super`.
 
-#![cfg_attr(not(test), allow(dead_code))]
-
 /// Characters `[^\S \n\t]|\p{Cf}|\p{Cc}(?<![\n\t])|\p{Default_Ignorable_Code_Point}|[\u2800\ufff0-\ufff8]`
 /// matches under Unicode 17.0 (Node 24). Checked by a sweep of every code point against Node (E4b PR).
 const INVISIBLE: &[(u32, u32)] = &[
