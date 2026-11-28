@@ -14,6 +14,24 @@ pub const MAX_TOOL_CALLS: usize = 64;
 /// Accumulated `function.arguments` per tool call.
 pub const MAX_TOOL_ARGS_BYTES: usize = 1 << 20;
 
+/// Error codes passed through as they are (GUARD #23 MEDIUM-1). Anything else becomes `UNKNOWN`.
+pub const ERROR_CODES: &[&str] = &[
+    "rate_limit_exceeded",
+    "insufficient_quota",
+    "context_length_exceeded",
+    "server_error",
+    "service_unavailable",
+    "invalid_api_key",
+    "model_not_found",
+    "invalid_request_error",
+    "content_filter",
+    "timeout",
+];
+/// Finish reasons passed through as they are; anything else becomes `UNKNOWN`.
+pub const FINISH_REASONS: &[&str] = &["stop", "length", "tool_calls", "content_filter", "function_call"];
+/// The fixed value for a code or finish reason we do not know.
+pub const UNKNOWN: &str = "unknown";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Delta {
     Text(String),
@@ -24,14 +42,15 @@ pub enum Delta {
         name: Option<String>,
         args: String,
     },
-    /// `finish_reason` of the choice: "stop", "length", "tool_calls", ...
+    /// `finish_reason` of the choice, one of `FINISH_REASONS`, otherwise `UNKNOWN`.
     Finish(String),
     /// Token counts from the server, when it sends them (§3.5 uses them to correct the estimate).
     Usage {
         input: u64,
         output: u64,
     },
-    /// The server reported an error inside the stream. `code` is the provider's short code, if any.
+    /// The server reported an error inside the stream. `code` is one of `ERROR_CODES`, an HTTP-like
+    /// status number (100..=599), or `UNKNOWN`; `None` when the server gave no code. Never provider text.
     Error {
         code: Option<String>,
     },
@@ -158,10 +177,7 @@ impl Stream {
         }
         let chunk: Chunk = serde_json::from_str(data).map_err(|_| StreamError::BadChunk)?;
         if let Some(e) = chunk.error {
-            let code = e.code.map(|c| match c {
-                serde_json::Value::String(s) => short(&s),
-                other => short(&other.to_string()),
-            });
+            let code = e.code.map(|c| error_code(&c)); // serde reads `"code":null` as None
             self.done = true;
             out.push(Delta::Error { code });
             return Ok(());
@@ -178,7 +194,7 @@ impl Stream {
             }
             if let Some(reason) = choice.finish_reason {
                 self.finished = true;
-                out.push(Delta::Finish(short(&reason)));
+                out.push(Delta::Finish(known(FINISH_REASONS, &reason)));
             }
         }
         if let Some(u) = chunk.usage {
@@ -206,7 +222,18 @@ impl Stream {
     }
 }
 
-/// Provider-chosen strings we keep (codes, finish reasons): 64 characters, no control characters.
-fn short(s: &str) -> String {
-    crate::server::truncate(s, 64).chars().filter(|c| !c.is_control()).collect()
+/// Only values from our own lists leave this module; provider strings never do (ADR-0001 §3).
+fn known(list: &[&str], s: &str) -> String {
+    list.iter().find(|k| **k == s).unwrap_or(&UNKNOWN).to_string()
+}
+
+fn error_code(c: &serde_json::Value) -> String {
+    match c {
+        serde_json::Value::String(s) => known(ERROR_CODES, s),
+        serde_json::Value::Number(n) => match n.as_u64() {
+            Some(v @ 100..=599) => v.to_string(),
+            _ => UNKNOWN.to_string(),
+        },
+        _ => UNKNOWN.to_string(),
+    }
 }
