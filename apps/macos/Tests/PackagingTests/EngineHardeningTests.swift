@@ -52,11 +52,13 @@ struct EngineHardeningTests {
         #expect(out.contains("control=loaded"), "control must load the dylib, or the test proves nothing")
     }
 
-    @Test func oneByteChangeInJSBundleIsRejected() throws {
-        // bun --compile stores the JS bundle in the __BUN segment, inside the signed Mach-O.
+    @Test func oneByteChangeInEngineIsRejected() throws {
+        // Bun: the JS bundle sits in the __BUN segment. Rust (no bundle): the code in __TEXT,__text.
+        // Both are inside the signed Mach-O, so either change must fail verify and be killed.
         let out = try shell("""
             off=$(otool -l "$E" | awk '/sectname __bun/{f=1} f&&/offset/{print $2; exit}')
-            [ -n "$off" ] || { echo no-bun-section; exit; }
+            [ -n "$off" ] || off=$(otool -l "$E" | awk '/sectname __text/{f=1} f&&/offset/{print $2; exit}')
+            [ -n "$off" ] || { echo no-section; exit; }
             python3 -c "import sys;f=open(sys.argv[1],'r+b');o=int(sys.argv[2])+64;f.seek(o);b=f.read(1);f.seek(o);f.write(bytes([b[0]^1]))" "$E" "$off"
             codesign --verify --strict "$E" >/dev/null 2>&1 && echo verify=pass || echo verify=fail
             echo "$M" | timeout 20 "$E" >/dev/null 2>&1; echo "run=$?"
