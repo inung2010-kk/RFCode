@@ -1,9 +1,9 @@
-// The async stdio loop (ADR-0001 §4.2): I1 and I2. Cancel, T1 and T3 follow in R2c.
+// The async stdio loop (ADR-0001 §4.2–4.3): I1, I2, cancel, T1 in-flight cap, T3 shutdown grace.
 // In-process over small duplex pipes so a slow or absent reader really pushes back.
 
 use rf_engine::io::{Ctx, Engine, Limits};
 use serde_json::{json, Value};
-use std::{rc::Rc, time::Duration};
+use std::{cell::Cell, rc::Rc, time::Duration};
 use tokio::io::{duplex, AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, Lines};
 
 const INIT: &str = r#"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":1}}"#;
@@ -94,4 +94,97 @@ async fn i1_unread_stdout_does_not_deadlock_requests() {
     };
     let (code, (), ()) = tokio::join!(run, writer, reader);
     assert_eq!(code, 0);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn cancel_stops_updates_and_answers_cancelled_other_session_keeps_going() {
+    let ((mut w, mut r), run) = start(engine(Limits::default()));
+    let client = async move {
+        send(&mut w, INIT).await;
+        next(&mut r).await;
+        send(&mut w, &req(1, "test/stream", json!({"sessionId":"a","n":1_000_000}))).await;
+        while next(&mut r).await["params"]["i"] != 5 {}
+        send(&mut w, r#"{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"b"}}"#).await;
+        send(&mut w, r#"{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"a"}}"#).await;
+        let mut updates = 6;
+        let last = loop {
+            let m = next(&mut r).await;
+            if m.get("id").is_some() {
+                break m;
+            }
+            updates += 1;
+        };
+        assert_eq!(last, json!({"jsonrpc":"2.0","id":1,"result":{"stopReason":"cancelled"}}));
+        assert!(updates < 6 + 64 + 2, "only what was already queued may follow the cancel: {updates}");
+        send(&mut w, &req(2, "test/stream", json!({"sessionId":"a","n":3}))).await;
+        for _ in 0..3 {
+            assert_eq!(next(&mut r).await["method"], "session/update");
+        }
+        assert_eq!(next(&mut r).await["result"]["stopReason"], "end_turn");
+        drop(w);
+        assert!(r.next_line().await.unwrap().is_none());
+    };
+    let (code, ()) = tokio::join!(run, client);
+    assert_eq!(code, 0);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn t1_in_flight_cap_holds_and_every_request_is_answered() {
+    let (now, peak) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+    let mut e = engine(Limits { in_flight: 3, ..Limits::default() });
+    let (n, p) = (now.clone(), peak.clone());
+    e.register(
+        "test/slow",
+        Rc::new(move |_, _| {
+            let (n, p) = (n.clone(), p.clone());
+            Box::pin(async move {
+                n.set(n.get() + 1);
+                p.set(p.get().max(n.get()));
+                tokio::time::sleep(Duration::from_millis(10)).await;
+                n.set(n.get() - 1);
+                Ok(json!({}))
+            })
+        }),
+    );
+    let ((mut w, mut r), run) = start(e);
+    let client = async move {
+        send(&mut w, INIT).await;
+        next(&mut r).await;
+        for id in 1..=100 {
+            send(&mut w, &req(id, "test/slow", json!({}))).await;
+        }
+        for _ in 0..100 {
+            assert!(next(&mut r).await["result"].is_object());
+        }
+    };
+    let (code, ()) = tokio::join!(run, client);
+    assert_eq!((code, peak.get()), (0, 3));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn t3_shutdown_waits_the_grace_period_then_exits_0_after_flushing() {
+    let grace = Duration::from_millis(300);
+    let mut e = engine(Limits { shutdown_grace: grace, ..Limits::default() });
+    e.register("test/stuck", Rc::new(|_, _| Box::pin(std::future::pending())));
+    let ((mut w, mut r), run) = start(e);
+    let client = async move {
+        send(&mut w, INIT).await;
+        send(&mut w, &req(1, "test/stuck", json!({}))).await;
+        send(&mut w, &req(2, "test/stream", json!({"sessionId":"s","n":1_000_000}))).await;
+        drop(w); // stdin EOF with one stuck and one cooperative request running
+        let mut out = vec![];
+        while let Some(l) = r.next_line().await.unwrap() {
+            out.push(serde_json::from_str::<Value>(&l).unwrap());
+        }
+        out
+    };
+    let t = std::time::Instant::now();
+    let (code, out) = tokio::join!(run, client);
+    let took = t.elapsed();
+    assert_eq!(code, 0);
+    assert!(took >= grace && took < grace + Duration::from_millis(500), "{took:?}");
+    assert_eq!(out[0]["id"], 0);
+    let last = out.iter().rfind(|m| m.get("id").is_some()).unwrap();
+    assert_eq!(*last, json!({"jsonrpc":"2.0","id":2,"result":{"stopReason":"cancelled"}}));
+    assert!(out.iter().all(|m| m["id"] != 1), "the stuck request is dropped at shutdown, never answered late");
 }
