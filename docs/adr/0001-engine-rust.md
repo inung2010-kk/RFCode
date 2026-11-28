@@ -142,7 +142,7 @@ engine-rust/
 | 서명 순서 | 안쪽부터, `--deep` 금지 | 그대로 |
 
 - release profile 후보: `lto`, `codegen-units = 1`, `strip = true`, `panic = "abort"`, `opt-level`은 3과 "s"를 BUILD가 재서 정한다.
-- 영향받는 파일(main 기준): `apps/macos/packaging/rf-engine.entitlements`, `apps/macos/scripts/verify-bundle.sh`, `apps/macos/scripts/package-app.sh`(기본 엔진 경로), `apps/macos/Tests/PackagingTests/EngineHardeningTests.swift`(`allow-jit` 기대값, `__bun` 구역 변조). 이 파일들은 R3에서 BUILD와 SWIFT가 함께 고치고 GUARD가 검토한다. 그 전까지 Bun 경로는 지금 그대로 동작해야 한다.
+- 영향받는 파일(main 기준): `apps/macos/packaging/rf-engine.entitlements`, `apps/macos/scripts/verify-bundle.sh`, `apps/macos/scripts/package-app.sh`(기본 엔진 경로), `apps/macos/Tests/PackagingTests/EngineHardeningTests.swift`(`allow-jit` 기대값. 변조 시험은 SWIFT #12(main 596cdcd)에서 `__bun`이 없으면 `__TEXT,__text`를 바꾸도록 이미 바뀜). 이 파일들은 R3에서 BUILD와 SWIFT가 함께 고치고 GUARD가 검토한다. 그 전까지 Bun 경로는 지금 그대로 동작해야 한다.
 
 ## 7. Windows 차이 (1차는 빌드 가능 여부까지만)
 
@@ -209,9 +209,9 @@ engine-rust/
 | K2 | data protection keychain 1차 미사용 | Apple 문서 `kSecUseDataProtectionKeychain`의 요구 권한을 확인해 PR에 URL을 적는다 | FORGE2 E13 | 미확인 |
 | A1 | ACP 취소 필드(`stopReason: "cancelled"`) | ACP 공식 스키마의 현재 버전에서 이름을 확인하고, fixture에 한 건 추가 | FORGE R2 | 미확인 |
 | B1 | 빈 엔진 권한으로 hardened runtime 실행 | ad-hoc 서명(`codesign -f -o runtime -s -`)으로 엔진을 띄워 initialize fixture가 통과하는지, DYLD 주입이 거절되는지 본다. 공증은 회사 인증서가 생긴 뒤(CEO) | BUILD R3 | 미측정 |
-| B2 | `__TEXT` 1바이트 변조 거부 | 서명된 복사본의 `__TEXT` 안 1바이트를 바꾸고 `codesign --verify --strict` 실패 또는 실행 거부를 확인한다 | BUILD R3 | 미측정 |
+| B2 | `__TEXT` 1바이트 변조 거부 | 시험 코드는 #12에 있음(`oneByteChangeInEngineIsRejected`). `RF_ENGINE_BINARY`=Rust release 바이너리로 돌려, 서명된 복사본의 `__TEXT,__text` 1바이트를 바꾸고 `codesign --verify --strict` 실패 또는 실행 거부를 확인한다 | BUILD R3 | 미측정 |
 | B3 | 크기·시작 시간·유휴 메모리 | release universal 바이너리에서 `stat -f%z`, initialize 왕복 시간 중앙값(30회), 유휴 RSS. Bun 바이너리와 같은 조건으로 잰다 | BUILD R3 | 미측정 |
-| W1 | Windows 빌드 가능 여부 | `rustup target list --installed`, `cargo check --target x86_64-pc-windows-msvc`. 타깃·링커가 없으면 원인만 기록 | FORGE 1차 | 미확인 |
+| W1 | Windows 빌드 가능 여부 | `rustup target list --installed`, `cargo check --target x86_64-pc-windows-msvc`. 타깃·링커가 없으면 원인만 기록 | FORGE 1차 | 타깃 설치됨(ARCH 11-28: aarch64·x86_64-apple-darwin, x86_64-pc-windows-msvc, x86_64-unknown-linux-gnu). `cargo check`는 미실행 |
 | P1 | tokio 기능 목록 | R2 PR의 `Cargo.toml`과 `cargo tree -e features -i tokio` 출력을 PR에 첨부한다 | FORGE R2 | 미확인 |
 | F1 | 자식에게 엔진 fd가 새지 않음 | 엔진이 연 파일의 fd 번호가 자식 `/dev/fd`에 없음 | FORGE2 E9 | 미측정 |
 
