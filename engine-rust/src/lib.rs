@@ -2,6 +2,7 @@
 
 pub mod jsonrpc;
 pub mod server;
+pub mod sse;
 
 use std::io::{self, BufRead, Write};
 
