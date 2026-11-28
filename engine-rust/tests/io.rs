@@ -58,7 +58,7 @@ async fn p1_full_gate_still_reads_cancel_and_refuses_the_overflow() {
         send(&mut w, &req(1, "test/wait", json!({"sessionId":"a"}))).await;
         send(&mut w, &req(2, "test/wait", json!({"sessionId":"b"}))).await;
         let over = tokio::time::timeout(Duration::from_millis(500), next(&mut r)).await.expect("overflow answered");
-        assert_eq!(over, json!({"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"Too many requests"}}));
+        assert_eq!(over, json!({"jsonrpc":"2.0","id":2,"error":{"code":-32001,"message":"Server busy"}}));
         send(&mut w, r#"{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"a"}}"#).await;
         let done = tokio::time::timeout(Duration::from_millis(500), next(&mut r)).await.expect("cancel handled");
         assert_eq!(done, json!({"jsonrpc":"2.0","id":1,"result":{"stopReason":"cancelled"}}));
@@ -91,6 +91,6 @@ async fn p2_full_gate_stdin_eof_exits_within_the_grace() {
     assert_eq!(code, 0);
     assert!(t.elapsed() < Duration::from_millis(300), "a cooperative request needs no grace: {:?}", t.elapsed());
     assert_eq!(out.len(), 2, "{out:?}");
-    assert_eq!(out[0]["error"]["message"], "Too many requests");
+    assert_eq!(out[0]["error"]["message"], "Server busy");
     assert_eq!(out[1], json!({"jsonrpc":"2.0","id":1,"result":{"stopReason":"cancelled"}}));
 }

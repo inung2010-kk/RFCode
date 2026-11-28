@@ -10,6 +10,8 @@ pub const INVALID_PARAMS: i64 = -32602;
 pub const INTERNAL_ERROR: i64 = -32603;
 /// Server-defined range: a request other than initialize arrived first.
 pub const NOT_INITIALIZED: i64 = -32002;
+/// Server-defined range: every in-flight slot is taken; the request is refused, not queued (ADR-0001 T1).
+pub const SERVER_BUSY: i64 = -32001;
 
 /// Longest line accepted, in bytes, excluding "\n". Same cap as the Swift side (§2.5, GUARD LOW-3).
 pub const MAX_LINE_BYTES: usize = 8 * 1024 * 1024;
