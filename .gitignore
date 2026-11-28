@@ -7,3 +7,4 @@ dist/
 xcuserdata/
 .env*
 apps/macos/build/
+target/
