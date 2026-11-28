@@ -4,7 +4,7 @@
 use crate::jsonrpc::*;
 use serde::Serialize;
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// The ACP major version this engine implements.
 pub const PROTOCOL_VERSION: u32 = 1;
@@ -58,16 +58,39 @@ fn valid_initialize(params: Option<&Value>) -> bool {
     }
 }
 
+/// What the stdio loop does with one line.
+#[derive(Debug, PartialEq)]
+pub enum Step {
+    /// Write this now (errors, initialize, sync handlers).
+    Reply(String),
+    /// Run the async handler for `method` as its own task.
+    Call {
+        id: Value,
+        method: String,
+        params: Option<Value>,
+    },
+    /// `session/cancel` for this session id.
+    Cancel(String),
+    Quiet,
+}
+
 pub struct Connection {
     version: String,
     initialized: bool,
     methods: HashMap<String, Handler>,
+    exposed: HashSet<String>,
     diag: Box<dyn FnMut(&str)>,
 }
 
 impl Connection {
     pub fn new(version: &str, diag: Box<dyn FnMut(&str)>) -> Self {
-        Connection { version: version.into(), initialized: false, methods: HashMap::new(), diag }
+        Connection {
+            version: version.into(),
+            initialized: false,
+            methods: HashMap::new(),
+            exposed: HashSet::new(),
+            diag,
+        }
     }
 
     /// Later milestones register session/*, _rf/* here. Only reachable after initialize.
@@ -76,20 +99,45 @@ impl Connection {
         self.methods.insert(method.into(), handler);
     }
 
+    /// Marks `method` as served by an async handler (io::Engine::register).
+    pub fn expose(&mut self, method: &str) {
+        assert!(method != "initialize", "initialize is built in");
+        self.exposed.insert(method.into());
+    }
+
+    /// Sync-only use (contract replay): async calls are not run here.
     pub fn handle(&mut self, line: &[u8]) -> Option<String> {
+        match self.route(line) {
+            Step::Reply(text) => Some(text),
+            Step::Call { .. } | Step::Cancel(_) | Step::Quiet => None,
+        }
+    }
+
+    pub fn route(&mut self, line: &[u8]) -> Step {
         match parse_line(line) {
-            Incoming::Invalid { id, code, message } => Some(encode_error(&id, code, message)),
+            Incoming::Invalid { id, code, message } => Step::Reply(encode_error(&id, code, message)),
             Incoming::Response => {
                 // Nothing is requested yet, so any response is unsolicited. Drop it.
                 (self.diag)("unsolicited response ignored");
-                None
+                Step::Quiet
             }
-            Incoming::Notification { method } => {
+            Incoming::Notification { method, params } => {
                 // Notifications never get a reply (JSON-RPC 2.0 §4.1).
-                (self.diag)(&format!("notification ignored: {}", truncate(&method, 64)));
-                None
+                let session = params.as_ref().and_then(|p| p.get("sessionId")).and_then(Value::as_str);
+                match session {
+                    Some(id) if method == "session/cancel" && self.initialized => Step::Cancel(id.to_owned()),
+                    _ => {
+                        (self.diag)(&format!("notification ignored: {}", truncate(&method, 64)));
+                        Step::Quiet
+                    }
+                }
             }
-            Incoming::Request { id, method, params } => Some(self.request(&id, &method, params.as_ref())),
+            Incoming::Request { id, method, params } => {
+                if self.initialized && !self.methods.contains_key(&method) && self.exposed.contains(&method) {
+                    return Step::Call { id, method, params };
+                }
+                Step::Reply(self.request(&id, &method, params.as_ref()))
+            }
         }
     }
 
