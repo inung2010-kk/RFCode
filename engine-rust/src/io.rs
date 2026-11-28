@@ -4,7 +4,7 @@
 //! I3: the writer task alone owns stdout and is drained and flushed before the process exits.
 
 use crate::jsonrpc::{
-    encode_error, encode_notification, encode_result, scan, ReadLine, Scan, INTERNAL_ERROR, MAX_LINE_BYTES,
+    encode_error, encode_notification, encode_result, scan, ReadLine, Scan, INTERNAL_ERROR, MAX_LINE_BYTES, SERVER_BUSY,
 };
 use crate::server::{truncate, Connection, Step};
 use crate::{EXIT_OK, EXIT_PEER};
@@ -134,11 +134,11 @@ impl Engine {
                     }
                 }
                 Step::Call { id, method, params } => {
-                    // T1 (ADR-0001, default A): a full gate refuses at once. The reader never waits for a slot,
+                    // T1 (ADR-0001, decided A): a full gate refuses at once. The reader never waits for a slot,
                     // so session/cancel, responses to engine requests and stdin EOF are always read (§4.2).
                     let Ok(slot) = gate.clone().try_acquire_owned() else {
                         diag(&format!("in-flight limit reached: {}", truncate(&method, 64)));
-                        if tx.send(encode_error(&id, INTERNAL_ERROR, "Too many requests")).await.is_err() {
+                        if tx.send(encode_error(&id, SERVER_BUSY, "Server busy")).await.is_err() {
                             break EXIT_OK;
                         }
                         continue;
