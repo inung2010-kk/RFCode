@@ -161,7 +161,7 @@ async fn t1_in_flight_cap_holds_and_overflow_is_refused_not_queued() {
             if m["result"].is_object() {
                 ok += 1;
             } else {
-                assert_eq!(m["error"], json!({"code":-32603,"message":"Too many requests"}));
+                assert_eq!(m["error"], json!({"code":-32001,"message":"Server busy"}));
                 refused += 1;
             }
         }
