@@ -91,7 +91,8 @@ impl Engine {
         let (tx, rx) = mpsc::channel::<String>(self.limits.out_queue);
         let mut writer = tokio::task::spawn_local(write_out(rx, output, diag));
         let gate = Arc::new(Semaphore::new(self.limits.in_flight));
-        let mut tokens: HashMap<String, Vec<watch::Sender<bool>>> = HashMap::new();
+        // Keyed by sessionId; requests without one (None) are reached only by shutdown, never by a cancel.
+        let mut tokens: HashMap<Option<String>, Vec<watch::Sender<bool>>> = HashMap::new();
         let mut tasks = JoinSet::new();
         let mut writer_code = None;
         let mut line = Vec::new();
@@ -128,15 +129,23 @@ impl Engine {
                     }
                 }
                 Step::Cancel(session) => {
-                    for t in tokens.get(&session).into_iter().flatten() {
+                    for t in tokens.get(&Some(session)).into_iter().flatten() {
                         let _ = t.send(true);
                     }
                 }
                 Step::Call { id, method, params } => {
-                    let Ok(slot) = gate.clone().acquire_owned().await else { break EXIT_PEER };
+                    // T1 (ADR-0001, default A): a full gate refuses at once. The reader never waits for a slot,
+                    // so session/cancel, responses to engine requests and stdin EOF are always read (§4.2).
+                    let Ok(slot) = gate.clone().try_acquire_owned() else {
+                        diag(&format!("in-flight limit reached: {}", truncate(&method, 64)));
+                        if tx.send(encode_error(&id, INTERNAL_ERROR, "Too many requests")).await.is_err() {
+                            break EXIT_OK;
+                        }
+                        continue;
+                    };
                     let session = params.as_ref().and_then(|p| p.get("sessionId")).and_then(Value::as_str);
                     let (fire, cancel) = watch::channel(false);
-                    tokens.entry(session.unwrap_or_default().to_owned()).or_default().push(fire);
+                    tokens.entry(session.map(str::to_owned)).or_default().push(fire);
                     let handler = self.handlers[&method].clone();
                     let out = tx.clone();
                     tasks.spawn_local(async move {
@@ -205,6 +214,7 @@ async fn read_line<R: AsyncBufRead + Unpin>(r: &mut R, line: &mut Vec<u8>) -> st
 async fn write_out<W: AsyncWrite + Unpin>(mut rx: mpsc::Receiver<String>, mut out: W, diag: fn(&str)) -> i32 {
     let fail = |e: std::io::Error| {
         if e.kind() == std::io::ErrorKind::BrokenPipe {
+            diag("stdout closed by the app");
             EXIT_OK
         } else {
             diag("stdout write failed");

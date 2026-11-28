@@ -1,4 +1,5 @@
-// The async stdio loop (ADR-0001 §4.2): I1 and I2. Cancel, T1 and T3 follow in R2c.
+// The async stdio loop (ADR-0001 §4.2): I1, I2, and a full in-flight gate never blocks the reader (P1, P2).
+// Cancel, T1 and T3 details follow in R2c.
 // In-process over small duplex pipes so a slow or absent reader really pushes back.
 
 use rf_engine::io::{Ctx, Engine, Limits};
@@ -93,5 +94,86 @@ async fn i1_unread_stdout_does_not_deadlock_requests() {
         assert!(r.next_line().await.unwrap().is_none());
     };
     let (code, (), ()) = tokio::join!(run, writer, reader);
+    assert_eq!(code, 0);
+}
+
+/// GUARD probe setup: in_flight 1, a handler that waits for its cancel, grace 300 ms.
+fn full_gate() -> Engine {
+    let mut e = engine(Limits { in_flight: 1, shutdown_grace: Duration::from_millis(300), ..Limits::default() });
+    e.register(
+        "test/wait",
+        Rc::new(|_, ctx: Ctx| {
+            Box::pin(async move {
+                ctx.cancelled().await;
+                Ok(json!({"stopReason": "cancelled"}))
+            })
+        }),
+    );
+    e
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn p1_full_gate_still_reads_cancel_and_refuses_the_overflow() {
+    let ((mut w, mut r), run) = start(full_gate());
+    let client = async move {
+        send(&mut w, INIT).await;
+        next(&mut r).await;
+        send(&mut w, &req(1, "test/wait", json!({"sessionId":"a"}))).await;
+        send(&mut w, &req(2, "test/wait", json!({"sessionId":"b"}))).await;
+        let over = tokio::time::timeout(Duration::from_millis(500), next(&mut r)).await.expect("overflow answered");
+        assert_eq!(over, json!({"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"Too many requests"}}));
+        send(&mut w, r#"{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"a"}}"#).await;
+        let done = tokio::time::timeout(Duration::from_millis(500), next(&mut r)).await.expect("cancel handled");
+        assert_eq!(done, json!({"jsonrpc":"2.0","id":1,"result":{"stopReason":"cancelled"}}));
+        // The slot is free again.
+        send(&mut w, &req(3, "test/stream", json!({"sessionId":"a","n":0}))).await;
+        assert_eq!(next(&mut r).await["id"], 3);
+        drop(w);
+        assert!(r.next_line().await.unwrap().is_none());
+    };
+    let (code, ()) = tokio::join!(run, client);
+    assert_eq!(code, 0);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn p2_full_gate_stdin_eof_exits_within_the_grace() {
+    let ((mut w, mut r), run) = start(full_gate());
+    let client = async move {
+        send(&mut w, INIT).await;
+        next(&mut r).await;
+        send(&mut w, &req(1, "test/wait", json!({"sessionId":"a"}))).await;
+        send(&mut w, &req(2, "test/wait", json!({"sessionId":"b"}))).await;
+        drop(w);
+        let mut out = vec![];
+        while let Some(l) = r.next_line().await.unwrap() {
+            out.push(serde_json::from_str::<Value>(&l).unwrap());
+        }
+        out
+    };
+    let t = std::time::Instant::now();
+    let (code, out) = tokio::time::timeout(Duration::from_secs(2), async { tokio::join!(run, client) })
+        .await
+        .expect("engine exits after stdin EOF even with a full gate");
+    assert_eq!(code, 0);
+    assert!(t.elapsed() < Duration::from_millis(300), "a cooperative request needs no grace: {:?}", t.elapsed());
+    assert_eq!(out.len(), 2, "{out:?}");
+    assert_eq!(out[0]["error"]["message"], "Too many requests");
+    assert_eq!(out[1], json!({"jsonrpc":"2.0","id":1,"result":{"stopReason":"cancelled"}}));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn cancel_with_empty_session_id_does_not_reach_requests_without_one() {
+    let ((mut w, mut r), run) = start(full_gate());
+    let client = async move {
+        send(&mut w, INIT).await;
+        next(&mut r).await;
+        send(&mut w, &req(1, "test/wait", json!({}))).await;
+        send(&mut w, r#"{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":""}}"#).await;
+        let quiet = tokio::time::timeout(Duration::from_millis(200), next(&mut r)).await;
+        assert!(quiet.is_err(), "nothing may answer: {quiet:?}");
+        drop(w);
+        assert_eq!(next(&mut r).await["result"]["stopReason"], "cancelled"); // shutdown reaches it
+    };
+    let (code, ()) = tokio::join!(run, client);
     assert_eq!(code, 0);
 }
