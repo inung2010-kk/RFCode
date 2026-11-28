@@ -1,4 +1,5 @@
-// The async stdio loop (ADR-0001 §4.2–4.3): I1, I2, cancel, T1 in-flight cap, T3 shutdown grace.
+// The async stdio loop (ADR-0001 §4.2–4.3): I1, I2, cancel, T1 in-flight cap (full gate refuses, never blocks
+// the reader: GUARD #14 P1, P2), T3 shutdown grace.
 // In-process over small duplex pipes so a slow or absent reader really pushes back.
 
 use rf_engine::io::{Ctx, Engine, Limits};
@@ -129,7 +130,7 @@ async fn cancel_stops_updates_and_answers_cancelled_other_session_keeps_going() 
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn t1_in_flight_cap_holds_and_every_request_is_answered() {
+async fn t1_in_flight_cap_holds_and_overflow_is_refused_not_queued() {
     let (now, peak) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
     let mut e = engine(Limits { in_flight: 3, ..Limits::default() });
     let (n, p) = (now.clone(), peak.clone());
@@ -153,9 +154,18 @@ async fn t1_in_flight_cap_holds_and_every_request_is_answered() {
         for id in 1..=100 {
             send(&mut w, &req(id, "test/slow", json!({}))).await;
         }
+        // Every request gets exactly one answer: a result, or the T1 refusal while the gate is full.
+        let (mut ok, mut refused) = (0, 0);
         for _ in 0..100 {
-            assert!(next(&mut r).await["result"].is_object());
+            let m = next(&mut r).await;
+            if m["result"].is_object() {
+                ok += 1;
+            } else {
+                assert_eq!(m["error"], json!({"code":-32603,"message":"Too many requests"}));
+                refused += 1;
+            }
         }
+        assert!(ok >= 3 && ok + refused == 100, "ok {ok} refused {refused}");
     };
     let (code, ()) = tokio::join!(run, client);
     assert_eq!((code, peak.get()), (0, 3));
@@ -187,4 +197,85 @@ async fn t3_shutdown_waits_the_grace_period_then_exits_0_after_flushing() {
     let last = out.iter().rfind(|m| m.get("id").is_some()).unwrap();
     assert_eq!(*last, json!({"jsonrpc":"2.0","id":2,"result":{"stopReason":"cancelled"}}));
     assert!(out.iter().all(|m| m["id"] != 1), "the stuck request is dropped at shutdown, never answered late");
+}
+
+/// GUARD probe setup: in_flight 1, a handler that waits for its cancel, grace 300 ms.
+fn full_gate() -> Engine {
+    let mut e = engine(Limits { in_flight: 1, shutdown_grace: Duration::from_millis(300), ..Limits::default() });
+    e.register(
+        "test/wait",
+        Rc::new(|_, ctx: Ctx| {
+            Box::pin(async move {
+                ctx.cancelled().await;
+                Ok(json!({"stopReason": "cancelled"}))
+            })
+        }),
+    );
+    e
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn p1_full_gate_still_reads_cancel_and_refuses_the_overflow() {
+    let ((mut w, mut r), run) = start(full_gate());
+    let client = async move {
+        send(&mut w, INIT).await;
+        next(&mut r).await;
+        send(&mut w, &req(1, "test/wait", json!({"sessionId":"a"}))).await;
+        send(&mut w, &req(2, "test/wait", json!({"sessionId":"b"}))).await;
+        let over = tokio::time::timeout(Duration::from_millis(500), next(&mut r)).await.expect("overflow answered");
+        assert_eq!(over, json!({"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"Too many requests"}}));
+        send(&mut w, r#"{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"a"}}"#).await;
+        let done = tokio::time::timeout(Duration::from_millis(500), next(&mut r)).await.expect("cancel handled");
+        assert_eq!(done, json!({"jsonrpc":"2.0","id":1,"result":{"stopReason":"cancelled"}}));
+        // The slot is free again.
+        send(&mut w, &req(3, "test/stream", json!({"sessionId":"a","n":0}))).await;
+        assert_eq!(next(&mut r).await["id"], 3);
+        drop(w);
+        assert!(r.next_line().await.unwrap().is_none());
+    };
+    let (code, ()) = tokio::join!(run, client);
+    assert_eq!(code, 0);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn p2_full_gate_stdin_eof_exits_within_the_grace() {
+    let ((mut w, mut r), run) = start(full_gate());
+    let client = async move {
+        send(&mut w, INIT).await;
+        next(&mut r).await;
+        send(&mut w, &req(1, "test/wait", json!({"sessionId":"a"}))).await;
+        send(&mut w, &req(2, "test/wait", json!({"sessionId":"b"}))).await;
+        drop(w);
+        let mut out = vec![];
+        while let Some(l) = r.next_line().await.unwrap() {
+            out.push(serde_json::from_str::<Value>(&l).unwrap());
+        }
+        out
+    };
+    let t = std::time::Instant::now();
+    let (code, out) = tokio::time::timeout(Duration::from_secs(2), async { tokio::join!(run, client) })
+        .await
+        .expect("engine exits after stdin EOF even with a full gate");
+    assert_eq!(code, 0);
+    assert!(t.elapsed() < Duration::from_millis(300), "a cooperative request needs no grace: {:?}", t.elapsed());
+    assert_eq!(out.len(), 2, "{out:?}");
+    assert_eq!(out[0]["error"]["message"], "Too many requests");
+    assert_eq!(out[1], json!({"jsonrpc":"2.0","id":1,"result":{"stopReason":"cancelled"}}));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn cancel_with_empty_session_id_does_not_reach_requests_without_one() {
+    let ((mut w, mut r), run) = start(full_gate());
+    let client = async move {
+        send(&mut w, INIT).await;
+        next(&mut r).await;
+        send(&mut w, &req(1, "test/wait", json!({}))).await;
+        send(&mut w, r#"{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":""}}"#).await;
+        let quiet = tokio::time::timeout(Duration::from_millis(200), next(&mut r)).await;
+        assert!(quiet.is_err(), "nothing may answer: {quiet:?}");
+        drop(w);
+        assert_eq!(next(&mut r).await["result"]["stopReason"], "cancelled"); // shutdown reaches it
+    };
+    let (code, ()) = tokio::join!(run, client);
+    assert_eq!(code, 0);
 }
