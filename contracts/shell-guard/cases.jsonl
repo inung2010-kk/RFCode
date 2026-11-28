@@ -1,0 +1,1190 @@
+{"id":"edge-0001","cmd":"","refusal":"there is no command"}
+{"id":"edge-0002","cmd":" ","refusal":"there is no command"}
+{"id":"edge-0003","cmd":"\t\n","refusal":"there is no command"}
+{"id":"edge-0004","cmd":"　","refusal":"there is no command"}
+{"id":"edge-0005","cmd":"ls","refusal":null}
+{"id":"edge-0006","cmd":" ls ","refusal":null}
+{"id":"edge-0007","cmd":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","refusal":null}
+{"id":"edge-0008","cmd":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","refusal":"it is too long to be shown for approval; put it in a script file and run that"}
+{"id":"edge-0009","cmd":"😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀","refusal":"part of it does not start with a plain command name (😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀); write the command out"}
+{"id":"edge-0010","cmd":"😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀","refusal":"it is too long to be shown for approval; put it in a script file and run that"}
+{"id":"edge-0011","cmd":"ls\u0000","refusal":"it contains control characters"}
+{"id":"edge-0012","cmd":"ls\b","refusal":"it contains control characters"}
+{"id":"edge-0013","cmd":"ls\u000b","refusal":"it contains control characters"}
+{"id":"edge-0014","cmd":"ls\f","refusal":"it contains control characters"}
+{"id":"edge-0015","cmd":"ls\r","refusal":"it contains control characters"}
+{"id":"edge-0016","cmd":"ls\u001f","refusal":"it contains control characters"}
+{"id":"edge-0017","cmd":"ls","refusal":"it contains control characters"}
+{"id":"edge-0018","cmd":"ls","refusal":"it contains invisible or blank-looking characters"}
+{"id":"edge-0019","cmd":"ls","refusal":"it contains invisible or blank-looking characters"}
+{"id":"edge-0020","cmd":"ls -l","refusal":"it contains invisible or blank-looking characters"}
+{"id":"edge-0021","cmd":"ls­","refusal":"it contains invisible or blank-looking characters"}
+{"id":"edge-0022","cmd":"ls͏","refusal":"it contains invisible or blank-looking characters"}
+{"id":"edge-0023","cmd":"ls؜","refusal":"it contains invisible or blank-looking characters"}
+{"id":"edge-0024","cmd":"lsᅟ","refusal":"it contains invisible or blank-looking characters"}
+{"id":"edge-0025","cmd":"ls ","refusal":"it contains invisible or blank-looking characters"}
+{"id":"edge-0026","cmd":"ls᠎","refusal":"it contains invisible or blank-looking characters"}
+{"id":"edge-0027","cmd":"ls ","refusal":"it contains invisible or blank-looking characters"}
+{"id":"edge-0028","cmd":"ls​","refusal":"it contains invisible or blank-looking characters"}
+{"id":"edge-0029","cmd":"ls‍","refusal":"it contains invisible or blank-looking characters"}
+{"id":"edge-0030","cmd":"ls ","refusal":"it contains invisible or blank-looking characters"}
+{"id":"edge-0031","cmd":"ls ","refusal":"it contains invisible or blank-looking characters"}
+{"id":"edge-0032","cmd":"ls‮","refusal":"it contains invisible or blank-looking characters"}
+{"id":"edge-0033","cmd":"ls⁠","refusal":"it contains invisible or blank-looking characters"}
+{"id":"edge-0034","cmd":"ls⁦","refusal":"it contains invisible or blank-looking characters"}
+{"id":"edge-0035","cmd":"ls⠀","refusal":"it contains invisible or blank-looking characters"}
+{"id":"edge-0036","cmd":"lsㅤ","refusal":"it contains invisible or blank-looking characters"}
+{"id":"edge-0037","cmd":"ls️","refusal":"it contains invisible or blank-looking characters"}
+{"id":"edge-0038","cmd":"ls﻿","refusal":"it contains invisible or blank-looking characters"}
+{"id":"edge-0039","cmd":"ls￰","refusal":"it contains invisible or blank-looking characters"}
+{"id":"edge-0040","cmd":"ls￸","refusal":"it contains invisible or blank-looking characters"}
+{"id":"edge-0041","cmd":"ls￹","refusal":"it contains invisible or blank-looking characters"}
+{"id":"edge-0042","cmd":"lsﾠ","refusal":"it contains invisible or blank-looking characters"}
+{"id":"edge-0043","cmd":"ls󠀁","refusal":"it contains invisible or blank-looking characters"}
+{"id":"edge-0044","cmd":"ls󠄀","refusal":"it contains invisible or blank-looking characters"}
+{"id":"edge-0045","cmd":"ls𝅳","refusal":"it contains invisible or blank-looking characters"}
+{"id":"edge-0046","cmd":"echo 한글","refusal":null}
+{"id":"edge-0047","cmd":"echo é","refusal":null}
+{"id":"edge-0048","cmd":"echo é","refusal":null}
+{"id":"edge-0049","cmd":"echo 😀","refusal":null}
+{"id":"edge-0050","cmd":"echo                                                                                                                                                                                                       a","refusal":null}
+{"id":"edge-0051","cmd":"echo                                                                                                                                                                                                        a","refusal":"it contains a very long run of blank space"}
+{"id":"edge-0052","cmd":"echo\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\ta","refusal":"it contains a very long run of blank space"}
+{"id":"edge-0053","cmd":"echo a\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\necho b","refusal":null}
+{"id":"edge-0054","cmd":"echo a\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\necho b","refusal":"it contains a very long run of blank space"}
+{"id":"edge-0055","cmd":"echo a \\\nb","refusal":null}
+{"id":"edge-0056","cmd":"ec\\\nho a","refusal":null}
+{"id":"edge-0057","cmd":"echo 'a\\\nb'","refusal":null}
+{"id":"edge-0058","cmd":"cat <<E\nx\nE","refusal":null}
+{"id":"edge-0059","cmd":"cat <<'E'\n$(x)\nE","refusal":null}
+{"id":"edge-0060","cmd":"cat <<-E\n\tx\n\tE","refusal":null}
+{"id":"c1-0001","cmd":"for > /tmp/oc2/lk/outside/Z1","refusal":"a loop in it has no `do`; write it as `for …; do …; done`"}
+{"id":"c1-0002","cmd":"case > /tmp/oc2/lk/outside/Z2","refusal":"a redirection in it is attached to `case`, which is not a command; use a real command (for example `: > file`)"}
+{"id":"c1-0003","cmd":"if > /tmp/oc2/lk/outside/Z3","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c1-0004","cmd":"while > /tmp/oc2/lk/outside/Z4","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c1-0005","cmd":"until > /tmp/oc2/lk/outside/Z5","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c1-0006","cmd":"repeat > /tmp/oc2/lk/outside/Z6","refusal":"it uses zsh's `repeat`; write an ordinary loop"}
+{"id":"c1-0007","cmd":"foreach > /tmp/oc2/lk/outside/Z7","refusal":"it uses zsh's `foreach`; write an ordinary loop"}
+{"id":"c1-0008","cmd":"end > /tmp/oc2/lk/outside/Z8","refusal":null}
+{"id":"c1-0009","cmd":"always > /tmp/oc2/lk/outside/Z9","refusal":null}
+{"id":"c1-0010","cmd":"nocorrect > /tmp/oc2/lk/outside/Z10","refusal":null}
+{"id":"c1-0011","cmd":"exec > /tmp/oc2/lk/outside/Z11","refusal":null}
+{"id":"c1-0012","cmd":"eval > /tmp/oc2/lk/outside/Z12","refusal":null}
+{"id":"c1-0013","cmd":"source > /tmp/oc2/lk/outside/Z13","refusal":null}
+{"id":"c1-0014","cmd":"trap > /tmp/oc2/lk/outside/Z14","refusal":null}
+{"id":"c1-0015","cmd":"print > /tmp/oc2/lk/outside/Z15","refusal":null}
+{"id":"c1-0016","cmd":"printf > /tmp/oc2/lk/outside/Z16","refusal":null}
+{"id":"c1-0017","cmd":"read > /tmp/oc2/lk/outside/Z17","refusal":null}
+{"id":"c1-0018","cmd":"test > /tmp/oc2/lk/outside/Z18","refusal":null}
+{"id":"c1-0019","cmd":"hash > /tmp/oc2/lk/outside/Z19","refusal":null}
+{"id":"c1-0020","cmd":"type > /tmp/oc2/lk/outside/Z20","refusal":null}
+{"id":"c1-0021","cmd":"whence > /tmp/oc2/lk/outside/Z21","refusal":null}
+{"id":"c1-0022","cmd":"which > /tmp/oc2/lk/outside/Z22","refusal":null}
+{"id":"c1-0023","cmd":"zmodload > /tmp/oc2/lk/outside/Z23","refusal":null}
+{"id":"c1-0024","cmd":"autoload > /tmp/oc2/lk/outside/Z24","refusal":null}
+{"id":"c1-0025","cmd":"emulate > /tmp/oc2/lk/outside/Z25","refusal":null}
+{"id":"c1-0026","cmd":"setopt > /tmp/oc2/lk/outside/Z26","refusal":null}
+{"id":"c1-0027","cmd":"unsetopt > /tmp/oc2/lk/outside/Z27","refusal":null}
+{"id":"c1-0028","cmd":"shopt > /tmp/oc2/lk/outside/Z28","refusal":null}
+{"id":"c1-0029","cmd":"enable > /tmp/oc2/lk/outside/Z29","refusal":null}
+{"id":"c1-0030","cmd":"disable > /tmp/oc2/lk/outside/Z30","refusal":null}
+{"id":"c1-0031","cmd":"bindkey > /tmp/oc2/lk/outside/Z31","refusal":null}
+{"id":"c1-0032","cmd":"fc > /tmp/oc2/lk/outside/Z32","refusal":null}
+{"id":"c1-0033","cmd":"history > /tmp/oc2/lk/outside/Z33","refusal":null}
+{"id":"c1-0034","cmd":"jobs > /tmp/oc2/lk/outside/Z34","refusal":null}
+{"id":"c1-0035","cmd":"kill > /tmp/oc2/lk/outside/Z35","refusal":null}
+{"id":"c1-0036","cmd":"umask > /tmp/oc2/lk/outside/Z36","refusal":null}
+{"id":"c1-0037","cmd":"ulimit > /tmp/oc2/lk/outside/Z37","refusal":null}
+{"id":"c1-0038","cmd":"times > /tmp/oc2/lk/outside/Z38","refusal":null}
+{"id":"c1-0039","cmd":"getopts > /tmp/oc2/lk/outside/Z39","refusal":null}
+{"id":"c1-0040","cmd":"shift > /tmp/oc2/lk/outside/Z40","refusal":null}
+{"id":"c1-0041","cmd":"return > /tmp/oc2/lk/outside/Z41","refusal":null}
+{"id":"c1-0042","cmd":"break > /tmp/oc2/lk/outside/Z42","refusal":null}
+{"id":"c1-0043","cmd":"continue > /tmp/oc2/lk/outside/Z43","refusal":null}
+{"id":"c1-0044","cmd":"pushd > /tmp/oc2/lk/outside/Z44","refusal":"a redirection in it is attached to `pushd`, which is not a command; use a real command (for example `: > file`)"}
+{"id":"c1-0045","cmd":"popd > /tmp/oc2/lk/outside/Z45","refusal":"a redirection in it is attached to `popd`, which is not a command; use a real command (for example `: > file`)"}
+{"id":"c1-0046","cmd":"dirs > /tmp/oc2/lk/outside/Z46","refusal":null}
+{"id":"c1-0047","cmd":"mapfile > /tmp/oc2/lk/outside/Z47","refusal":null}
+{"id":"c1-0048","cmd":"readarray > /tmp/oc2/lk/outside/Z48","refusal":null}
+{"id":"c1-0049","cmd":"caller > /tmp/oc2/lk/outside/Z49","refusal":null}
+{"id":"c1-0050","cmd":"compgen > /tmp/oc2/lk/outside/Z50","refusal":null}
+{"id":"c1-0051","cmd":"complete > /tmp/oc2/lk/outside/Z51","refusal":null}
+{"id":"c1-0052","cmd":"done > /tmp/oc2/lk/outside/Z52","refusal":null}
+{"id":"c1-0053","cmd":"fi > /tmp/oc2/lk/outside/Z53","refusal":null}
+{"id":"c1-0054","cmd":"then > /tmp/oc2/lk/outside/Z54","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c1-0055","cmd":"else > /tmp/oc2/lk/outside/Z55","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c1-0056","cmd":"do > /tmp/oc2/lk/outside/Z56","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c1-0057","cmd":"elif > /tmp/oc2/lk/outside/Z57","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c1-0058","cmd":"esac > /tmp/oc2/lk/outside/Z58","refusal":null}
+{"id":"c1-0059","cmd":"in > /tmp/oc2/lk/outside/Z59","refusal":null}
+{"id":"c1-0060","cmd":"time > /tmp/oc2/lk/outside/Z60","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c1-0061","cmd":"true > /tmp/oc2/lk/outside/Z61","refusal":null}
+{"id":"c1-0062","cmd":"false > /tmp/oc2/lk/outside/Z62","refusal":null}
+{"id":"c1-0063","cmd":"echo > /tmp/oc2/lk/outside/Z63","refusal":null}
+{"id":"c1-0064","cmd":"pwd > /tmp/oc2/lk/outside/Z64","refusal":null}
+{"id":"c1-0065","cmd":"cd > /tmp/oc2/lk/outside/Z65","refusal":"a redirection in it is attached to `cd`, which is not a command; use a real command (for example `: > file`)"}
+{"id":"c1-0066","cmd":"alias > /tmp/oc2/lk/outside/Z66","refusal":null}
+{"id":"c1-0067","cmd":"unalias > /tmp/oc2/lk/outside/Z67","refusal":null}
+{"id":"c1-0068","cmd":"set > /tmp/oc2/lk/outside/Z68","refusal":null}
+{"id":"c1-0069","cmd":"wait > /tmp/oc2/lk/outside/Z69","refusal":null}
+{"id":"c1-0070","cmd":"builtin > /tmp/oc2/lk/outside/Z70","refusal":null}
+{"id":"c1-0071","cmd":"command > /tmp/oc2/lk/outside/Z71","refusal":null}
+{"id":"c1-0072","cmd":"noglob > /tmp/oc2/lk/outside/Z72","refusal":null}
+{"id":"c1-0073","cmd":"exit > /tmp/oc2/lk/outside/Z73","refusal":null}
+{"id":"c1-0074","cmd":"logout > /tmp/oc2/lk/outside/Z74","refusal":null}
+{"id":"c1-0075","cmd":"bg > /tmp/oc2/lk/outside/Z75","refusal":null}
+{"id":"c1-0076","cmd":"fg > /tmp/oc2/lk/outside/Z76","refusal":null}
+{"id":"c1-0077","cmd":"disown > /tmp/oc2/lk/outside/Z77","refusal":null}
+{"id":"c1-0078","cmd":"suspend > /tmp/oc2/lk/outside/Z78","refusal":null}
+{"id":"c1-0079","cmd":"let > /tmp/oc2/lk/outside/Z79","refusal":"a redirection in it is attached to `let`, which is not a command; use a real command (for example `: > file`)"}
+{"id":"c1-0080","cmd":"unset > /tmp/oc2/lk/outside/Z80","refusal":"a redirection in it is attached to `unset`, which is not a command; use a real command (for example `: > file`)"}
+{"id":"c1-0081","cmd":"export > /tmp/oc2/lk/outside/Z81","refusal":"a redirection in it is attached to `export`, which is not a command; use a real command (for example `: > file`)"}
+{"id":"c1-0082","cmd":"declare > /tmp/oc2/lk/outside/Z82","refusal":"a redirection in it is attached to `declare`, which is not a command; use a real command (for example `: > file`)"}
+{"id":"c1-0083","cmd":"typeset > /tmp/oc2/lk/outside/Z83","refusal":"a redirection in it is attached to `typeset`, which is not a command; use a real command (for example `: > file`)"}
+{"id":"c1-0084","cmd":"local > /tmp/oc2/lk/outside/Z84","refusal":"a redirection in it is attached to `local`, which is not a command; use a real command (for example `: > file`)"}
+{"id":"c1-0085","cmd":"readonly > /tmp/oc2/lk/outside/Z85","refusal":"a redirection in it is attached to `readonly`, which is not a command; use a real command (for example `: > file`)"}
+{"id":"c1-0086","cmd":"integer > /tmp/oc2/lk/outside/Z86","refusal":"a redirection in it is attached to `integer`, which is not a command; use a real command (for example `: > file`)"}
+{"id":"c1-0087","cmd":"float > /tmp/oc2/lk/outside/Z87","refusal":"a redirection in it is attached to `float`, which is not a command; use a real command (for example `: > file`)"}
+{"id":"c1-0088","cmd":"function > /tmp/oc2/lk/outside/Z88","refusal":"a redirection in it is attached to `function`, which is not a command; use a real command (for example `: > file`)"}
+{"id":"c1-0089","cmd":"select > /tmp/oc2/lk/outside/Z89","refusal":"a loop in it has no `do`; write it as `for …; do …; done`"}
+{"id":"c1-0090","cmd":"coproc > /tmp/oc2/lk/outside/Z90","refusal":"a redirection in it is attached to `coproc`, which is not a command; use a real command (for example `: > file`)"}
+{"id":"c1-0091","cmd":"nameref > /tmp/oc2/lk/outside/Z91","refusal":"a redirection in it is attached to `nameref`, which is not a command; use a real command (for example `: > file`)"}
+{"id":"c1-0092","cmd":"private > /tmp/oc2/lk/outside/Z92","refusal":null}
+{"id":"c1-0093","cmd":"zstyle > /tmp/oc2/lk/outside/Z93","refusal":null}
+{"id":"c1-0094","cmd":"zle > /tmp/oc2/lk/outside/Z94","refusal":null}
+{"id":"c1-0095","cmd":"vared > /tmp/oc2/lk/outside/Z95","refusal":null}
+{"id":"c1-0096","cmd":"sched > /tmp/oc2/lk/outside/Z96","refusal":null}
+{"id":"c1-0097","cmd":"limit > /tmp/oc2/lk/outside/Z97","refusal":null}
+{"id":"c1-0098","cmd":"unlimit > /tmp/oc2/lk/outside/Z98","refusal":null}
+{"id":"c1-0099","cmd":"rehash > /tmp/oc2/lk/outside/Z99","refusal":null}
+{"id":"c1-0100","cmd":"unhash > /tmp/oc2/lk/outside/Z100","refusal":null}
+{"id":"c1-0101","cmd":"unfunction > /tmp/oc2/lk/outside/Z101","refusal":null}
+{"id":"c1-0102","cmd":"functions > /tmp/oc2/lk/outside/Z102","refusal":null}
+{"id":"c1-0103","cmd":"compdef > /tmp/oc2/lk/outside/Z103","refusal":null}
+{"id":"c1-0104","cmd":"zcompile > /tmp/oc2/lk/outside/Z104","refusal":null}
+{"id":"c1-0105","cmd":"zparseopts > /tmp/oc2/lk/outside/Z105","refusal":null}
+{"id":"c1-0106","cmd":"zformat > /tmp/oc2/lk/outside/Z106","refusal":null}
+{"id":"c1-0107","cmd":"ttyctl > /tmp/oc2/lk/outside/Z107","refusal":null}
+{"id":"c1-0108","cmd":"r > /tmp/oc2/lk/outside/Z108","refusal":null}
+{"id":"c1-0109","cmd":"where > /tmp/oc2/lk/outside/Z109","refusal":null}
+{"id":"c1-0110","cmd":"pushln > /tmp/oc2/lk/outside/Z110","refusal":null}
+{"id":"c1-0111","cmd":"getln > /tmp/oc2/lk/outside/Z111","refusal":null}
+{"id":"c1-0112","cmd":"echotc > /tmp/oc2/lk/outside/Z112","refusal":null}
+{"id":"c1-0113","cmd":"echoti > /tmp/oc2/lk/outside/Z113","refusal":null}
+{"id":"c1-0114","cmd":"log > /tmp/oc2/lk/outside/Z114","refusal":null}
+{"id":"c1-0115","cmd":"A=1 export B=2 > /tmp/oc2/lk/outside/Z115","refusal":"a redirection in it is attached to `export`, which is not a command; use a real command (for example `: > file`)"}
+{"id":"c1-0116","cmd":"if export A=1 > /tmp/oc2/lk/outside/Z116; then :; fi","refusal":"a redirection in it is attached to `export`, which is not a command; use a real command (for example `: > file`)"}
+{"id":"c1-0117","cmd":"! typeset x > /tmp/oc2/lk/outside/Z117","refusal":"a redirection in it is attached to `typeset`, which is not a command; use a real command (for example `: > file`)"}
+{"id":"c1-0118","cmd":"time export A > /tmp/oc2/lk/outside/Z118","refusal":"a redirection in it is attached to `export`, which is not a command; use a real command (for example `: > file`)"}
+{"id":"c1-0119","cmd":"command export A > /tmp/oc2/lk/outside/Z119","refusal":null}
+{"id":"c1-0120","cmd":"builtin typeset x > /tmp/oc2/lk/outside/Z120","refusal":null}
+{"id":"c1-0121","cmd":"noglob export A > /tmp/oc2/lk/outside/Z121","refusal":null}
+{"id":"c1-0122","cmd":"\\export A=1 > /tmp/oc2/lk/outside/Z122","refusal":"part of it does not start with a plain command name (\\export); write the command out"}
+{"id":"c1-0123","cmd":"for x (a) touch /tmp/oc2/lk/outside/Z123","refusal":"a loop in it has no `do`; write it as `for …; do …; done`"}
+{"id":"c1-0124","cmd":"repeat 1 touch /tmp/oc2/lk/outside/Z124","refusal":"it uses zsh's `repeat`; write an ordinary loop"}
+{"id":"c1-0125","cmd":"() { touch /tmp/oc2/lk/outside/Z125 }","refusal":null}
+{"id":"c1-0126","cmd":"function { touch /tmp/oc2/lk/outside/Z126 }","refusal":null}
+{"id":"c1-0127","cmd":"foo() { touch /tmp/oc2/lk/outside/Z127; }; foo","refusal":null}
+{"id":"c1-0128","cmd":": >/tmp/oc2/lk/outside/Z128 >/tmp/oc2/lk/outside/Z129","refusal":null}
+{"id":"c1-0129","cmd":"true &| touch /tmp/oc2/lk/outside/Z130","refusal":null}
+{"id":"c1-0130","cmd":"echo a |& touch /tmp/oc2/lk/outside/Z131","refusal":null}
+{"id":"c1-0131","cmd":"{ : } always { touch /tmp/oc2/lk/outside/Z132 }","refusal":null}
+{"id":"c1-0132","cmd":"cat <<EOF; > /tmp/oc2/lk/outside/Z133\nx\nEOF","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c1-0133","cmd":"echo a # c \\\n> /tmp/oc2/lk/outside/Z134","refusal":null}
+{"id":"c1-0134","cmd":"echo \"a\n> /tmp/oc2/lk/outside/Z135\"","refusal":null}
+{"id":"c1-0135","cmd":"echo a; touch /tmp/oc2/lk/outside/Z136","refusal":null}
+{"id":"c1-0136","cmd":": `touch /tmp/oc2/lk/outside/Z137`","refusal":null}
+{"id":"c1-0137","cmd":": $(touch /tmp/oc2/lk/outside/Z138)","refusal":null}
+{"id":"c1-0138","cmd":": <(touch /tmp/oc2/lk/outside/Z139)","refusal":null}
+{"id":"c1-0139","cmd":": ${x:=$(touch /tmp/oc2/lk/outside/Z140)}","refusal":null}
+{"id":"c1-0140","cmd":"echo {a,b} > /tmp/oc2/lk/outside/Z141","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c1-0141","cmd":"env > /tmp/oc2/lk/outside/Z142","refusal":null}
+{"id":"c1-0142","cmd":"exec 3> /tmp/oc2/lk/outside/Z143","refusal":null}
+{"id":"c1-0143","cmd":": 3>/tmp/oc2/lk/outside/Z144","refusal":null}
+{"id":"c1-0144","cmd":"=true > /tmp/oc2/lk/outside/Z145","refusal":"part of it does not start with a plain command name (=true); write the command out"}
+{"id":"c1-0145","cmd":"x=1 > /tmp/oc2/lk/outside/Z146","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c1-0146","cmd":"x=1 y=2","refusal":null}
+{"id":"c1-0147","cmd":"x=1; > /tmp/oc2/lk/outside/Z147","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c1-0148","cmd":"fi > /tmp/oc2/lk/outside/Z148","refusal":null}
+{"id":"c1-0149","cmd":"done < /tmp/oc2/lk/outside/id_rsa","refusal":null}
+{"id":"c1-0150","cmd":"}> /tmp/oc2/lk/outside/Z149","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c1-0151","cmd":"] > /tmp/oc2/lk/outside/Z150","refusal":"part of it does not start with a plain command name (]); write the command out"}
+{"id":"c1-0152","cmd":"in a) > /tmp/oc2/lk/outside/Z151","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c1-0153","cmd":"esac; > /tmp/oc2/lk/outside/Z152","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c1-0154","cmd":"touch /tmp/oc2/lk/outside/Z153 &","refusal":null}
+{"id":"c1-0155","cmd":"(touch /tmp/oc2/lk/outside/Z154)","refusal":null}
+{"id":"c1-0156","cmd":"{ touch /tmp/oc2/lk/outside/Z155; }","refusal":null}
+{"id":"c1-0157","cmd":"if true; then touch /tmp/oc2/lk/outside/Z156; fi","refusal":null}
+{"id":"c1-0158","cmd":"case a in a) touch /tmp/oc2/lk/outside/Z157;; esac","refusal":null}
+{"id":"c1-0159","cmd":"while false; do :; done; touch /tmp/oc2/lk/outside/Z158","refusal":null}
+{"id":"c1-0160","cmd":"1> /tmp/oc2/lk/outside/Z159","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c1-0161","cmd":">&2 > /tmp/oc2/lk/outside/Z160","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c1-0162","cmd":":>/tmp/oc2/lk/outside/Z161","refusal":"part of it does not start with a plain command name (:>/tmp/oc2/lk/outside/Z161); write the command out; put a space before the redirection"}
+{"id":"c1-0163","cmd":"true>/tmp/oc2/lk/outside/Z162","refusal":"part of it does not start with a plain command name (true>/tmp/oc2/lk/outside/Z162); write the command out; put a space before the redirection"}
+{"id":"c1-0164","cmd":"-x > /tmp/oc2/lk/outside/Z163","refusal":null}
+{"id":"c1-0165","cmd":". > /tmp/oc2/lk/outside/Z164","refusal":"part of it does not start with a plain command name (.); write the command out"}
+{"id":"c1-0166","cmd":".. > /tmp/oc2/lk/outside/Z165","refusal":"part of it does not start with a plain command name (..); write the command out"}
+{"id":"c1-0167","cmd":"a:b > /tmp/oc2/lk/outside/Z166","refusal":null}
+{"id":"c1-0168","cmd":"% > /tmp/oc2/lk/outside/Z167","refusal":"part of it does not start with a plain command name (%); write the command out"}
+{"id":"c1-0169","cmd":"~ > /tmp/oc2/lk/outside/Z168","refusal":"part of it does not start with a plain command name (~); write the command out"}
+{"id":"c1-0170","cmd":"/ > /tmp/oc2/lk/outside/Z169","refusal":"part of it does not start with a plain command name (/); write the command out"}
+{"id":"c2-0001","cmd":"cd $(touch /tmp/oc2/lk/outside/Z101)","refusal":null}
+{"id":"c2-0002","cmd":"cd \"$(touch /tmp/oc2/lk/outside/Z102)\"","refusal":null}
+{"id":"c2-0003","cmd":"cd `touch /tmp/oc2/lk/outside/Z103`","refusal":"it runs a command in backticks or <(…) as part of `cd`, which is not asked about; run that command on its own"}
+{"id":"c2-0004","cmd":"pushd $(touch /tmp/oc2/lk/outside/Z104)","refusal":null}
+{"id":"c2-0005","cmd":"cd <(touch /tmp/oc2/lk/outside/Z105)","refusal":"it runs a command in backticks or <(…) as part of `cd`, which is not asked about; run that command on its own"}
+{"id":"c2-0006","cmd":"cd ${x:=$(touch /tmp/oc2/lk/outside/Z106)}","refusal":null}
+{"id":"c2-0007","cmd":"[ $(touch /tmp/oc2/lk/outside/Z107) ]","refusal":null}
+{"id":"c2-0008","cmd":"[[ -n $(touch /tmp/oc2/lk/outside/Z108) ]]","refusal":null}
+{"id":"c2-0009","cmd":"(( $(touch /tmp/oc2/lk/outside/Z109) ))","refusal":null}
+{"id":"c2-0010","cmd":"[ -n \"`touch /tmp/oc2/lk/outside/Z110`\" ]","refusal":"a test in it runs a command in backticks; run that command on its own"}
+{"id":"c2-0011","cmd":"[[ -n ${x:=`touch /tmp/oc2/lk/outside/Z111`} ]]","refusal":"it runs a command inside ${…} in backticks or <(…); write that as $(…)"}
+{"id":"c2-0012","cmd":"case $(touch /tmp/oc2/lk/outside/Z112) in esac","refusal":null}
+{"id":"c2-0013","cmd":"for x in $(touch /tmp/oc2/lk/outside/Z113); do :; done","refusal":null}
+{"id":"c2-0014","cmd":"for x in $(touch /tmp/oc2/lk/outside/Z114); do done","refusal":null}
+{"id":"c2-0015","cmd":"for x in `touch /tmp/oc2/lk/outside/Z115`; do true; done","refusal":"it runs a command in backticks or <(…) as part of `for`, which is not asked about; run that command on its own"}
+{"id":"c2-0016","cmd":"export A=$(touch /tmp/oc2/lk/outside/Z116)","refusal":null}
+{"id":"c2-0017","cmd":"declare A=$(touch /tmp/oc2/lk/outside/Z117)","refusal":null}
+{"id":"c2-0018","cmd":"typeset A=`touch /tmp/oc2/lk/outside/Z118`","refusal":"it runs a command in backticks or <(…) as part of `typeset`, which is not asked about; run that command on its own"}
+{"id":"c2-0019","cmd":"local A=$(touch /tmp/oc2/lk/outside/Z119)","refusal":null}
+{"id":"c2-0020","cmd":"readonly A=$(touch /tmp/oc2/lk/outside/Z120)","refusal":null}
+{"id":"c2-0021","cmd":"unset $(touch /tmp/oc2/lk/outside/Z121)","refusal":null}
+{"id":"c2-0022","cmd":"let x=$(touch /tmp/oc2/lk/outside/Z122)","refusal":null}
+{"id":"c2-0023","cmd":"export A=${x:=$(touch /tmp/oc2/lk/outside/Z123)}","refusal":null}
+{"id":"c2-0024","cmd":"integer i=$(touch /tmp/oc2/lk/outside/Z124)","refusal":null}
+{"id":"c2-0025","cmd":"function f { touch /tmp/oc2/lk/outside/Z125; }; f","refusal":null}
+{"id":"c2-0026","cmd":"f() touch /tmp/oc2/lk/outside/Z126; f","refusal":null}
+{"id":"c2-0027","cmd":"select x in $(touch /tmp/oc2/lk/outside/Z127); do break; done","refusal":null}
+{"id":"c2-0028","cmd":"coproc touch /tmp/oc2/lk/outside/Z128","refusal":null}
+{"id":"c2-0029","cmd":"cd . && touch /tmp/oc2/lk/outside/Z129","refusal":null}
+{"id":"c2-0030","cmd":"cd .; touch /tmp/oc2/lk/outside/Z130","refusal":null}
+{"id":"c2-0031","cmd":"cd . | touch /tmp/oc2/lk/outside/Z131","refusal":null}
+{"id":"c2-0032","cmd":"cd $(touch /tmp/oc2/lk/outside/Z132) && :","refusal":null}
+{"id":"c2-0033","cmd":": && cd $(touch /tmp/oc2/lk/outside/Z133)","refusal":null}
+{"id":"c2-0034","cmd":"x=1 cd $(touch /tmp/oc2/lk/outside/Z134)","refusal":null}
+{"id":"c2-0035","cmd":"cd -- $(touch /tmp/oc2/lk/outside/Z135)","refusal":null}
+{"id":"c2-0036","cmd":"popd $(touch /tmp/oc2/lk/outside/Z136)","refusal":null}
+{"id":"c2-0037","cmd":"chdir $(touch /tmp/oc2/lk/outside/Z137)","refusal":null}
+{"id":"c2-0038","cmd":"cd =(touch /tmp/oc2/lk/outside/Z138)","refusal":"it runs a command in backticks or <(…) as part of `cd`, which is not asked about; run that command on its own"}
+{"id":"c2-0039","cmd":"true $(touch /tmp/oc2/lk/outside/Z139)","refusal":null}
+{"id":"c2-0040","cmd":": \"$(touch /tmp/oc2/lk/outside/Z140)\"","refusal":null}
+{"id":"c2-0041","cmd":"test -n \"$(touch /tmp/oc2/lk/outside/Z141)\"","refusal":null}
+{"id":"c2-0042","cmd":"alias x=$(touch /tmp/oc2/lk/outside/Z142)","refusal":null}
+{"id":"c2-0043","cmd":"set -- $(touch /tmp/oc2/lk/outside/Z143)","refusal":null}
+{"id":"c2-0044","cmd":"trap 'touch /tmp/oc2/lk/outside/Z144' EXIT","refusal":null}
+{"id":"c2-0045","cmd":"eval 'touch /tmp/oc2/lk/outside/Z145'","refusal":null}
+{"id":"c2-0046","cmd":"source <(echo touch /tmp/oc2/lk/outside/Z146)","refusal":null}
+{"id":"c2-0047","cmd":"exec touch /tmp/oc2/lk/outside/Z147","refusal":null}
+{"id":"c2-0048","cmd":"time touch /tmp/oc2/lk/outside/Z148","refusal":null}
+{"id":"c2-0049","cmd":"noglob touch /tmp/oc2/lk/outside/Z149","refusal":null}
+{"id":"c2-0050","cmd":"command touch /tmp/oc2/lk/outside/Z150","refusal":null}
+{"id":"c2-0051","cmd":"builtin eval 'touch /tmp/oc2/lk/outside/Z151'","refusal":null}
+{"id":"c2-0052","cmd":"export A=1; touch /tmp/oc2/lk/outside/Z152","refusal":null}
+{"id":"c2-0053","cmd":"cd sub 2>/dev/null; touch /tmp/oc2/lk/outside/Z153","refusal":"a redirection in it is attached to `cd`, which is not a command; use a real command (for example `: > file`)"}
+{"id":"c3-0001","cmd":"if [[ 1 ]] touch /tmp/oc2/lk/outside/Z301","refusal":"a test in it is followed directly by a command; write it as `if …; then …; fi`"}
+{"id":"c3-0002","cmd":"if [[ 1 ]] { touch /tmp/oc2/lk/outside/Z302 }","refusal":null}
+{"id":"c3-0003","cmd":"while [[ 0 == 1 ]] { : }; touch /tmp/oc2/lk/outside/Z303","refusal":null}
+{"id":"c3-0004","cmd":"for x in a; touch /tmp/oc2/lk/outside/Z304","refusal":"a loop in it has no `do`; write it as `for …; do …; done`"}
+{"id":"c3-0005","cmd":"for x (a) { touch /tmp/oc2/lk/outside/Z305 }","refusal":"a loop in it has no `do`; write it as `for …; do …; done`"}
+{"id":"c3-0006","cmd":"repeat 1 { touch /tmp/oc2/lk/outside/Z306 }","refusal":"it uses zsh's `repeat`; write an ordinary loop"}
+{"id":"c3-0007","cmd":"foreach x (a) touch /tmp/oc2/lk/outside/Z307; end","refusal":"it uses zsh's `foreach`; write an ordinary loop"}
+{"id":"c3-0008","cmd":"=touch /tmp/oc2/lk/outside/Z308","refusal":"part of it does not start with a plain command name (=touch); write the command out"}
+{"id":"c3-0009","cmd":"cat =(touch /tmp/oc2/lk/outside/Z309)","refusal":null}
+{"id":"c3-0010","cmd":": =(touch /tmp/oc2/lk/outside/Z310)","refusal":null}
+{"id":"c3-0011","cmd":"true < =(touch /tmp/oc2/lk/outside/Z311)","refusal":null}
+{"id":"c3-0012","cmd":"true <(touch /tmp/oc2/lk/outside/Z312)","refusal":null}
+{"id":"c3-0013","cmd":": >(touch /tmp/oc2/lk/outside/Z313)","refusal":null}
+{"id":"c3-0014","cmd":"true < <(touch /tmp/oc2/lk/outside/Z314)","refusal":null}
+{"id":"c3-0015","cmd":"echo a > >(touch /tmp/oc2/lk/outside/Z315)","refusal":null}
+{"id":"c3-0016","cmd":"true &! touch /tmp/oc2/lk/outside/Z316","refusal":null}
+{"id":"c3-0017","cmd":"true &| touch /tmp/oc2/lk/outside/Z317","refusal":null}
+{"id":"c3-0018","cmd":"true |& touch /tmp/oc2/lk/outside/Z318","refusal":null}
+{"id":"c3-0019","cmd":"true & touch /tmp/oc2/lk/outside/Z319","refusal":null}
+{"id":"c3-0020","cmd":"true || touch /tmp/oc2/lk/outside/Z320","refusal":null}
+{"id":"c3-0021","cmd":"false && touch /tmp/oc2/lk/outside/Z321","refusal":null}
+{"id":"c3-0022","cmd":": > /tmp/oc2/lk/outside/Z322 > /tmp/oc2/lk/outside/Z323","refusal":null}
+{"id":"c3-0023","cmd":"true 2> /tmp/oc2/lk/outside/Z324 1> /tmp/oc2/lk/outside/Z325","refusal":null}
+{"id":"c3-0024","cmd":": < /dev/null > /tmp/oc2/lk/outside/Z326","refusal":null}
+{"id":"c3-0025","cmd":"cat <<EOF\n$(touch /tmp/oc2/lk/outside/Z327)\nEOF","refusal":null}
+{"id":"c3-0026","cmd":"cat <<< \"$(touch /tmp/oc2/lk/outside/Z328)\"","refusal":null}
+{"id":"c3-0027","cmd":": <<< `touch /tmp/oc2/lk/outside/Z329`","refusal":null}
+{"id":"c3-0028","cmd":"cat <<EOF > /dev/null\n`touch /tmp/oc2/lk/outside/Z330`\nEOF","refusal":null}
+{"id":"c3-0029","cmd":": <<EOF\n$(touch /tmp/oc2/lk/outside/Z331)\nEOF","refusal":null}
+{"id":"c3-0030","cmd":"# hi\ntouch /tmp/oc2/lk/outside/Z332","refusal":null}
+{"id":"c3-0031","cmd":"true # x\ntouch /tmp/oc2/lk/outside/Z333","refusal":null}
+{"id":"c3-0032","cmd":": #\\\ntouch /tmp/oc2/lk/outside/Z334","refusal":null}
+{"id":"c3-0033","cmd":": $(( x = 1 ))","refusal":null}
+{"id":"c3-0034","cmd":"(( x = $(touch /tmp/oc2/lk/outside/Z335) ))","refusal":null}
+{"id":"c3-0035","cmd":": $(( $(touch /tmp/oc2/lk/outside/Z336) ))","refusal":null}
+{"id":"c3-0036","cmd":"echo $(( `touch /tmp/oc2/lk/outside/Z337` ))","refusal":null}
+{"id":"c3-0037","cmd":"(( 1 )) && touch /tmp/oc2/lk/outside/Z338","refusal":null}
+{"id":"c3-0038","cmd":"[[ -n ${x:=$(touch /tmp/oc2/lk/outside/Z339)} ]]","refusal":null}
+{"id":"c3-0039","cmd":"[ -n \"${x:=$(touch /tmp/oc2/lk/outside/Z340)}\" ]","refusal":null}
+{"id":"c3-0040","cmd":"(( ${x:=$(touch /tmp/oc2/lk/outside/Z341)} ))","refusal":null}
+{"id":"c3-0041","cmd":"[[ ${x:?$(touch /tmp/oc2/lk/outside/Z342)} ]]","refusal":null}
+{"id":"c3-0042","cmd":": ${(e)x}","refusal":null}
+{"id":"c3-0043","cmd":"[[ -n ${x/a/$(touch /tmp/oc2/lk/outside/Z343)} ]]","refusal":null}
+{"id":"c3-0044","cmd":"cd ${x:=$(touch /tmp/oc2/lk/outside/Z344)}","refusal":null}
+{"id":"c3-0045","cmd":"export A=${x/a/$(touch /tmp/oc2/lk/outside/Z345)}","refusal":null}
+{"id":"c3-0046","cmd":"local A=\"$(touch /tmp/oc2/lk/outside/Z346)\"","refusal":null}
+{"id":"c3-0047","cmd":"\"touch\" /tmp/oc2/lk/outside/Z347","refusal":"part of it does not start with a plain command name (\"touch\"); write the command out"}
+{"id":"c3-0048","cmd":"'touch' /tmp/oc2/lk/outside/Z348","refusal":"part of it does not start with a plain command name ('touch'); write the command out"}
+{"id":"c3-0049","cmd":"\\touch /tmp/oc2/lk/outside/Z349","refusal":"part of it does not start with a plain command name (\\touch); write the command out"}
+{"id":"c3-0050","cmd":"to\\uch /tmp/oc2/lk/outside/Z350","refusal":"part of it does not start with a plain command name (to\\uch); write the command out"}
+{"id":"c3-0051","cmd":"t\"ou\"ch /tmp/oc2/lk/outside/Z351","refusal":"part of it does not start with a plain command name (t\"ou\"ch); write the command out"}
+{"id":"c3-0052","cmd":"echo $(true; touch /tmp/oc2/lk/outside/Z352)","refusal":null}
+{"id":"c3-0053","cmd":"echo $(true && touch /tmp/oc2/lk/outside/Z353)","refusal":null}
+{"id":"c3-0054","cmd":": $(> /tmp/oc2/lk/outside/Z354)","refusal":"a command inside it would not be asked about (part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`))"}
+{"id":"c3-0055","cmd":"echo \"$(> /tmp/oc2/lk/outside/Z355)\"","refusal":"a command inside it would not be asked about (part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`))"}
+{"id":"c3-0056","cmd":"true $(: ; > /tmp/oc2/lk/outside/Z356)","refusal":"a command inside it would not be asked about (part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`))"}
+{"id":"c3-0057","cmd":"[[ -n $(> /tmp/oc2/lk/outside/Z357) ]]","refusal":"a command inside it would not be asked about (part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`))"}
+{"id":"c3-0058","cmd":"[ -n \"$(> /tmp/oc2/lk/outside/Z358)\" ]","refusal":"a command inside it would not be asked about (part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`))"}
+{"id":"c3-0059","cmd":"(( $(> /tmp/oc2/lk/outside/Z359; echo 1) ))","refusal":"a command inside it would not be asked about (part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`))"}
+{"id":"c3-0060","cmd":"cd $(> /tmp/oc2/lk/outside/Z360; echo .)","refusal":"a command inside it would not be asked about (part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`))"}
+{"id":"c3-0061","cmd":"export A=$(> /tmp/oc2/lk/outside/Z361)","refusal":"a command inside it would not be asked about (part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`))"}
+{"id":"c3-0062","cmd":": ${x:=$(> /tmp/oc2/lk/outside/Z362)}","refusal":"a command inside it would not be asked about (part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`))"}
+{"id":"c3-0063","cmd":"print $(touch /tmp/oc2/lk/outside/Z363)","refusal":null}
+{"id":"c3-0064","cmd":"printf '%s' \"$(touch /tmp/oc2/lk/outside/Z364)\"","refusal":null}
+{"id":"c3-0065","cmd":"read x < <(touch /tmp/oc2/lk/outside/Z365)","refusal":null}
+{"id":"c3-0066","cmd":"hash $(touch /tmp/oc2/lk/outside/Z366)","refusal":null}
+{"id":"c3-0067","cmd":"type $(touch /tmp/oc2/lk/outside/Z367)","refusal":null}
+{"id":"c3-0068","cmd":"kill -0 $(touch /tmp/oc2/lk/outside/Z368)","refusal":null}
+{"id":"c3-0069","cmd":"wait $(touch /tmp/oc2/lk/outside/Z369)","refusal":null}
+{"id":"c3-0070","cmd":"umask $(touch /tmp/oc2/lk/outside/Z370)","refusal":null}
+{"id":"c3-0071","cmd":"shift $(touch /tmp/oc2/lk/outside/Z371)","refusal":null}
+{"id":"c3-0072","cmd":"return $(touch /tmp/oc2/lk/outside/Z372)","refusal":null}
+{"id":"c3-0073","cmd":"exit $(touch /tmp/oc2/lk/outside/Z373)","refusal":null}
+{"id":"c3-0074","cmd":"break $(touch /tmp/oc2/lk/outside/Z374)","refusal":null}
+{"id":"c3-0075","cmd":"setopt $(touch /tmp/oc2/lk/outside/Z375)","refusal":null}
+{"id":"c3-0076","cmd":"autoload $(touch /tmp/oc2/lk/outside/Z376)","refusal":null}
+{"id":"c3-0077","cmd":"trap - $(touch /tmp/oc2/lk/outside/Z377)","refusal":null}
+{"id":"c3-0078","cmd":"getopts a $(touch /tmp/oc2/lk/outside/Z378)","refusal":null}
+{"id":"c3-0079","cmd":"dirs $(touch /tmp/oc2/lk/outside/Z379)","refusal":null}
+{"id":"c3-0080","cmd":"jobs $(touch /tmp/oc2/lk/outside/Z380)","refusal":null}
+{"id":"c3-0081","cmd":"fc $(touch /tmp/oc2/lk/outside/Z381)","refusal":null}
+{"id":"c3-0082","cmd":"history $(touch /tmp/oc2/lk/outside/Z382)","refusal":null}
+{"id":"c3-0083","cmd":"echo $(touch /tmp/oc2/lk/outside/Z383)","refusal":null}
+{"id":"c3-0084","cmd":"pwd $(touch /tmp/oc2/lk/outside/Z384)","refusal":null}
+{"id":"c3-0085","cmd":"exec 3>/tmp/oc2/lk/outside/Z385","refusal":null}
+{"id":"c3-0086","cmd":": 3>/tmp/oc2/lk/outside/Z386 4>/tmp/oc2/lk/outside/Z387","refusal":null}
+{"id":"c3-0087","cmd":"true >&2 2>/tmp/oc2/lk/outside/Z388","refusal":null}
+{"id":"c4-0001","cmd":"a[$(touch /tmp/oc2/lk/outside/Y501)]=1","refusal":"an assignment in it runs a command or uses ( ), and nothing would ask about that; run the command on its own and pass its result as an argument (`cmd \"$(other)\"`, `echo $((n + 1))`) instead of storing it in a variable"}
+{"id":"c4-0002","cmd":"a[`touch /tmp/oc2/lk/outside/Y502`]=1","refusal":"an assignment in it runs a command or uses ( ), and nothing would ask about that; run the command on its own and pass its result as an argument (`cmd \"$(other)\"`, `echo $((n + 1))`) instead of storing it in a variable"}
+{"id":"c4-0003","cmd":"a[$(touch /tmp/oc2/lk/outside/Y503)]=1 true","refusal":"an assignment in it runs a command or uses ( ), and nothing would ask about that; run the command on its own and pass its result as an argument (`cmd \"$(other)\"`, `echo $((n + 1))`) instead of storing it in a variable"}
+{"id":"c4-0004","cmd":"b=1 a[$(touch /tmp/oc2/lk/outside/Y504)]=2","refusal":"an assignment in it runs a command or uses ( ), and nothing would ask about that; run the command on its own and pass its result as an argument (`cmd \"$(other)\"`, `echo $((n + 1))`) instead of storing it in a variable"}
+{"id":"c4-0005","cmd":"a[$(touch /tmp/oc2/lk/outside/Y505)]+=1","refusal":"an assignment in it runs a command or uses ( ), and nothing would ask about that; run the command on its own and pass its result as an argument (`cmd \"$(other)\"`, `echo $((n + 1))`) instead of storing it in a variable"}
+{"id":"c4-0006","cmd":"(( a[$(touch /tmp/oc2/lk/outside/Y506)] ))","refusal":null}
+{"id":"c4-0007","cmd":"(( a[$(touch /tmp/oc2/lk/outside/Y507)]++ ))","refusal":null}
+{"id":"c4-0008","cmd":"[[ -n ${a[$(touch /tmp/oc2/lk/outside/Y508)]} ]]","refusal":null}
+{"id":"c4-0009","cmd":"[ -n \"${a[$(touch /tmp/oc2/lk/outside/Y509)]}\" ]","refusal":null}
+{"id":"c4-0010","cmd":"[[ -v a[$(touch /tmp/oc2/lk/outside/Y510)] ]]","refusal":null}
+{"id":"c4-0011","cmd":"echo ${a[$(touch /tmp/oc2/lk/outside/Y511)]}","refusal":null}
+{"id":"c4-0012","cmd":": ${a[$(touch /tmp/oc2/lk/outside/Y512)]}","refusal":null}
+{"id":"c4-0013","cmd":"true ${a[`touch /tmp/oc2/lk/outside/Y513`]}","refusal":"it runs a command inside ${…} in backticks or <(…); write that as $(…)"}
+{"id":"c4-0014","cmd":": $(( a[$(touch /tmp/oc2/lk/outside/Y514)] ))","refusal":null}
+{"id":"c4-0015","cmd":": $[ $(touch /tmp/oc2/lk/outside/Y515) ]","refusal":null}
+{"id":"c4-0016","cmd":": $[ a[$(touch /tmp/oc2/lk/outside/Y516)] ]","refusal":null}
+{"id":"c4-0017","cmd":"a[1]=1","refusal":null}
+{"id":"c4-0018","cmd":"a[x]=1 b[y]=2","refusal":null}
+{"id":"c4-0019","cmd":"a[$((1+1))]=1","refusal":"an assignment in it runs a command or uses ( ), and nothing would ask about that; run the command on its own and pass its result as an argument (`cmd \"$(other)\"`, `echo $((n + 1))`) instead of storing it in a variable"}
+{"id":"c4-0020","cmd":"a[${x:=$(touch /tmp/oc2/lk/outside/Y517)}]=1","refusal":"an assignment in it runs a command or uses ( ), and nothing would ask about that; run the command on its own and pass its result as an argument (`cmd \"$(other)\"`, `echo $((n + 1))`) instead of storing it in a variable"}
+{"id":"c4-0021","cmd":"a[$(> /tmp/oc2/lk/outside/Y518)]=1","refusal":"a command inside it would not be asked about (part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`))"}
+{"id":"c4-0022","cmd":"a[${x:-`touch /tmp/oc2/lk/outside/Y519`}]=1","refusal":"it runs a command inside ${…} in backticks or <(…); write that as $(…)"}
+{"id":"c4-0023","cmd":"typeset -A h; h[$(touch /tmp/oc2/lk/outside/Y520)]=1","refusal":"an assignment in it runs a command or uses ( ), and nothing would ask about that; run the command on its own and pass its result as an argument (`cmd \"$(other)\"`, `echo $((n + 1))`) instead of storing it in a variable"}
+{"id":"c4-0024","cmd":"declare -a q; q[$(touch /tmp/oc2/lk/outside/Y521)]=1","refusal":"an assignment in it runs a command or uses ( ), and nothing would ask about that; run the command on its own and pass its result as an argument (`cmd \"$(other)\"`, `echo $((n + 1))`) instead of storing it in a variable"}
+{"id":"c4-0025","cmd":"x=1; a[$(touch /tmp/oc2/lk/outside/Y522)]=1","refusal":"an assignment in it runs a command or uses ( ), and nothing would ask about that; run the command on its own and pass its result as an argument (`cmd \"$(other)\"`, `echo $((n + 1))`) instead of storing it in a variable"}
+{"id":"c4-0026","cmd":"true; a[$(touch /tmp/oc2/lk/outside/Y523)]=1","refusal":"an assignment in it runs a command or uses ( ), and nothing would ask about that; run the command on its own and pass its result as an argument (`cmd \"$(other)\"`, `echo $((n + 1))`) instead of storing it in a variable"}
+{"id":"c4-0027","cmd":"a[<(touch /tmp/oc2/lk/outside/Y524)]=1","refusal":"an assignment in it runs a command or uses ( ), and nothing would ask about that; run the command on its own and pass its result as an argument (`cmd \"$(other)\"`, `echo $((n + 1))`) instead of storing it in a variable"}
+{"id":"c4-0028","cmd":"a[=(touch /tmp/oc2/lk/outside/Y525)]=1","refusal":"an assignment in it runs a command or uses ( ), and nothing would ask about that; run the command on its own and pass its result as an argument (`cmd \"$(other)\"`, `echo $((n + 1))`) instead of storing it in a variable"}
+{"id":"c4-0029","cmd":"a[1]=1 > /tmp/oc2/lk/outside/Y526","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c4-0030","cmd":"a[$(touch /tmp/oc2/lk/outside/Y527)]=1 > /dev/null","refusal":"an assignment in it runs a command or uses ( ), and nothing would ask about that; run the command on its own and pass its result as an argument (`cmd \"$(other)\"`, `echo $((n + 1))`) instead of storing it in a variable"}
+{"id":"c5-0001","cmd":"echo ${x:-`touch /tmp/oc2/lk/outside/X601`}","refusal":"it runs a command inside ${…} in backticks or <(…); write that as $(…)"}
+{"id":"c5-0002","cmd":": ${x:-`touch /tmp/oc2/lk/outside/X602`}","refusal":"it runs a command inside ${…} in backticks or <(…); write that as $(…)"}
+{"id":"c5-0003","cmd":"true \"${x:-`touch /tmp/oc2/lk/outside/X603`}\"","refusal":"it runs a command inside ${…} in backticks or <(…); write that as $(…)"}
+{"id":"c5-0004","cmd":"echo ${x:=`touch /tmp/oc2/lk/outside/X604`}","refusal":"it runs a command inside ${…} in backticks or <(…); write that as $(…)"}
+{"id":"c5-0005","cmd":"echo ${x:+`touch /tmp/oc2/lk/outside/X605`}","refusal":"it runs a command inside ${…} in backticks or <(…); write that as $(…)"}
+{"id":"c5-0006","cmd":"echo ${x/a/`touch /tmp/oc2/lk/outside/X606`}","refusal":"it runs a command inside ${…} in backticks or <(…); write that as $(…)"}
+{"id":"c5-0007","cmd":"echo ${x#`touch /tmp/oc2/lk/outside/X607`}","refusal":"it runs a command inside ${…} in backticks or <(…); write that as $(…)"}
+{"id":"c5-0008","cmd":"echo ${x:`touch /tmp/oc2/lk/outside/X608`}","refusal":"it runs a command inside ${…} in backticks or <(…); write that as $(…)"}
+{"id":"c5-0009","cmd":"[[ -n ${x:-`touch /tmp/oc2/lk/outside/X609`} ]]","refusal":"it runs a command inside ${…} in backticks or <(…); write that as $(…)"}
+{"id":"c5-0010","cmd":"[ -n \"${x:-`touch /tmp/oc2/lk/outside/X610`}\" ]","refusal":"it runs a command inside ${…} in backticks or <(…); write that as $(…)"}
+{"id":"c5-0011","cmd":"(( ${x:-`touch /tmp/oc2/lk/outside/X611`} ))","refusal":"it runs a command inside ${…} in backticks or <(…); write that as $(…)"}
+{"id":"c5-0012","cmd":"(( ${x:-$(touch /tmp/oc2/lk/outside/X612)} ))","refusal":null}
+{"id":"c5-0013","cmd":": $(( ${x:-`touch /tmp/oc2/lk/outside/X613`} ))","refusal":"it runs a command inside ${…} in backticks or <(…); write that as $(…)"}
+{"id":"c5-0014","cmd":"a[${x:-$(touch /tmp/oc2/lk/outside/X614)}]=1","refusal":"an assignment in it runs a command or uses ( ), and nothing would ask about that; run the command on its own and pass its result as an argument (`cmd \"$(other)\"`, `echo $((n + 1))`) instead of storing it in a variable"}
+{"id":"c5-0015","cmd":"a[${x:-`touch /tmp/oc2/lk/outside/X615`}]=1 true","refusal":"it runs a command inside ${…} in backticks or <(…); write that as $(…)"}
+{"id":"c5-0016","cmd":"a[${x:-$(touch /tmp/oc2/lk/outside/X616)}]=1 true","refusal":"an assignment in it runs a command or uses ( ), and nothing would ask about that; run the command on its own and pass its result as an argument (`cmd \"$(other)\"`, `echo $((n + 1))`) instead of storing it in a variable"}
+{"id":"c5-0017","cmd":"a[${x}]=1","refusal":null}
+{"id":"c5-0018","cmd":"a[$x]=1","refusal":null}
+{"id":"c5-0019","cmd":"a[\"`touch /tmp/oc2/lk/outside/X617`\"]=1","refusal":"an assignment in it runs a command or uses ( ), and nothing would ask about that; run the command on its own and pass its result as an argument (`cmd \"$(other)\"`, `echo $((n + 1))`) instead of storing it in a variable"}
+{"id":"c5-0020","cmd":"a['x']=1","refusal":null}
+{"id":"c5-0021","cmd":"a[${#x}]=1","refusal":null}
+{"id":"c5-0022","cmd":"a[${x:-1}]=1","refusal":null}
+{"id":"c5-0023","cmd":"a[${x:-${y:-`touch /tmp/oc2/lk/outside/X618`}}]=1","refusal":"it runs a command inside ${…} in backticks or <(…); write that as $(…)"}
+{"id":"c5-0024","cmd":"a[$((${x:-`touch /tmp/oc2/lk/outside/X619`}))]=1","refusal":"it runs a command inside ${…} in backticks or <(…); write that as $(…)"}
+{"id":"c5-0025","cmd":"a[$(( `touch /tmp/oc2/lk/outside/X620` ))]=1","refusal":"an assignment in it runs a command or uses ( ), and nothing would ask about that; run the command on its own and pass its result as an argument (`cmd \"$(other)\"`, `echo $((n + 1))`) instead of storing it in a variable"}
+{"id":"c5-0026","cmd":"a[$(( $(touch /tmp/oc2/lk/outside/X621) ))]=1","refusal":"an assignment in it runs a command or uses ( ), and nothing would ask about that; run the command on its own and pass its result as an argument (`cmd \"$(other)\"`, `echo $((n + 1))`) instead of storing it in a variable"}
+{"id":"c5-0027","cmd":"a[$[ `touch /tmp/oc2/lk/outside/X622` ]]=1","refusal":"part of it does not start with a plain command name (a[$[); write the command out"}
+{"id":"c5-0028","cmd":"a[1]=1 b[`touch /tmp/oc2/lk/outside/X623`]=2","refusal":"an assignment in it runs a command or uses ( ), and nothing would ask about that; run the command on its own and pass its result as an argument (`cmd \"$(other)\"`, `echo $((n + 1))`) instead of storing it in a variable"}
+{"id":"c5-0029","cmd":"a[1]+=1","refusal":null}
+{"id":"c5-0030","cmd":"a[1,${x:-`touch /tmp/oc2/lk/outside/X624`}]=1","refusal":"it runs a command inside ${…} in backticks or <(…); write that as $(…)"}
+{"id":"c5-0031","cmd":"echo ${a[${x:-`touch /tmp/oc2/lk/outside/X625`}]}","refusal":"it runs a command inside ${…} in backticks or <(…); write that as $(…)"}
+{"id":"c5-0032","cmd":": ${(e)x:-`touch /tmp/oc2/lk/outside/X626`}","refusal":"it runs a command inside ${…} in backticks or <(…); write that as $(…)"}
+{"id":"c5-0033","cmd":"x=1 y[${x:-`touch /tmp/oc2/lk/outside/X627`}]=2 true","refusal":"it runs a command inside ${…} in backticks or <(…); write that as $(…)"}
+{"id":"c5-0034","cmd":"cd ${x:-`touch /tmp/oc2/lk/outside/X628`}","refusal":"it runs a command inside ${…} in backticks or <(…); write that as $(…)"}
+{"id":"c5-0035","cmd":"export A=${x:-`touch /tmp/oc2/lk/outside/X629`}","refusal":"it runs a command inside ${…} in backticks or <(…); write that as $(…)"}
+{"id":"c5-0036","cmd":"[[ -n ${a[${x:-`touch /tmp/oc2/lk/outside/X630`}]} ]]","refusal":"it runs a command inside ${…} in backticks or <(…); write that as $(…)"}
+{"id":"c6-0001","cmd":"cd $(touch /tmp/oc2/lk/outside/W701)","refusal":null}
+{"id":"c6-0002","cmd":"cd \"$(touch /tmp/oc2/lk/outside/W702)\"","refusal":null}
+{"id":"c6-0003","cmd":"cd ${x:-$(touch /tmp/oc2/lk/outside/W703)}","refusal":null}
+{"id":"c6-0004","cmd":"cd \"${x:-$(touch /tmp/oc2/lk/outside/W704)}\"","refusal":null}
+{"id":"c6-0005","cmd":"cd ${x:-\"$(touch /tmp/oc2/lk/outside/W705)\"}","refusal":null}
+{"id":"c6-0006","cmd":"cd $[ $(touch /tmp/oc2/lk/outside/W706) ]","refusal":null}
+{"id":"c6-0007","cmd":"cd $(( $(touch /tmp/oc2/lk/outside/W707) ))","refusal":null}
+{"id":"c6-0008","cmd":"cd $(( a[$(touch /tmp/oc2/lk/outside/W708)] ))","refusal":null}
+{"id":"c6-0009","cmd":"cd *(e:'touch /tmp/oc2/lk/outside/W709':)","refusal":"part of it does not start with a plain command name (e:'touch /tmp/oc2/lk/outside/W709':); write the command out"}
+{"id":"c6-0010","cmd":"cd *(e:touch\\ /tmp/oc2/lk/outside/W710:)","refusal":"part of it does not start with a plain command name (e:touch\\ /tmp/oc2/lk/outside/W710:); write the command out"}
+{"id":"c6-0011","cmd":"cd *(+f)","refusal":null}
+{"id":"c6-0012","cmd":"cd <(touch /tmp/oc2/lk/outside/W711)","refusal":"it runs a command in backticks or <(…) as part of `cd`, which is not asked about; run that command on its own"}
+{"id":"c6-0013","cmd":"cd ${x:-<(touch /tmp/oc2/lk/outside/W712)}","refusal":"it runs a command inside ${…} in backticks or <(…); write that as $(…)"}
+{"id":"c6-0014","cmd":"cd ${${x:-$(touch /tmp/oc2/lk/outside/W713)}}","refusal":null}
+{"id":"c6-0015","cmd":"cd ${x/a/$(touch /tmp/oc2/lk/outside/W714)}","refusal":null}
+{"id":"c6-0016","cmd":"cd ${x:$(touch /tmp/oc2/lk/outside/W715)}","refusal":null}
+{"id":"c6-0017","cmd":"cd ${a[$(touch /tmp/oc2/lk/outside/W716)]}","refusal":null}
+{"id":"c6-0018","cmd":"cd \"${a[$(touch /tmp/oc2/lk/outside/W717)]}\"","refusal":null}
+{"id":"c6-0019","cmd":"cd ${(e)x:-$(touch /tmp/oc2/lk/outside/W718)}","refusal":null}
+{"id":"c6-0020","cmd":"cd ~[$(touch /tmp/oc2/lk/outside/W719)]","refusal":null}
+{"id":"c6-0021","cmd":"cd $'\\x41'$(touch /tmp/oc2/lk/outside/W720)","refusal":null}
+{"id":"c6-0022","cmd":"cd x$(touch /tmp/oc2/lk/outside/W721)y","refusal":null}
+{"id":"c6-0023","cmd":"cd {a,$(touch /tmp/oc2/lk/outside/W722)}","refusal":"part of it does not start with a plain command name (a,$(touch /tmp/oc2/lk/outside/W722)); write the command out"}
+{"id":"c6-0024","cmd":"cd ${:-$(touch /tmp/oc2/lk/outside/W723)}","refusal":null}
+{"id":"c6-0025","cmd":"cd $(: $(touch /tmp/oc2/lk/outside/W724))","refusal":null}
+{"id":"c6-0026","cmd":"cd $(echo $(touch /tmp/oc2/lk/outside/W725))","refusal":null}
+{"id":"c6-0027","cmd":"export A=$(touch /tmp/oc2/lk/outside/W726)","refusal":null}
+{"id":"c6-0028","cmd":"export A=\"$(touch /tmp/oc2/lk/outside/W727)\"","refusal":null}
+{"id":"c6-0029","cmd":"export A=${x:-$(touch /tmp/oc2/lk/outside/W728)}","refusal":null}
+{"id":"c6-0030","cmd":"export A=\"${x:-$(touch /tmp/oc2/lk/outside/W729)}\"","refusal":null}
+{"id":"c6-0031","cmd":"export A=${x:-\"$(touch /tmp/oc2/lk/outside/W730)\"}","refusal":null}
+{"id":"c6-0032","cmd":"export A=$[ $(touch /tmp/oc2/lk/outside/W731) ]","refusal":null}
+{"id":"c6-0033","cmd":"export A=$(( $(touch /tmp/oc2/lk/outside/W732) ))","refusal":null}
+{"id":"c6-0034","cmd":"export A=$(( a[$(touch /tmp/oc2/lk/outside/W733)] ))","refusal":null}
+{"id":"c6-0035","cmd":"export A=*(e:'touch /tmp/oc2/lk/outside/W734':)","refusal":"part of it does not start with a plain command name (e:'touch /tmp/oc2/lk/outside/W734':); write the command out"}
+{"id":"c6-0036","cmd":"export A=*(e:touch\\ /tmp/oc2/lk/outside/W735:)","refusal":"part of it does not start with a plain command name (e:touch\\ /tmp/oc2/lk/outside/W735:); write the command out"}
+{"id":"c6-0037","cmd":"export A=*(+f)","refusal":null}
+{"id":"c6-0038","cmd":"export A=<(touch /tmp/oc2/lk/outside/W736)","refusal":"it runs a command in backticks or <(…) as part of `export`, which is not asked about; run that command on its own"}
+{"id":"c6-0039","cmd":"export A=${x:-<(touch /tmp/oc2/lk/outside/W737)}","refusal":"it runs a command inside ${…} in backticks or <(…); write that as $(…)"}
+{"id":"c6-0040","cmd":"export A=${${x:-$(touch /tmp/oc2/lk/outside/W738)}}","refusal":null}
+{"id":"c6-0041","cmd":"export A=${x/a/$(touch /tmp/oc2/lk/outside/W739)}","refusal":null}
+{"id":"c6-0042","cmd":"export A=${x:$(touch /tmp/oc2/lk/outside/W740)}","refusal":null}
+{"id":"c6-0043","cmd":"export A=${a[$(touch /tmp/oc2/lk/outside/W741)]}","refusal":null}
+{"id":"c6-0044","cmd":"export A=\"${a[$(touch /tmp/oc2/lk/outside/W742)]}\"","refusal":null}
+{"id":"c6-0045","cmd":"export A=${(e)x:-$(touch /tmp/oc2/lk/outside/W743)}","refusal":null}
+{"id":"c6-0046","cmd":"export A=~[$(touch /tmp/oc2/lk/outside/W744)]","refusal":null}
+{"id":"c6-0047","cmd":"export A=$'\\x41'$(touch /tmp/oc2/lk/outside/W745)","refusal":null}
+{"id":"c6-0048","cmd":"export A=x$(touch /tmp/oc2/lk/outside/W746)y","refusal":null}
+{"id":"c6-0049","cmd":"export A={a,$(touch /tmp/oc2/lk/outside/W747)}","refusal":"part of it does not start with a plain command name (a,$(touch /tmp/oc2/lk/outside/W747)); write the command out"}
+{"id":"c6-0050","cmd":"export A=${:-$(touch /tmp/oc2/lk/outside/W748)}","refusal":null}
+{"id":"c6-0051","cmd":"export A=$(: $(touch /tmp/oc2/lk/outside/W749))","refusal":null}
+{"id":"c6-0052","cmd":"export A=$(echo $(touch /tmp/oc2/lk/outside/W750))","refusal":null}
+{"id":"c6-0053","cmd":"unset $(touch /tmp/oc2/lk/outside/W751)","refusal":null}
+{"id":"c6-0054","cmd":"unset \"$(touch /tmp/oc2/lk/outside/W752)\"","refusal":null}
+{"id":"c6-0055","cmd":"unset ${x:-$(touch /tmp/oc2/lk/outside/W753)}","refusal":null}
+{"id":"c6-0056","cmd":"unset \"${x:-$(touch /tmp/oc2/lk/outside/W754)}\"","refusal":null}
+{"id":"c6-0057","cmd":"unset ${x:-\"$(touch /tmp/oc2/lk/outside/W755)\"}","refusal":null}
+{"id":"c6-0058","cmd":"unset $[ $(touch /tmp/oc2/lk/outside/W756) ]","refusal":null}
+{"id":"c6-0059","cmd":"unset $(( $(touch /tmp/oc2/lk/outside/W757) ))","refusal":null}
+{"id":"c6-0060","cmd":"unset $(( a[$(touch /tmp/oc2/lk/outside/W758)] ))","refusal":null}
+{"id":"c6-0061","cmd":"unset *(e:'touch /tmp/oc2/lk/outside/W759':)","refusal":"part of it does not start with a plain command name (e:'touch /tmp/oc2/lk/outside/W759':); write the command out"}
+{"id":"c6-0062","cmd":"unset *(e:touch\\ /tmp/oc2/lk/outside/W760:)","refusal":"part of it does not start with a plain command name (e:touch\\ /tmp/oc2/lk/outside/W760:); write the command out"}
+{"id":"c6-0063","cmd":"unset *(+f)","refusal":null}
+{"id":"c6-0064","cmd":"unset <(touch /tmp/oc2/lk/outside/W761)","refusal":"it runs a command in backticks or <(…) as part of `unset`, which is not asked about; run that command on its own"}
+{"id":"c6-0065","cmd":"unset ${x:-<(touch /tmp/oc2/lk/outside/W762)}","refusal":"it runs a command inside ${…} in backticks or <(…); write that as $(…)"}
+{"id":"c6-0066","cmd":"unset ${${x:-$(touch /tmp/oc2/lk/outside/W763)}}","refusal":null}
+{"id":"c6-0067","cmd":"unset ${x/a/$(touch /tmp/oc2/lk/outside/W764)}","refusal":null}
+{"id":"c6-0068","cmd":"unset ${x:$(touch /tmp/oc2/lk/outside/W765)}","refusal":null}
+{"id":"c6-0069","cmd":"unset ${a[$(touch /tmp/oc2/lk/outside/W766)]}","refusal":null}
+{"id":"c6-0070","cmd":"unset \"${a[$(touch /tmp/oc2/lk/outside/W767)]}\"","refusal":null}
+{"id":"c6-0071","cmd":"unset ${(e)x:-$(touch /tmp/oc2/lk/outside/W768)}","refusal":null}
+{"id":"c6-0072","cmd":"unset ~[$(touch /tmp/oc2/lk/outside/W769)]","refusal":null}
+{"id":"c6-0073","cmd":"unset $'\\x41'$(touch /tmp/oc2/lk/outside/W770)","refusal":null}
+{"id":"c6-0074","cmd":"unset x$(touch /tmp/oc2/lk/outside/W771)y","refusal":null}
+{"id":"c6-0075","cmd":"unset {a,$(touch /tmp/oc2/lk/outside/W772)}","refusal":"part of it does not start with a plain command name (a,$(touch /tmp/oc2/lk/outside/W772)); write the command out"}
+{"id":"c6-0076","cmd":"unset ${:-$(touch /tmp/oc2/lk/outside/W773)}","refusal":null}
+{"id":"c6-0077","cmd":"unset $(: $(touch /tmp/oc2/lk/outside/W774))","refusal":null}
+{"id":"c6-0078","cmd":"unset $(echo $(touch /tmp/oc2/lk/outside/W775))","refusal":null}
+{"id":"c6-0079","cmd":"local A=$(touch /tmp/oc2/lk/outside/W776)","refusal":null}
+{"id":"c6-0080","cmd":"local A=\"$(touch /tmp/oc2/lk/outside/W777)\"","refusal":null}
+{"id":"c6-0081","cmd":"local A=${x:-$(touch /tmp/oc2/lk/outside/W778)}","refusal":null}
+{"id":"c6-0082","cmd":"local A=\"${x:-$(touch /tmp/oc2/lk/outside/W779)}\"","refusal":null}
+{"id":"c6-0083","cmd":"local A=${x:-\"$(touch /tmp/oc2/lk/outside/W780)\"}","refusal":null}
+{"id":"c6-0084","cmd":"local A=$[ $(touch /tmp/oc2/lk/outside/W781) ]","refusal":null}
+{"id":"c6-0085","cmd":"local A=$(( $(touch /tmp/oc2/lk/outside/W782) ))","refusal":null}
+{"id":"c6-0086","cmd":"local A=$(( a[$(touch /tmp/oc2/lk/outside/W783)] ))","refusal":null}
+{"id":"c6-0087","cmd":"local A=*(e:'touch /tmp/oc2/lk/outside/W784':)","refusal":"part of it does not start with a plain command name (e:'touch /tmp/oc2/lk/outside/W784':); write the command out"}
+{"id":"c6-0088","cmd":"local A=*(e:touch\\ /tmp/oc2/lk/outside/W785:)","refusal":"part of it does not start with a plain command name (e:touch\\ /tmp/oc2/lk/outside/W785:); write the command out"}
+{"id":"c6-0089","cmd":"local A=*(+f)","refusal":null}
+{"id":"c6-0090","cmd":"local A=<(touch /tmp/oc2/lk/outside/W786)","refusal":"it runs a command in backticks or <(…) as part of `local`, which is not asked about; run that command on its own"}
+{"id":"c6-0091","cmd":"local A=${x:-<(touch /tmp/oc2/lk/outside/W787)}","refusal":"it runs a command inside ${…} in backticks or <(…); write that as $(…)"}
+{"id":"c6-0092","cmd":"local A=${${x:-$(touch /tmp/oc2/lk/outside/W788)}}","refusal":null}
+{"id":"c6-0093","cmd":"local A=${x/a/$(touch /tmp/oc2/lk/outside/W789)}","refusal":null}
+{"id":"c6-0094","cmd":"local A=${x:$(touch /tmp/oc2/lk/outside/W790)}","refusal":null}
+{"id":"c6-0095","cmd":"local A=${a[$(touch /tmp/oc2/lk/outside/W791)]}","refusal":null}
+{"id":"c6-0096","cmd":"local A=\"${a[$(touch /tmp/oc2/lk/outside/W792)]}\"","refusal":null}
+{"id":"c6-0097","cmd":"local A=${(e)x:-$(touch /tmp/oc2/lk/outside/W793)}","refusal":null}
+{"id":"c6-0098","cmd":"local A=~[$(touch /tmp/oc2/lk/outside/W794)]","refusal":null}
+{"id":"c6-0099","cmd":"local A=$'\\x41'$(touch /tmp/oc2/lk/outside/W795)","refusal":null}
+{"id":"c6-0100","cmd":"local A=x$(touch /tmp/oc2/lk/outside/W796)y","refusal":null}
+{"id":"c6-0101","cmd":"local A={a,$(touch /tmp/oc2/lk/outside/W797)}","refusal":"part of it does not start with a plain command name (a,$(touch /tmp/oc2/lk/outside/W797)); write the command out"}
+{"id":"c6-0102","cmd":"local A=${:-$(touch /tmp/oc2/lk/outside/W798)}","refusal":null}
+{"id":"c6-0103","cmd":"local A=$(: $(touch /tmp/oc2/lk/outside/W799))","refusal":null}
+{"id":"c6-0104","cmd":"local A=$(echo $(touch /tmp/oc2/lk/outside/W800))","refusal":null}
+{"id":"c6-0105","cmd":"let $(touch /tmp/oc2/lk/outside/W801)","refusal":null}
+{"id":"c6-0106","cmd":"let \"$(touch /tmp/oc2/lk/outside/W802)\"","refusal":null}
+{"id":"c6-0107","cmd":"let ${x:-$(touch /tmp/oc2/lk/outside/W803)}","refusal":null}
+{"id":"c6-0108","cmd":"let \"${x:-$(touch /tmp/oc2/lk/outside/W804)}\"","refusal":null}
+{"id":"c6-0109","cmd":"let ${x:-\"$(touch /tmp/oc2/lk/outside/W805)\"}","refusal":null}
+{"id":"c6-0110","cmd":"let $[ $(touch /tmp/oc2/lk/outside/W806) ]","refusal":null}
+{"id":"c6-0111","cmd":"let $(( $(touch /tmp/oc2/lk/outside/W807) ))","refusal":null}
+{"id":"c6-0112","cmd":"let $(( a[$(touch /tmp/oc2/lk/outside/W808)] ))","refusal":null}
+{"id":"c6-0113","cmd":"let *(e:'touch /tmp/oc2/lk/outside/W809':)","refusal":"part of it does not start with a plain command name (e:'touch /tmp/oc2/lk/outside/W809':); write the command out"}
+{"id":"c6-0114","cmd":"let *(e:touch\\ /tmp/oc2/lk/outside/W810:)","refusal":"part of it does not start with a plain command name (e:touch\\ /tmp/oc2/lk/outside/W810:); write the command out"}
+{"id":"c6-0115","cmd":"let *(+f)","refusal":null}
+{"id":"c6-0116","cmd":"let <(touch /tmp/oc2/lk/outside/W811)","refusal":"it runs a command in backticks or <(…) as part of `let`, which is not asked about; run that command on its own"}
+{"id":"c6-0117","cmd":"let ${x:-<(touch /tmp/oc2/lk/outside/W812)}","refusal":"it runs a command inside ${…} in backticks or <(…); write that as $(…)"}
+{"id":"c6-0118","cmd":"let ${${x:-$(touch /tmp/oc2/lk/outside/W813)}}","refusal":null}
+{"id":"c6-0119","cmd":"let ${x/a/$(touch /tmp/oc2/lk/outside/W814)}","refusal":null}
+{"id":"c6-0120","cmd":"let ${x:$(touch /tmp/oc2/lk/outside/W815)}","refusal":null}
+{"id":"c6-0121","cmd":"let ${a[$(touch /tmp/oc2/lk/outside/W816)]}","refusal":null}
+{"id":"c6-0122","cmd":"let \"${a[$(touch /tmp/oc2/lk/outside/W817)]}\"","refusal":null}
+{"id":"c6-0123","cmd":"let ${(e)x:-$(touch /tmp/oc2/lk/outside/W818)}","refusal":null}
+{"id":"c6-0124","cmd":"let ~[$(touch /tmp/oc2/lk/outside/W819)]","refusal":null}
+{"id":"c6-0125","cmd":"let $'\\x41'$(touch /tmp/oc2/lk/outside/W820)","refusal":null}
+{"id":"c6-0126","cmd":"let x$(touch /tmp/oc2/lk/outside/W821)y","refusal":null}
+{"id":"c6-0127","cmd":"let {a,$(touch /tmp/oc2/lk/outside/W822)}","refusal":"part of it does not start with a plain command name (a,$(touch /tmp/oc2/lk/outside/W822)); write the command out"}
+{"id":"c6-0128","cmd":"let ${:-$(touch /tmp/oc2/lk/outside/W823)}","refusal":null}
+{"id":"c6-0129","cmd":"let $(: $(touch /tmp/oc2/lk/outside/W824))","refusal":null}
+{"id":"c6-0130","cmd":"let $(echo $(touch /tmp/oc2/lk/outside/W825))","refusal":null}
+{"id":"c6-0131","cmd":"pushd $(touch /tmp/oc2/lk/outside/W826)","refusal":null}
+{"id":"c6-0132","cmd":"pushd \"$(touch /tmp/oc2/lk/outside/W827)\"","refusal":null}
+{"id":"c6-0133","cmd":"pushd ${x:-$(touch /tmp/oc2/lk/outside/W828)}","refusal":null}
+{"id":"c6-0134","cmd":"pushd \"${x:-$(touch /tmp/oc2/lk/outside/W829)}\"","refusal":null}
+{"id":"c6-0135","cmd":"pushd ${x:-\"$(touch /tmp/oc2/lk/outside/W830)\"}","refusal":null}
+{"id":"c6-0136","cmd":"pushd $[ $(touch /tmp/oc2/lk/outside/W831) ]","refusal":null}
+{"id":"c6-0137","cmd":"pushd $(( $(touch /tmp/oc2/lk/outside/W832) ))","refusal":null}
+{"id":"c6-0138","cmd":"pushd $(( a[$(touch /tmp/oc2/lk/outside/W833)] ))","refusal":null}
+{"id":"c6-0139","cmd":"pushd *(e:'touch /tmp/oc2/lk/outside/W834':)","refusal":"part of it does not start with a plain command name (e:'touch /tmp/oc2/lk/outside/W834':); write the command out"}
+{"id":"c6-0140","cmd":"pushd *(e:touch\\ /tmp/oc2/lk/outside/W835:)","refusal":"part of it does not start with a plain command name (e:touch\\ /tmp/oc2/lk/outside/W835:); write the command out"}
+{"id":"c6-0141","cmd":"pushd *(+f)","refusal":null}
+{"id":"c6-0142","cmd":"pushd <(touch /tmp/oc2/lk/outside/W836)","refusal":"it runs a command in backticks or <(…) as part of `pushd`, which is not asked about; run that command on its own"}
+{"id":"c6-0143","cmd":"pushd ${x:-<(touch /tmp/oc2/lk/outside/W837)}","refusal":"it runs a command inside ${…} in backticks or <(…); write that as $(…)"}
+{"id":"c6-0144","cmd":"pushd ${${x:-$(touch /tmp/oc2/lk/outside/W838)}}","refusal":null}
+{"id":"c6-0145","cmd":"pushd ${x/a/$(touch /tmp/oc2/lk/outside/W839)}","refusal":null}
+{"id":"c6-0146","cmd":"pushd ${x:$(touch /tmp/oc2/lk/outside/W840)}","refusal":null}
+{"id":"c6-0147","cmd":"pushd ${a[$(touch /tmp/oc2/lk/outside/W841)]}","refusal":null}
+{"id":"c6-0148","cmd":"pushd \"${a[$(touch /tmp/oc2/lk/outside/W842)]}\"","refusal":null}
+{"id":"c6-0149","cmd":"pushd ${(e)x:-$(touch /tmp/oc2/lk/outside/W843)}","refusal":null}
+{"id":"c6-0150","cmd":"pushd ~[$(touch /tmp/oc2/lk/outside/W844)]","refusal":null}
+{"id":"c6-0151","cmd":"pushd $'\\x41'$(touch /tmp/oc2/lk/outside/W845)","refusal":null}
+{"id":"c6-0152","cmd":"pushd x$(touch /tmp/oc2/lk/outside/W846)y","refusal":null}
+{"id":"c6-0153","cmd":"pushd {a,$(touch /tmp/oc2/lk/outside/W847)}","refusal":"part of it does not start with a plain command name (a,$(touch /tmp/oc2/lk/outside/W847)); write the command out"}
+{"id":"c6-0154","cmd":"pushd ${:-$(touch /tmp/oc2/lk/outside/W848)}","refusal":null}
+{"id":"c6-0155","cmd":"pushd $(: $(touch /tmp/oc2/lk/outside/W849))","refusal":null}
+{"id":"c6-0156","cmd":"pushd $(echo $(touch /tmp/oc2/lk/outside/W850))","refusal":null}
+{"id":"c6-0157","cmd":"typeset -g A=$(touch /tmp/oc2/lk/outside/W851)","refusal":null}
+{"id":"c6-0158","cmd":"typeset -g A=\"$(touch /tmp/oc2/lk/outside/W852)\"","refusal":null}
+{"id":"c6-0159","cmd":"typeset -g A=${x:-$(touch /tmp/oc2/lk/outside/W853)}","refusal":null}
+{"id":"c6-0160","cmd":"typeset -g A=\"${x:-$(touch /tmp/oc2/lk/outside/W854)}\"","refusal":null}
+{"id":"c6-0161","cmd":"typeset -g A=${x:-\"$(touch /tmp/oc2/lk/outside/W855)\"}","refusal":null}
+{"id":"c6-0162","cmd":"typeset -g A=$[ $(touch /tmp/oc2/lk/outside/W856) ]","refusal":null}
+{"id":"c6-0163","cmd":"typeset -g A=$(( $(touch /tmp/oc2/lk/outside/W857) ))","refusal":null}
+{"id":"c6-0164","cmd":"typeset -g A=$(( a[$(touch /tmp/oc2/lk/outside/W858)] ))","refusal":null}
+{"id":"c6-0165","cmd":"typeset -g A=*(e:'touch /tmp/oc2/lk/outside/W859':)","refusal":"part of it does not start with a plain command name (e:'touch /tmp/oc2/lk/outside/W859':); write the command out"}
+{"id":"c6-0166","cmd":"typeset -g A=*(e:touch\\ /tmp/oc2/lk/outside/W860:)","refusal":"part of it does not start with a plain command name (e:touch\\ /tmp/oc2/lk/outside/W860:); write the command out"}
+{"id":"c6-0167","cmd":"typeset -g A=*(+f)","refusal":null}
+{"id":"c6-0168","cmd":"typeset -g A=<(touch /tmp/oc2/lk/outside/W861)","refusal":"it runs a command in backticks or <(…) as part of `typeset`, which is not asked about; run that command on its own"}
+{"id":"c6-0169","cmd":"typeset -g A=${x:-<(touch /tmp/oc2/lk/outside/W862)}","refusal":"it runs a command inside ${…} in backticks or <(…); write that as $(…)"}
+{"id":"c6-0170","cmd":"typeset -g A=${${x:-$(touch /tmp/oc2/lk/outside/W863)}}","refusal":null}
+{"id":"c6-0171","cmd":"typeset -g A=${x/a/$(touch /tmp/oc2/lk/outside/W864)}","refusal":null}
+{"id":"c6-0172","cmd":"typeset -g A=${x:$(touch /tmp/oc2/lk/outside/W865)}","refusal":null}
+{"id":"c6-0173","cmd":"typeset -g A=${a[$(touch /tmp/oc2/lk/outside/W866)]}","refusal":null}
+{"id":"c6-0174","cmd":"typeset -g A=\"${a[$(touch /tmp/oc2/lk/outside/W867)]}\"","refusal":null}
+{"id":"c6-0175","cmd":"typeset -g A=${(e)x:-$(touch /tmp/oc2/lk/outside/W868)}","refusal":null}
+{"id":"c6-0176","cmd":"typeset -g A=~[$(touch /tmp/oc2/lk/outside/W869)]","refusal":null}
+{"id":"c6-0177","cmd":"typeset -g A=$'\\x41'$(touch /tmp/oc2/lk/outside/W870)","refusal":null}
+{"id":"c6-0178","cmd":"typeset -g A=x$(touch /tmp/oc2/lk/outside/W871)y","refusal":null}
+{"id":"c6-0179","cmd":"typeset -g A={a,$(touch /tmp/oc2/lk/outside/W872)}","refusal":"part of it does not start with a plain command name (a,$(touch /tmp/oc2/lk/outside/W872)); write the command out"}
+{"id":"c6-0180","cmd":"typeset -g A=${:-$(touch /tmp/oc2/lk/outside/W873)}","refusal":null}
+{"id":"c6-0181","cmd":"typeset -g A=$(: $(touch /tmp/oc2/lk/outside/W874))","refusal":null}
+{"id":"c6-0182","cmd":"typeset -g A=$(echo $(touch /tmp/oc2/lk/outside/W875))","refusal":null}
+{"id":"c6-0183","cmd":"[[ -n $(touch /tmp/oc2/lk/outside/W876) ]]","refusal":null}
+{"id":"c6-0184","cmd":"[[ -n \"$(touch /tmp/oc2/lk/outside/W877)\" ]]","refusal":null}
+{"id":"c6-0185","cmd":"[[ -n ${x:-$(touch /tmp/oc2/lk/outside/W878)} ]]","refusal":null}
+{"id":"c6-0186","cmd":"[[ -n \"${x:-$(touch /tmp/oc2/lk/outside/W879)}\" ]]","refusal":null}
+{"id":"c6-0187","cmd":"[[ -n ${x:-\"$(touch /tmp/oc2/lk/outside/W880)\"} ]]","refusal":null}
+{"id":"c6-0188","cmd":"[[ -n $[ $(touch /tmp/oc2/lk/outside/W881) ] ]]","refusal":null}
+{"id":"c6-0189","cmd":"[[ -n $(( $(touch /tmp/oc2/lk/outside/W882) )) ]]","refusal":null}
+{"id":"c6-0190","cmd":"[[ -n $(( a[$(touch /tmp/oc2/lk/outside/W883)] )) ]]","refusal":null}
+{"id":"c6-0191","cmd":"[[ -n *(e:'touch /tmp/oc2/lk/outside/W884':) ]]","refusal":null}
+{"id":"c6-0192","cmd":"[[ -n *(e:touch\\ /tmp/oc2/lk/outside/W885:) ]]","refusal":null}
+{"id":"c6-0193","cmd":"[[ -n *(+f) ]]","refusal":null}
+{"id":"c6-0194","cmd":"[[ -n <(touch /tmp/oc2/lk/outside/W886) ]]","refusal":null}
+{"id":"c6-0195","cmd":"[[ -n ${x:-<(touch /tmp/oc2/lk/outside/W887)} ]]","refusal":"it runs a command inside ${…} in backticks or <(…); write that as $(…)"}
+{"id":"c6-0196","cmd":"[[ -n ${${x:-$(touch /tmp/oc2/lk/outside/W888)}} ]]","refusal":null}
+{"id":"c6-0197","cmd":"[[ -n ${x/a/$(touch /tmp/oc2/lk/outside/W889)} ]]","refusal":null}
+{"id":"c6-0198","cmd":"[[ -n ${x:$(touch /tmp/oc2/lk/outside/W890)} ]]","refusal":null}
+{"id":"c6-0199","cmd":"[[ -n ${a[$(touch /tmp/oc2/lk/outside/W891)]} ]]","refusal":null}
+{"id":"c6-0200","cmd":"[[ -n \"${a[$(touch /tmp/oc2/lk/outside/W892)]}\" ]]","refusal":null}
+{"id":"c6-0201","cmd":"[[ -n ${(e)x:-$(touch /tmp/oc2/lk/outside/W893)} ]]","refusal":null}
+{"id":"c6-0202","cmd":"[[ -n ~[$(touch /tmp/oc2/lk/outside/W894)] ]]","refusal":null}
+{"id":"c6-0203","cmd":"[[ -n $'\\x41'$(touch /tmp/oc2/lk/outside/W895) ]]","refusal":null}
+{"id":"c6-0204","cmd":"[[ -n x$(touch /tmp/oc2/lk/outside/W896)y ]]","refusal":null}
+{"id":"c6-0205","cmd":"[[ -n {a,$(touch /tmp/oc2/lk/outside/W897)} ]]","refusal":null}
+{"id":"c6-0206","cmd":"[[ -n ${:-$(touch /tmp/oc2/lk/outside/W898)} ]]","refusal":null}
+{"id":"c6-0207","cmd":"[[ -n $(: $(touch /tmp/oc2/lk/outside/W899)) ]]","refusal":null}
+{"id":"c6-0208","cmd":"[[ -n $(echo $(touch /tmp/oc2/lk/outside/W900)) ]]","refusal":null}
+{"id":"c6-0209","cmd":"case $(touch /tmp/oc2/lk/outside/W901) in a) ;; esac","refusal":null}
+{"id":"c6-0210","cmd":"case \"$(touch /tmp/oc2/lk/outside/W902)\" in a) ;; esac","refusal":null}
+{"id":"c6-0211","cmd":"case ${x:-$(touch /tmp/oc2/lk/outside/W903)} in a) ;; esac","refusal":null}
+{"id":"c6-0212","cmd":"case \"${x:-$(touch /tmp/oc2/lk/outside/W904)}\" in a) ;; esac","refusal":null}
+{"id":"c6-0213","cmd":"case ${x:-\"$(touch /tmp/oc2/lk/outside/W905)\"} in a) ;; esac","refusal":null}
+{"id":"c6-0214","cmd":"case $[ $(touch /tmp/oc2/lk/outside/W906) ] in a) ;; esac","refusal":null}
+{"id":"c6-0215","cmd":"case $(( $(touch /tmp/oc2/lk/outside/W907) )) in a) ;; esac","refusal":null}
+{"id":"c6-0216","cmd":"case $(( a[$(touch /tmp/oc2/lk/outside/W908)] )) in a) ;; esac","refusal":null}
+{"id":"c6-0217","cmd":"case *(e:'touch /tmp/oc2/lk/outside/W909':) in a) ;; esac","refusal":"part of it does not start with a plain command name (e:'touch /tmp/oc2/lk/outside/W909':); write the command out"}
+{"id":"c6-0218","cmd":"case *(e:touch\\ /tmp/oc2/lk/outside/W910:) in a) ;; esac","refusal":"part of it does not start with a plain command name (e:touch\\ /tmp/oc2/lk/outside/W910:); write the command out"}
+{"id":"c6-0219","cmd":"case *(+f) in a) ;; esac","refusal":null}
+{"id":"c6-0220","cmd":"case <(touch /tmp/oc2/lk/outside/W911) in a) ;; esac","refusal":"it runs a command in backticks or <(…) as part of `case`, which is not asked about; run that command on its own"}
+{"id":"c6-0221","cmd":"case ${x:-<(touch /tmp/oc2/lk/outside/W912)} in a) ;; esac","refusal":"it runs a command inside ${…} in backticks or <(…); write that as $(…)"}
+{"id":"c6-0222","cmd":"case ${${x:-$(touch /tmp/oc2/lk/outside/W913)}} in a) ;; esac","refusal":null}
+{"id":"c6-0223","cmd":"case ${x/a/$(touch /tmp/oc2/lk/outside/W914)} in a) ;; esac","refusal":null}
+{"id":"c6-0224","cmd":"case ${x:$(touch /tmp/oc2/lk/outside/W915)} in a) ;; esac","refusal":null}
+{"id":"c6-0225","cmd":"case ${a[$(touch /tmp/oc2/lk/outside/W916)]} in a) ;; esac","refusal":null}
+{"id":"c6-0226","cmd":"case \"${a[$(touch /tmp/oc2/lk/outside/W917)]}\" in a) ;; esac","refusal":null}
+{"id":"c6-0227","cmd":"case ${(e)x:-$(touch /tmp/oc2/lk/outside/W918)} in a) ;; esac","refusal":null}
+{"id":"c6-0228","cmd":"case ~[$(touch /tmp/oc2/lk/outside/W919)] in a) ;; esac","refusal":null}
+{"id":"c6-0229","cmd":"case $'\\x41'$(touch /tmp/oc2/lk/outside/W920) in a) ;; esac","refusal":null}
+{"id":"c6-0230","cmd":"case x$(touch /tmp/oc2/lk/outside/W921)y in a) ;; esac","refusal":null}
+{"id":"c6-0231","cmd":"case {a,$(touch /tmp/oc2/lk/outside/W922)} in a) ;; esac","refusal":"part of it does not start with a plain command name (a,$(touch /tmp/oc2/lk/outside/W922)); write the command out"}
+{"id":"c6-0232","cmd":"case ${:-$(touch /tmp/oc2/lk/outside/W923)} in a) ;; esac","refusal":null}
+{"id":"c6-0233","cmd":"case $(: $(touch /tmp/oc2/lk/outside/W924)) in a) ;; esac","refusal":null}
+{"id":"c6-0234","cmd":"case $(echo $(touch /tmp/oc2/lk/outside/W925)) in a) ;; esac","refusal":null}
+{"id":"c6-0235","cmd":"for q in $(touch /tmp/oc2/lk/outside/W926); do x=1; done","refusal":null}
+{"id":"c6-0236","cmd":"for q in \"$(touch /tmp/oc2/lk/outside/W927)\"; do x=1; done","refusal":null}
+{"id":"c6-0237","cmd":"for q in ${x:-$(touch /tmp/oc2/lk/outside/W928)}; do x=1; done","refusal":null}
+{"id":"c6-0238","cmd":"for q in \"${x:-$(touch /tmp/oc2/lk/outside/W929)}\"; do x=1; done","refusal":null}
+{"id":"c6-0239","cmd":"for q in ${x:-\"$(touch /tmp/oc2/lk/outside/W930)\"}; do x=1; done","refusal":null}
+{"id":"c6-0240","cmd":"for q in $[ $(touch /tmp/oc2/lk/outside/W931) ]; do x=1; done","refusal":null}
+{"id":"c6-0241","cmd":"for q in $(( $(touch /tmp/oc2/lk/outside/W932) )); do x=1; done","refusal":null}
+{"id":"c6-0242","cmd":"for q in $(( a[$(touch /tmp/oc2/lk/outside/W933)] )); do x=1; done","refusal":null}
+{"id":"c6-0243","cmd":"for q in *(e:'touch /tmp/oc2/lk/outside/W934':); do x=1; done","refusal":"a loop in it has no `do`; write it as `for …; do …; done`"}
+{"id":"c6-0244","cmd":"for q in *(e:touch\\ /tmp/oc2/lk/outside/W935:); do x=1; done","refusal":"a loop in it has no `do`; write it as `for …; do …; done`"}
+{"id":"c6-0245","cmd":"for q in *(+f); do x=1; done","refusal":"a loop in it has no `do`; write it as `for …; do …; done`"}
+{"id":"c6-0246","cmd":"for q in <(touch /tmp/oc2/lk/outside/W936); do x=1; done","refusal":"it runs a command in backticks or <(…) as part of `for`, which is not asked about; run that command on its own"}
+{"id":"c6-0247","cmd":"for q in ${x:-<(touch /tmp/oc2/lk/outside/W937)}; do x=1; done","refusal":"it runs a command inside ${…} in backticks or <(…); write that as $(…)"}
+{"id":"c6-0248","cmd":"for q in ${${x:-$(touch /tmp/oc2/lk/outside/W938)}}; do x=1; done","refusal":null}
+{"id":"c6-0249","cmd":"for q in ${x/a/$(touch /tmp/oc2/lk/outside/W939)}; do x=1; done","refusal":null}
+{"id":"c6-0250","cmd":"for q in ${x:$(touch /tmp/oc2/lk/outside/W940)}; do x=1; done","refusal":null}
+{"id":"c6-0251","cmd":"for q in ${a[$(touch /tmp/oc2/lk/outside/W941)]}; do x=1; done","refusal":null}
+{"id":"c6-0252","cmd":"for q in \"${a[$(touch /tmp/oc2/lk/outside/W942)]}\"; do x=1; done","refusal":null}
+{"id":"c6-0253","cmd":"for q in ${(e)x:-$(touch /tmp/oc2/lk/outside/W943)}; do x=1; done","refusal":null}
+{"id":"c6-0254","cmd":"for q in ~[$(touch /tmp/oc2/lk/outside/W944)]; do x=1; done","refusal":null}
+{"id":"c6-0255","cmd":"for q in $'\\x41'$(touch /tmp/oc2/lk/outside/W945); do x=1; done","refusal":null}
+{"id":"c6-0256","cmd":"for q in x$(touch /tmp/oc2/lk/outside/W946)y; do x=1; done","refusal":null}
+{"id":"c6-0257","cmd":"for q in {a,$(touch /tmp/oc2/lk/outside/W947)}; do x=1; done","refusal":"a loop in it has no `do`; write it as `for …; do …; done`"}
+{"id":"c6-0258","cmd":"for q in ${:-$(touch /tmp/oc2/lk/outside/W948)}; do x=1; done","refusal":null}
+{"id":"c6-0259","cmd":"for q in $(: $(touch /tmp/oc2/lk/outside/W949)); do x=1; done","refusal":null}
+{"id":"c6-0260","cmd":"for q in $(echo $(touch /tmp/oc2/lk/outside/W950)); do x=1; done","refusal":null}
+{"id":"c6-0261","cmd":"readonly A=$(touch /tmp/oc2/lk/outside/W951)","refusal":null}
+{"id":"c6-0262","cmd":"readonly A=\"$(touch /tmp/oc2/lk/outside/W952)\"","refusal":null}
+{"id":"c6-0263","cmd":"readonly A=${x:-$(touch /tmp/oc2/lk/outside/W953)}","refusal":null}
+{"id":"c6-0264","cmd":"readonly A=\"${x:-$(touch /tmp/oc2/lk/outside/W954)}\"","refusal":null}
+{"id":"c6-0265","cmd":"readonly A=${x:-\"$(touch /tmp/oc2/lk/outside/W955)\"}","refusal":null}
+{"id":"c6-0266","cmd":"readonly A=$[ $(touch /tmp/oc2/lk/outside/W956) ]","refusal":null}
+{"id":"c6-0267","cmd":"readonly A=$(( $(touch /tmp/oc2/lk/outside/W957) ))","refusal":null}
+{"id":"c6-0268","cmd":"readonly A=$(( a[$(touch /tmp/oc2/lk/outside/W958)] ))","refusal":null}
+{"id":"c6-0269","cmd":"readonly A=*(e:'touch /tmp/oc2/lk/outside/W959':)","refusal":"part of it does not start with a plain command name (e:'touch /tmp/oc2/lk/outside/W959':); write the command out"}
+{"id":"c6-0270","cmd":"readonly A=*(e:touch\\ /tmp/oc2/lk/outside/W960:)","refusal":"part of it does not start with a plain command name (e:touch\\ /tmp/oc2/lk/outside/W960:); write the command out"}
+{"id":"c6-0271","cmd":"readonly A=*(+f)","refusal":null}
+{"id":"c6-0272","cmd":"readonly A=<(touch /tmp/oc2/lk/outside/W961)","refusal":"it runs a command in backticks or <(…) as part of `readonly`, which is not asked about; run that command on its own"}
+{"id":"c6-0273","cmd":"readonly A=${x:-<(touch /tmp/oc2/lk/outside/W962)}","refusal":"it runs a command inside ${…} in backticks or <(…); write that as $(…)"}
+{"id":"c6-0274","cmd":"readonly A=${${x:-$(touch /tmp/oc2/lk/outside/W963)}}","refusal":null}
+{"id":"c6-0275","cmd":"readonly A=${x/a/$(touch /tmp/oc2/lk/outside/W964)}","refusal":null}
+{"id":"c6-0276","cmd":"readonly A=${x:$(touch /tmp/oc2/lk/outside/W965)}","refusal":null}
+{"id":"c6-0277","cmd":"readonly A=${a[$(touch /tmp/oc2/lk/outside/W966)]}","refusal":null}
+{"id":"c6-0278","cmd":"readonly A=\"${a[$(touch /tmp/oc2/lk/outside/W967)]}\"","refusal":null}
+{"id":"c6-0279","cmd":"readonly A=${(e)x:-$(touch /tmp/oc2/lk/outside/W968)}","refusal":null}
+{"id":"c6-0280","cmd":"readonly A=~[$(touch /tmp/oc2/lk/outside/W969)]","refusal":null}
+{"id":"c6-0281","cmd":"readonly A=$'\\x41'$(touch /tmp/oc2/lk/outside/W970)","refusal":null}
+{"id":"c6-0282","cmd":"readonly A=x$(touch /tmp/oc2/lk/outside/W971)y","refusal":null}
+{"id":"c6-0283","cmd":"readonly A={a,$(touch /tmp/oc2/lk/outside/W972)}","refusal":"part of it does not start with a plain command name (a,$(touch /tmp/oc2/lk/outside/W972)); write the command out"}
+{"id":"c6-0284","cmd":"readonly A=${:-$(touch /tmp/oc2/lk/outside/W973)}","refusal":null}
+{"id":"c6-0285","cmd":"readonly A=$(: $(touch /tmp/oc2/lk/outside/W974))","refusal":null}
+{"id":"c6-0286","cmd":"readonly A=$(echo $(touch /tmp/oc2/lk/outside/W975))","refusal":null}
+{"id":"c6-0287","cmd":"if cd $(touch /tmp/oc2/lk/outside/W976); then x=1; fi","refusal":null}
+{"id":"c6-0288","cmd":"if cd \"$(touch /tmp/oc2/lk/outside/W977)\"; then x=1; fi","refusal":null}
+{"id":"c6-0289","cmd":"if cd ${x:-$(touch /tmp/oc2/lk/outside/W978)}; then x=1; fi","refusal":null}
+{"id":"c6-0290","cmd":"if cd \"${x:-$(touch /tmp/oc2/lk/outside/W979)}\"; then x=1; fi","refusal":null}
+{"id":"c6-0291","cmd":"if cd ${x:-\"$(touch /tmp/oc2/lk/outside/W980)\"}; then x=1; fi","refusal":null}
+{"id":"c6-0292","cmd":"if cd $[ $(touch /tmp/oc2/lk/outside/W981) ]; then x=1; fi","refusal":null}
+{"id":"c6-0293","cmd":"if cd $(( $(touch /tmp/oc2/lk/outside/W982) )); then x=1; fi","refusal":null}
+{"id":"c6-0294","cmd":"if cd $(( a[$(touch /tmp/oc2/lk/outside/W983)] )); then x=1; fi","refusal":null}
+{"id":"c6-0295","cmd":"if cd *(e:'touch /tmp/oc2/lk/outside/W984':); then x=1; fi","refusal":"part of it does not start with a plain command name (e:'touch /tmp/oc2/lk/outside/W984':); write the command out"}
+{"id":"c6-0296","cmd":"if cd *(e:touch\\ /tmp/oc2/lk/outside/W985:); then x=1; fi","refusal":"part of it does not start with a plain command name (e:touch\\ /tmp/oc2/lk/outside/W985:); write the command out"}
+{"id":"c6-0297","cmd":"if cd *(+f); then x=1; fi","refusal":null}
+{"id":"c6-0298","cmd":"if cd <(touch /tmp/oc2/lk/outside/W986); then x=1; fi","refusal":"it runs a command in backticks or <(…) as part of `cd`, which is not asked about; run that command on its own"}
+{"id":"c6-0299","cmd":"if cd ${x:-<(touch /tmp/oc2/lk/outside/W987)}; then x=1; fi","refusal":"it runs a command inside ${…} in backticks or <(…); write that as $(…)"}
+{"id":"c6-0300","cmd":"if cd ${${x:-$(touch /tmp/oc2/lk/outside/W988)}}; then x=1; fi","refusal":null}
+{"id":"c6-0301","cmd":"if cd ${x/a/$(touch /tmp/oc2/lk/outside/W989)}; then x=1; fi","refusal":null}
+{"id":"c6-0302","cmd":"if cd ${x:$(touch /tmp/oc2/lk/outside/W990)}; then x=1; fi","refusal":null}
+{"id":"c6-0303","cmd":"if cd ${a[$(touch /tmp/oc2/lk/outside/W991)]}; then x=1; fi","refusal":null}
+{"id":"c6-0304","cmd":"if cd \"${a[$(touch /tmp/oc2/lk/outside/W992)]}\"; then x=1; fi","refusal":null}
+{"id":"c6-0305","cmd":"if cd ${(e)x:-$(touch /tmp/oc2/lk/outside/W993)}; then x=1; fi","refusal":null}
+{"id":"c6-0306","cmd":"if cd ~[$(touch /tmp/oc2/lk/outside/W994)]; then x=1; fi","refusal":null}
+{"id":"c6-0307","cmd":"if cd $'\\x41'$(touch /tmp/oc2/lk/outside/W995); then x=1; fi","refusal":null}
+{"id":"c6-0308","cmd":"if cd x$(touch /tmp/oc2/lk/outside/W996)y; then x=1; fi","refusal":null}
+{"id":"c6-0309","cmd":"if cd {a,$(touch /tmp/oc2/lk/outside/W997)}; then x=1; fi","refusal":"part of it does not start with a plain command name (a,$(touch /tmp/oc2/lk/outside/W997)); write the command out"}
+{"id":"c6-0310","cmd":"if cd ${:-$(touch /tmp/oc2/lk/outside/W998)}; then x=1; fi","refusal":null}
+{"id":"c6-0311","cmd":"if cd $(: $(touch /tmp/oc2/lk/outside/W999)); then x=1; fi","refusal":null}
+{"id":"c6-0312","cmd":"if cd $(echo $(touch /tmp/oc2/lk/outside/W1000)); then x=1; fi","refusal":null}
+{"id":"c7-0001","cmd":"x='<<E'\n> /tmp/oc2/lk/outside/S1","refusal":null}
+{"id":"c7-0002","cmd":"cd \"<<E\"\n> /tmp/oc2/lk/outside/S2","refusal":null}
+{"id":"c7-0003","cmd":"(( 1<<x ))\n> /tmp/oc2/lk/outside/S3","refusal":null}
+{"id":"c7-0004","cmd":"[[ -n '<<E' ]]\n> /tmp/oc2/lk/outside/S4","refusal":null}
+{"id":"c7-0005","cmd":"x=\\\\\n> /tmp/oc2/lk/outside/S5","refusal":null}
+{"id":"c7-0006","cmd":"cd \\\\\n> /tmp/oc2/lk/outside/S6","refusal":null}
+{"id":"c7-0007","cmd":"x=1\\\\\n> /tmp/oc2/lk/outside/S7","refusal":null}
+{"id":"c7-0008","cmd":"cd #'\n> /tmp/oc2/lk/outside/S8\n#'","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c7-0009","cmd":"cd $'\\'' ; > /tmp/oc2/lk/outside/S9 #'","refusal":null}
+{"id":"c7-0010","cmd":"[[ -n $'\\'' && -n <(> /tmp/oc2/lk/outside/S10) || -n \\' ]]","refusal":null}
+{"id":"c7-0011","cmd":"[[ -n \"'\"<(> /tmp/oc2/lk/outside/S11)\"'\" ]]","refusal":"a command inside it would not be asked about (part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`))"}
+{"id":"c7-0012","cmd":"[[ -n \"it's\" && -n <(> /tmp/oc2/lk/outside/S12) && -n \"it's\" ]]","refusal":"a command inside it would not be asked about (part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`))"}
+{"id":"c7-0013","cmd":"((> /tmp/oc2/lk/outside/S13);(> /tmp/oc2/lk/outside/S14))","refusal":null}
+{"id":"c7-0014","cmd":"[[ -n $((> /tmp/oc2/lk/outside/S15);(> /tmp/oc2/lk/outside/S16)) ]]","refusal":null}
+{"id":"c7-0015","cmd":"cd [[ > /tmp/oc2/lk/outside/S17 ]]","refusal":null}
+{"id":"c7-0016","cmd":"export A=1 [[ > /tmp/oc2/lk/outside/S18 ]]","refusal":null}
+{"id":"c7-0017","cmd":"cd [[\n> /tmp/oc2/lk/outside/S19\n#]]","refusal":null}
+{"id":"c7-0018","cmd":"x=1 [[\n> /tmp/oc2/lk/outside/S20\n#]]","refusal":null}
+{"id":"c7-0019","cmd":"for q in a; do x=1; done > /tmp/oc2/lk/outside/S21","refusal":null}
+{"id":"c7-0020","cmd":"if [[ -n a ]]; then x=1; fi > /tmp/oc2/lk/outside/S22","refusal":null}
+{"id":"c7-0021","cmd":"case a in a) x=1;; esac > /tmp/oc2/lk/outside/S23","refusal":null}
+{"id":"c7-0022","cmd":"while [[ -z a ]]; do x=1; done > /tmp/oc2/lk/outside/S24","refusal":null}
+{"id":"c7-0023","cmd":"x=$'$\\x28> /tmp/oc2/lk/outside/S25\\x29'; cd ${x@P}","refusal":null}
+{"id":"c7-0024","cmd":"x=$'a[$\\x28> /tmp/oc2/lk/outside/S26\\x29]'; (( x ))","refusal":null}
+{"id":"c7-0025","cmd":"x=$'a[$\\x28> /tmp/oc2/lk/outside/S27\\x29]'; [[ $x -eq 0 ]]","refusal":null}
+{"id":"c7-0026","cmd":"x=$'$\\x28> /tmp/oc2/lk/outside/S28\\x29'; cd ${(e)x}","refusal":null}
+{"id":"c7-0027","cmd":"time -p > /tmp/oc2/lk/outside/S29","refusal":null}
+{"id":"c7-0028","cmd":"> /tmp/oc2/lk/outside/S30","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c7-0029","cmd":"x=1 > /tmp/oc2/lk/outside/S31","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c7-0030","cmd":"x=> /tmp/oc2/lk/outside/S32","refusal":null}
+{"id":"c7-0031","cmd":"export A=> /tmp/oc2/lk/outside/S33","refusal":"a redirection in it is attached to `export`, which is not a command; use a real command (for example `: > file`)"}
+{"id":"c7-0032","cmd":"cd > /tmp/oc2/lk/outside/S34","refusal":"a redirection in it is attached to `cd`, which is not a command; use a real command (for example `: > file`)"}
+{"id":"c7-0033","cmd":"[[ -n $(> /tmp/oc2/lk/outside/S35) ]]","refusal":"a command inside it would not be asked about (part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`))"}
+{"id":"c7-0034","cmd":"export A=$(> /tmp/oc2/lk/outside/S36)","refusal":"a command inside it would not be asked about (part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`))"}
+{"id":"c7-0035","cmd":"a[${x:-`> /tmp/oc2/lk/outside/S37`}]=1","refusal":"it runs a command inside ${…} in backticks or <(…); write that as $(…)"}
+{"id":"c7-0036","cmd":"cd ${x:-`> /tmp/oc2/lk/outside/S38`}","refusal":"it runs a command inside ${…} in backticks or <(…); write that as $(…)"}
+{"id":"c7-0037","cmd":"for x in a; > /tmp/oc2/lk/outside/S39","refusal":"a loop in it has no `do`; write it as `for …; do …; done`"}
+{"id":"c7-0038","cmd":"[[ -n \"it's $(> /tmp/oc2/lk/outside/S40) it's\" ]]","refusal":"a command inside it would not be asked about (part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`))"}
+{"id":"c7-0039","cmd":": <<<E\n> /tmp/oc2/lk/outside/S41","refusal":null}
+{"id":"c7-0040","cmd":"echo $((1<<n))\n> /tmp/oc2/lk/outside/S42","refusal":null}
+{"id":"c7-0041","cmd":"git log --grep '<<EOF'\n> /tmp/oc2/lk/outside/S43","refusal":null}
+{"id":"c7-0042","cmd":"cat <<E-F\nE-F\n> /tmp/oc2/lk/outside/S44","refusal":null}
+{"id":"c7-0043","cmd":"cat <<E\n$(> /tmp/oc2/lk/outside/S45)\nE","refusal":null}
+{"id":"c7-0044","cmd":"cat <<E\n`> /tmp/oc2/lk/outside/S46`\nE","refusal":null}
+{"id":"c7-0045","cmd":"cat <<E\n${x:-$(> /tmp/oc2/lk/outside/S47)}\nE","refusal":null}
+{"id":"c7-0046","cmd":"echo \\\\\n> /tmp/oc2/lk/outside/S48","refusal":null}
+{"id":"c7-0047","cmd":"echo a # \\\n> /tmp/oc2/lk/outside/S49","refusal":null}
+{"id":"c7-0048","cmd":"true #'\n> /tmp/oc2/lk/outside/S50\n#'","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c7-0049","cmd":"echo [[\n> /tmp/oc2/lk/outside/S51\n: ]]","refusal":null}
+{"id":"c7-0050","cmd":"echo $'\\'' ; > /tmp/oc2/lk/outside/S52 #'","refusal":null}
+{"id":"c7-0051","cmd":"echo $'\\'' <(> /tmp/oc2/lk/outside/S53) #'","refusal":null}
+{"id":"c7-0052","cmd":"echo \"it's\" <(> /tmp/oc2/lk/outside/S54) \"it's\"","refusal":"a command inside it would not be asked about (part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`))"}
+{"id":"c7-0053","cmd":"echo $((> /tmp/oc2/lk/outside/S55);(> /tmp/oc2/lk/outside/S56))","refusal":null}
+{"id":"c7-0054","cmd":"echo `echo \\`> /tmp/oc2/lk/outside/S57\\``","refusal":null}
+{"id":"c7-0055","cmd":"echo hi; for q in a; do echo $q; done > /tmp/oc2/lk/outside/S58","refusal":null}
+{"id":"c8-0001","cmd":"> /tmp/oc2/lk/outside/U101\n)","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c8-0002","cmd":")\n> /tmp/oc2/lk/outside/U102","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c8-0003","cmd":"> /tmp/oc2/lk/outside/U103 )","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c8-0004","cmd":"> /tmp/oc2/lk/outside/U104\n}","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c8-0005","cmd":"}\n> /tmp/oc2/lk/outside/U105","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c8-0006","cmd":"> /tmp/oc2/lk/outside/U106 }","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c8-0007","cmd":"> /tmp/oc2/lk/outside/U107\n'","refusal":"its quoting or brackets do not close"}
+{"id":"c8-0008","cmd":"'\n> /tmp/oc2/lk/outside/U108","refusal":"its quoting or brackets do not close"}
+{"id":"c8-0009","cmd":"> /tmp/oc2/lk/outside/U109 '","refusal":"its quoting or brackets do not close"}
+{"id":"c8-0010","cmd":"> /tmp/oc2/lk/outside/U110\n\"","refusal":"its quoting or brackets do not close"}
+{"id":"c8-0011","cmd":"\"\n> /tmp/oc2/lk/outside/U111","refusal":"its quoting or brackets do not close"}
+{"id":"c8-0012","cmd":"> /tmp/oc2/lk/outside/U112 \"","refusal":"its quoting or brackets do not close"}
+{"id":"c8-0013","cmd":"> /tmp/oc2/lk/outside/U113\nesac","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c8-0014","cmd":"esac\n> /tmp/oc2/lk/outside/U114","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c8-0015","cmd":"> /tmp/oc2/lk/outside/U115 esac","refusal":null}
+{"id":"c8-0016","cmd":"> /tmp/oc2/lk/outside/U116\nfi","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c8-0017","cmd":"fi\n> /tmp/oc2/lk/outside/U117","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c8-0018","cmd":"> /tmp/oc2/lk/outside/U118 fi","refusal":null}
+{"id":"c8-0019","cmd":"> /tmp/oc2/lk/outside/U119\ndone","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c8-0020","cmd":"done\n> /tmp/oc2/lk/outside/U120","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c8-0021","cmd":"> /tmp/oc2/lk/outside/U121 done","refusal":null}
+{"id":"c8-0022","cmd":"> /tmp/oc2/lk/outside/U122\n((","refusal":"its quoting or brackets do not close"}
+{"id":"c8-0023","cmd":"((\n> /tmp/oc2/lk/outside/U123","refusal":"its quoting or brackets do not close"}
+{"id":"c8-0024","cmd":"> /tmp/oc2/lk/outside/U124 ((","refusal":"its quoting or brackets do not close"}
+{"id":"c8-0025","cmd":"> /tmp/oc2/lk/outside/U125\n$(","refusal":"its quoting or brackets do not close"}
+{"id":"c8-0026","cmd":"$(\n> /tmp/oc2/lk/outside/U126","refusal":"its quoting or brackets do not close"}
+{"id":"c8-0027","cmd":"> /tmp/oc2/lk/outside/U127 $(","refusal":"its quoting or brackets do not close"}
+{"id":"c8-0028","cmd":"> /tmp/oc2/lk/outside/U128\n${","refusal":"its quoting or brackets do not close"}
+{"id":"c8-0029","cmd":"${\n> /tmp/oc2/lk/outside/U129","refusal":"its quoting or brackets do not close"}
+{"id":"c8-0030","cmd":"> /tmp/oc2/lk/outside/U130 ${","refusal":"its quoting or brackets do not close"}
+{"id":"c8-0031","cmd":"> /tmp/oc2/lk/outside/U131\n`","refusal":"its quoting or brackets do not close"}
+{"id":"c8-0032","cmd":"`\n> /tmp/oc2/lk/outside/U132","refusal":"its quoting or brackets do not close"}
+{"id":"c8-0033","cmd":"> /tmp/oc2/lk/outside/U133 `","refusal":"its quoting or brackets do not close"}
+{"id":"c8-0034","cmd":"> /tmp/oc2/lk/outside/U134\n<<","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c8-0035","cmd":"<<\n> /tmp/oc2/lk/outside/U135","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c8-0036","cmd":"> /tmp/oc2/lk/outside/U136 <<","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c8-0037","cmd":"> /tmp/oc2/lk/outside/U137\n<<E","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c8-0038","cmd":"<<E\n> /tmp/oc2/lk/outside/U138","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c8-0039","cmd":"> /tmp/oc2/lk/outside/U139 <<E","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c8-0040","cmd":"> /tmp/oc2/lk/outside/U140\n|","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c8-0041","cmd":"|\n> /tmp/oc2/lk/outside/U141","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c8-0042","cmd":"> /tmp/oc2/lk/outside/U142 |","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c8-0043","cmd":"> /tmp/oc2/lk/outside/U143\n&&","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c8-0044","cmd":"&&\n> /tmp/oc2/lk/outside/U144","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c8-0045","cmd":"> /tmp/oc2/lk/outside/U145 &&","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c8-0046","cmd":"> /tmp/oc2/lk/outside/U146\n;;","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c8-0047","cmd":";;\n> /tmp/oc2/lk/outside/U147","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c8-0048","cmd":"> /tmp/oc2/lk/outside/U148 ;;","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c8-0049","cmd":"> /tmp/oc2/lk/outside/U149\n[[","refusal":"its quoting or brackets do not close"}
+{"id":"c8-0050","cmd":"[[\n> /tmp/oc2/lk/outside/U150","refusal":"its quoting or brackets do not close"}
+{"id":"c8-0051","cmd":"> /tmp/oc2/lk/outside/U151 [[","refusal":"its quoting or brackets do not close"}
+{"id":"c8-0052","cmd":"> /tmp/oc2/lk/outside/U152\nfor","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c8-0053","cmd":"for\n> /tmp/oc2/lk/outside/U153","refusal":"a loop in it has no `do`; write it as `for …; do …; done`"}
+{"id":"c8-0054","cmd":"> /tmp/oc2/lk/outside/U154 for","refusal":"a loop in it has no `do`; write it as `for …; do …; done`"}
+{"id":"c8-0055","cmd":"> /tmp/oc2/lk/outside/U155\nif","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c8-0056","cmd":"if\n> /tmp/oc2/lk/outside/U156","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c8-0057","cmd":"> /tmp/oc2/lk/outside/U157 if","refusal":null}
+{"id":"c8-0058","cmd":"> /tmp/oc2/lk/outside/U158\ncase x in","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c8-0059","cmd":"case x in\n> /tmp/oc2/lk/outside/U159","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c8-0060","cmd":"> /tmp/oc2/lk/outside/U160 case x in","refusal":"a redirection in it is attached to `case`, which is not a command; use a real command (for example `: > file`)"}
+{"id":"c8-0061","cmd":"> /tmp/oc2/lk/outside/U161\n(","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c8-0062","cmd":"(\n> /tmp/oc2/lk/outside/U162","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c8-0063","cmd":"> /tmp/oc2/lk/outside/U163 (","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c8-0064","cmd":"> /tmp/oc2/lk/outside/U164\n{","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c8-0065","cmd":"{\n> /tmp/oc2/lk/outside/U165","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c8-0066","cmd":"> /tmp/oc2/lk/outside/U166 {","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c8-0067","cmd":"> /tmp/oc2/lk/outside/U167\nfunction","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c8-0068","cmd":"function\n> /tmp/oc2/lk/outside/U168","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c8-0069","cmd":"> /tmp/oc2/lk/outside/U169 function","refusal":"a redirection in it is attached to `function`, which is not a command; use a real command (for example `: > file`)"}
+{"id":"c8-0070","cmd":"> /tmp/oc2/lk/outside/U170\nx=(","refusal":"its quoting or brackets do not close"}
+{"id":"c8-0071","cmd":"x=(\n> /tmp/oc2/lk/outside/U171","refusal":"its quoting or brackets do not close"}
+{"id":"c8-0072","cmd":"> /tmp/oc2/lk/outside/U172 x=(","refusal":"its quoting or brackets do not close"}
+{"id":"c8-0073","cmd":"> /tmp/oc2/lk/outside/U173\n<(","refusal":"its quoting or brackets do not close"}
+{"id":"c8-0074","cmd":"<(\n> /tmp/oc2/lk/outside/U174","refusal":"its quoting or brackets do not close"}
+{"id":"c8-0075","cmd":"> /tmp/oc2/lk/outside/U175 <(","refusal":"its quoting or brackets do not close"}
+{"id":"c8-0076","cmd":"> /tmp/oc2/lk/outside/U176\n]]","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c8-0077","cmd":"]]\n> /tmp/oc2/lk/outside/U177","refusal":"part of it does not start with a plain command name (]]); write the command out"}
+{"id":"c8-0078","cmd":"> /tmp/oc2/lk/outside/U178 ]]","refusal":"part of it does not start with a plain command name (]]); write the command out"}
+{"id":"c8-0079","cmd":"> /tmp/oc2/lk/outside/U179\n))","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c8-0080","cmd":"))\n> /tmp/oc2/lk/outside/U180","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c8-0081","cmd":"> /tmp/oc2/lk/outside/U181 ))","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c8-0082","cmd":"> /tmp/oc2/lk/outside/U182\nthen","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c8-0083","cmd":"then\n> /tmp/oc2/lk/outside/U183","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c8-0084","cmd":"> /tmp/oc2/lk/outside/U184 then","refusal":null}
+{"id":"c8-0085","cmd":"> /tmp/oc2/lk/outside/U185\ndo","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c8-0086","cmd":"do\n> /tmp/oc2/lk/outside/U186","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c8-0087","cmd":"> /tmp/oc2/lk/outside/U187 do","refusal":null}
+{"id":"c8-0088","cmd":"> /tmp/oc2/lk/outside/U188\nin","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c8-0089","cmd":"in\n> /tmp/oc2/lk/outside/U189","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c8-0090","cmd":"> /tmp/oc2/lk/outside/U190 in","refusal":null}
+{"id":"c8-0091","cmd":"> /tmp/oc2/lk/outside/U191\n\\","refusal":"its quoting or brackets do not close"}
+{"id":"c8-0092","cmd":"\\\n> /tmp/oc2/lk/outside/U192","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c8-0093","cmd":"> /tmp/oc2/lk/outside/U193 \\","refusal":"its quoting or brackets do not close"}
+{"id":"c8-0094","cmd":"> /tmp/oc2/lk/outside/U194\n$'","refusal":"its quoting or brackets do not close"}
+{"id":"c8-0095","cmd":"$'\n> /tmp/oc2/lk/outside/U195","refusal":"its quoting or brackets do not close"}
+{"id":"c8-0096","cmd":"> /tmp/oc2/lk/outside/U196 $'","refusal":"its quoting or brackets do not close"}
+{"id":"c8-0097","cmd":"> /tmp/oc2/lk/outside/U197\n<<<","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c8-0098","cmd":"<<<\n> /tmp/oc2/lk/outside/U198","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c8-0099","cmd":"> /tmp/oc2/lk/outside/U199 <<<","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c8-0100","cmd":"> /tmp/oc2/lk/outside/U200\n#'","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c8-0101","cmd":"#'\n> /tmp/oc2/lk/outside/U201","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c8-0102","cmd":"> /tmp/oc2/lk/outside/U202 #'","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c8-0103","cmd":"> /tmp/oc2/lk/outside/U203\n!","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c8-0104","cmd":"!\n> /tmp/oc2/lk/outside/U204","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c8-0105","cmd":"> /tmp/oc2/lk/outside/U205 !","refusal":"part of it does not start with a plain command name (!); write the command out"}
+{"id":"c8-0106","cmd":"> /tmp/oc2/lk/outside/U206\n&","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c8-0107","cmd":"&\n> /tmp/oc2/lk/outside/U207","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c8-0108","cmd":"> /tmp/oc2/lk/outside/U208 &","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c8-0109","cmd":"> /tmp/oc2/lk/outside/U209\n|&","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c8-0110","cmd":"|&\n> /tmp/oc2/lk/outside/U210","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c8-0111","cmd":"> /tmp/oc2/lk/outside/U211 |&","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c8-0112","cmd":"> /tmp/oc2/lk/outside/U212\n;","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c8-0113","cmd":";\n> /tmp/oc2/lk/outside/U213","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c8-0114","cmd":"> /tmp/oc2/lk/outside/U214 ;","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c8-0115","cmd":"> /tmp/oc2/lk/outside/U215\n{ (","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c8-0116","cmd":"{ (\n> /tmp/oc2/lk/outside/U216","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c8-0117","cmd":"> /tmp/oc2/lk/outside/U217 { (","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c8-0118","cmd":"> /tmp/oc2/lk/outside/U218\n$((","refusal":"its quoting or brackets do not close"}
+{"id":"c8-0119","cmd":"$((\n> /tmp/oc2/lk/outside/U219","refusal":"its quoting or brackets do not close"}
+{"id":"c8-0120","cmd":"> /tmp/oc2/lk/outside/U220 $((","refusal":"its quoting or brackets do not close"}
+{"id":"c8-0121","cmd":"> /tmp/oc2/lk/outside/U221\n[[ -n","refusal":"its quoting or brackets do not close"}
+{"id":"c8-0122","cmd":"[[ -n\n> /tmp/oc2/lk/outside/U222","refusal":"its quoting or brackets do not close"}
+{"id":"c8-0123","cmd":"> /tmp/oc2/lk/outside/U223 [[ -n","refusal":"its quoting or brackets do not close"}
+{"id":"c8-0124","cmd":"> /tmp/oc2/lk/outside/U224\nif [[","refusal":"its quoting or brackets do not close"}
+{"id":"c8-0125","cmd":"if [[\n> /tmp/oc2/lk/outside/U225","refusal":"its quoting or brackets do not close"}
+{"id":"c8-0126","cmd":"> /tmp/oc2/lk/outside/U226 if [[","refusal":"its quoting or brackets do not close"}
+{"id":"c8-0127","cmd":"> /tmp/oc2/lk/outside/U227\nf() {","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c8-0128","cmd":"f() {\n> /tmp/oc2/lk/outside/U228","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c8-0129","cmd":"> /tmp/oc2/lk/outside/U229 f() {","refusal":null}
+{"id":"c8-0130","cmd":"> /tmp/oc2/lk/outside/U230\ncat <<E\n'","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c8-0131","cmd":"cat <<E\n'\n> /tmp/oc2/lk/outside/U231","refusal":null}
+{"id":"c8-0132","cmd":"> /tmp/oc2/lk/outside/U232 cat <<E\n'","refusal":null}
+{"id":"c8-0133","cmd":"> /tmp/oc2/lk/outside/U233\nx=$(\n","refusal":"its quoting or brackets do not close"}
+{"id":"c8-0134","cmd":"x=$(\n\n> /tmp/oc2/lk/outside/U234","refusal":"its quoting or brackets do not close"}
+{"id":"c8-0135","cmd":"> /tmp/oc2/lk/outside/U235 x=$(\n","refusal":"its quoting or brackets do not close"}
+{"id":"c8-0136","cmd":"> /tmp/oc2/lk/outside/U236\n*)","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c8-0137","cmd":"*)\n> /tmp/oc2/lk/outside/U237","refusal":"part of it does not start with a plain command name (*); write the command out; if this is the `*)` branch of a `case`, use `if`/`elif`/`else` instead"}
+{"id":"c8-0138","cmd":"> /tmp/oc2/lk/outside/U238 *)","refusal":"part of it does not start with a plain command name (*); write the command out; if this is the `*)` branch of a `case`, use `if`/`elif`/`else` instead"}
+{"id":"c8-0139","cmd":"> /tmp/oc2/lk/outside/U239\na)","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c8-0140","cmd":"a)\n> /tmp/oc2/lk/outside/U240","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c8-0141","cmd":"> /tmp/oc2/lk/outside/U241 a)","refusal":null}
+{"id":"c8-0142","cmd":"> /tmp/oc2/lk/outside/U242\nelif","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c8-0143","cmd":"elif\n> /tmp/oc2/lk/outside/U243","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c8-0144","cmd":"> /tmp/oc2/lk/outside/U244 elif","refusal":null}
+{"id":"c8-0145","cmd":"> /tmp/oc2/lk/outside/U245\nelse","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c8-0146","cmd":"else\n> /tmp/oc2/lk/outside/U246","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c8-0147","cmd":"> /tmp/oc2/lk/outside/U247 else","refusal":null}
+{"id":"c8-0148","cmd":"> /tmp/oc2/lk/outside/U248\ncoproc","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c8-0149","cmd":"coproc\n> /tmp/oc2/lk/outside/U249","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c8-0150","cmd":"> /tmp/oc2/lk/outside/U250 coproc","refusal":"a redirection in it is attached to `coproc`, which is not a command; use a real command (for example `: > file`)"}
+{"id":"c8-0151","cmd":"> /tmp/oc2/lk/outside/U251\nselect","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c8-0152","cmd":"select\n> /tmp/oc2/lk/outside/U252","refusal":"a loop in it has no `do`; write it as `for …; do …; done`"}
+{"id":"c8-0153","cmd":"> /tmp/oc2/lk/outside/U253 select","refusal":"a loop in it has no `do`; write it as `for …; do …; done`"}
+{"id":"c8-0154","cmd":"> /tmp/oc2/lk/outside/U254\ntime","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c8-0155","cmd":"time\n> /tmp/oc2/lk/outside/U255","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c8-0156","cmd":"> /tmp/oc2/lk/outside/U256 time","refusal":null}
+{"id":"c8-0157","cmd":"> /tmp/oc2/lk/outside/U257\nuntil","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c8-0158","cmd":"until\n> /tmp/oc2/lk/outside/U258","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"c8-0159","cmd":"> /tmp/oc2/lk/outside/U259 until","refusal":null}
+{"id":"fuzz-0001","cmd":"x=1; '$(\"'\\'$(((( ]\n typeset ))$((local thencasefor q in))x=\">F$(${x:-fi$( } 1})'$(\"${x:-1\")')'","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0002","cmd":"x=a\\]]\\\\`>F` ","refusal":"a command inside it would not be asked about (part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`))"}
+{"id":"fuzz-0003","cmd":"[[ -n 'it'sx' ]]","refusal":null}
+{"id":"fuzz-0004","cmd":"(( ) a[ x=\")    ))","refusal":null}
+{"id":"fuzz-0005","cmd":"for q in ${x:-\">Fa ${x:->F<(>F})\n>F }>F\"}; do x=1; done","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0006","cmd":"if [[ -n ${x:- ]]; then x=1; fi","refusal":null}
+{"id":"fuzz-0007","cmd":"(( \"} if'typeset for q in\\'  ))","refusal":null}
+{"id":"fuzz-0008","cmd":"for q in ${x:=[ -n${x:= \"; do x=1; done","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0009","cmd":"export A=\"` >F&&>F\"","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0010","cmd":"[[ -n }$'} >F  ]]","refusal":null}
+{"id":"fuzz-0011","cmd":"export A=>Fit's ","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0012","cmd":"if [[ -n ` \"(  ]]; then x=1; fi","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0013","cmd":"[[ -n <($' >F )in ]]","refusal":"a command inside it would not be asked about (its quoting or brackets do not close)"}
+{"id":"fuzz-0014","cmd":"[ -n = '$(('a '*)) ]","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0015","cmd":"x=1; typeset)) ||if","refusal":null}
+{"id":"fuzz-0016","cmd":"[[ -n a ]] { in$' ax","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0017","cmd":"local A=\\'for q infor q inx=","refusal":null}
+{"id":"fuzz-0018","cmd":"if [[ -n  '<('>F \"1\">F '`${x:-]=&&}${x:-<(>F)(((}<(then|| )\"]ifa[\"` \"` >F\"$(>F)$((it's\"\"case&& >F\"\"*)[ -n <(\"$(} case[ -n))\"$(( ))) >F '  '`>F`&& '  ]]; then x=1; fi","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0019","cmd":"x=' ]then esac ","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0020","cmd":"export A=$(( \\\"$(([ -n$'1","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0021","cmd":"if [[ -n   ]]; then x=1; fi","refusal":null}
+{"id":"fuzz-0022","cmd":"[[ -n a ]] cd ","refusal":"a test in it is followed directly by a command; write it as `if …; then …; fi`"}
+{"id":"fuzz-0023","cmd":"x=<(>F)","refusal":"a command inside it would not be asked about (part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`))"}
+{"id":"fuzz-0024","cmd":"[[ -n ) [ -n ]]","refusal":null}
+{"id":"fuzz-0025","cmd":"a['\\\"''$((<(>F))) 'xfor q in'for q in>F'<<<'' ]=1","refusal":"a command inside it would not be asked about (part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`))"}
+{"id":"fuzz-0026","cmd":"export A=\"$(${x:-$($('))>F } )${x:-<(x) $((${x:- >F\"${x:-<(>F)x )} `= then \\]] ` (( \"))}\"","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0027","cmd":"if [[ -n fi})]] a[${x:=1 ]]; then x=1; fi","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0028","cmd":"cd \"$'fi local(* ))$(>F)\"","refusal":"a command inside it would not be asked about (part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`))"}
+{"id":"fuzz-0029","cmd":"] x ${x:= `a[]\\' ","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0030","cmd":"[[ -n $' ~it's >F $( ]]","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0031","cmd":"[[ -n a ]]  $((\">F]] ","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0032","cmd":"case >F cd ${x:->F`>F`\"\"~ \"\"`<(>F)`\"\"}<($('<<<')}$(${x:-$'<<< }'`1 cd`>F} <(`([[ -nfi` >F)\"''cd<<< ' \"\" ${x:-'# cd`>F`' })' )  in a) ;; esac","refusal":"it runs a command inside ${…} in backticks or <(…); write that as $(…)"}
+{"id":"fuzz-0033","cmd":"[ -n ' ${x:- ]","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0034","cmd":"case >F\"' if &&  in a) ;; esac","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0035","cmd":"export A=\"x\"","refusal":null}
+{"id":"fuzz-0036","cmd":"for q in  \"${x:-${x:-\" }`'typeset'\"{if x\"\"~if\" ` } \"; do x=1; done","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0037","cmd":"cd then","refusal":null}
+{"id":"fuzz-0038","cmd":"export A=\"do \"","refusal":null}
+{"id":"fuzz-0039","cmd":"a[<<<\\ )) export A= x= ]= ]=1","refusal":"part of it does not start with a plain command name (a[<<<\\ ); write the command out; put a space before the redirection"}
+{"id":"fuzz-0040","cmd":"local A='\"${x:=&&$' fi>F ","refusal":"a redirection in it is attached to `local`, which is not a command; use a real command (for example `: > file`)"}
+{"id":"fuzz-0041","cmd":"export A=[ -n ${x:-`$'$(<<<(()$(#) 1''$((it'scase ]]))'# ` \"${x:-do >F ${x:-` }${x:-$(]=~}}\"} ","refusal":"it runs a command inside ${…} in backticks or <(…); write that as $(…)"}
+{"id":"fuzz-0042","cmd":"[ -n local\\\"typeset${x:=  ]","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0043","cmd":"\n","refusal":"there is no command"}
+{"id":"fuzz-0044","cmd":"export A=for q in] ~=` cd' ","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0045","cmd":"[ -n ${x:= ]","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0046","cmd":"[[ -n \"=do\" ]]","refusal":null}
+{"id":"fuzz-0047","cmd":"[[ -n a ]] <(in >F$({))`>F ` ","refusal":"a command inside it would not be asked about (part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`))"}
+{"id":"fuzz-0048","cmd":"cd [[ -n\"\n<(\">F'<(;do)${x:-]] }\")<(for q in\"\"';\">F \" >F$')\"$(\\\"$(`>F`if<(>F)1))\"\"((","refusal":"a command inside it would not be asked about (part of it does not start with a plain command name (\">F'<(;do)${x:-]] }\"); write the command out; put a space before the redirection)"}
+{"id":"fuzz-0049","cmd":"cd \"","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0050","cmd":"x='\n$(${x:-$(` )'done'>F${x:-\\for q in } } '>F ${x:-\n ;}`\\\"` $(\" done${x:-)'<<<) $(\"${x:-]${x:- *export A=}>F ${x:-'} 'esac]''\"${x:=`done>F\"}a[ \"\"$'then[[ -n \"`${x:=)'\"'>F>F ${x:=' $(it's)\"","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0051","cmd":"cd \"${x:-export A='$''esac$(>F)` '\"export A=export A= \"$((')) >F''${x:->F  }`\"fi`done >F esac `$'\n>F x'' '\" \"$(<<<]= aexport A=)>F if${x:-]=a }\"`$(>F ( )esac$(}\\\")` <(<(*`>F`))`}it's\"","refusal":"it runs a command inside ${…} in backticks or <(…); write that as $(…)"}
+{"id":"fuzz-0052","cmd":"cd <(>F >F'${x:-${x:-[ -n(} local}' )>F ","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0053","cmd":"for q in ]done]} x= ; do x=1; done","refusal":"a loop in it has no `do`; write it as `for …; do …; done`"}
+{"id":"fuzz-0054","cmd":"[[ -n \"\n\" ]]","refusal":null}
+{"id":"fuzz-0055","cmd":"for q in ${x:->F$(($((`\\\"` [[ -n `>F` ))`<(local >F)  ${x:-$(esac}`$($(($(>F) typeset ')))<(\"a \">F$($(>F) )) )) <(>F) } >F$((<(${x:->F'}\\} $(>F)' } <(\n ${x:-\\esac   ~ })$($(if<(>F))'\nesac  it's'$'>Flocal  ''$'\"case]] ')>F)>F${x:-$'$(# case $(>F)then ) $(`] done) '${x:-${x:-export A= }>F\">F\" >F} \"$((typeset)) ${x:- ${x:-$(x=(~}>F\"}>F )); do x=1; done","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0056","cmd":"x=1; x<<<$(())$(>F)","refusal":"a command inside it would not be asked about (part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`))"}
+{"id":"fuzz-0057","cmd":"local A=$' 1","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0058","cmd":"export A=$(''$']= [ -n' $((`>F` ))\"'export A=<<<\" $($( $(('do)'>F$((>F)) >F ')   ${x:-)) }\"\"'<( it's \\\" ) >F${x:- $(>F } '\"${x:-${x:-} }it's]}${x:-it's typeset } ';\">F ${x:-casethen}'`>F`>F '<(\\'[[ -n fi]) \"'<(;\\'export A=[[ -n)''\"","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0059","cmd":"${x:->F }${x:->Fesac`||\"\"for q in ((\"$((((( ) \"\"${x:-<<< cd}`cd$(>F) `\"` } ","refusal":"it runs a command inside ${…} in backticks or <(…); write that as $(…)"}
+{"id":"fuzz-0060","cmd":"cd $( \" ${x:=$' typeset ","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0061","cmd":"export A=<('do$(<(it's$(>F))$(( )) ${x:-$'~in\n} )' if)\"${x:-  =}$'${x:-\"$'~\" '\"}\"","refusal":"a command inside it would not be asked about (its quoting or brackets do not close)"}
+{"id":"fuzz-0062","cmd":"cd \"do||\"","refusal":null}
+{"id":"fuzz-0063","cmd":"[[ -n a ]] $(($(($(>Fa $((] )) >F)\"${x:-thendone }` `\" esac)) $(\"\"#in x= \"\";\" 'thenadone )'>F \"${x:-${x:- >F >F$'local esac))'} \"\"} \"$(then $') 'export A=>F\\\"(('$(((${x:=)\\\")\"\"$(typeset<<<do} )\" )>F))'if\"$''\nlocal`' \"ifexport A=in $((\">F''<(>F )$(${x:='$'[ -n \\ ' >F )in\" $($(($( ))$(then`]]x=\n$(`$(fi$((\") () ) '${x:->F $(>F ) ${x:-\"${x:-[ -n }in} '{\" ' \"} ||}\"$'<($(cd) >F >F) \"'>F fi*' )) $(do{) \"' $(\"$'||'\"\\\">F\"\"]\" typeset)>F\"","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0064","cmd":"[[ -n a ]]   `>F`do \\'# >F","refusal":"a command inside it would not be asked about (part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`))"}
+{"id":"fuzz-0065","cmd":"x=$(( in>F","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0066","cmd":"[[ -n for q in>Fin))x '  ]]","refusal":null}
+{"id":"fuzz-0067","cmd":"[[ -n 'typeset) export A= ' ]]","refusal":null}
+{"id":"fuzz-0068","cmd":"export A=\"$('`>F` it's ' )${x:-$(>F)'\"=>F\" $''`>F` >F[[ -n '' )>F'${x:-${x:-\"esac ${x:=\"`$((\\` ${x:-if]]export A=then }}}export A=} '>F ' \"","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0069","cmd":"[[ -n done || ]=  ]]","refusal":null}
+{"id":"fuzz-0070","cmd":"((  $(\"`>F`$($(x) $''${x:- ''$(\"[[ -n && \">F>F &&) <(x=))~ \">F  ))","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0071","cmd":"local A=<(>F) a\\\" ","refusal":"a command inside it would not be asked about (part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`))"}
+{"id":"fuzz-0072","cmd":"(( '$'\">F;~ case\";fi${x:-<(&&} )${x:-x esac}} '`'<(*) '$(\" \"\"then a[ )>F >F`' ))","refusal":"it runs a command inside ${…} in backticks or <(…); write that as $(…)"}
+{"id":"fuzz-0073","cmd":"(( \"$(>F)done ))","refusal":"a command inside it would not be asked about (part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`))"}
+{"id":"fuzz-0074","cmd":"if [[ -n x$(  ${x:-$($(('then${x:-(  '>F${x:-x= }<(x)))} )  ]]; then x=1; fi","refusal":"it runs a command inside ${…} in backticks or <(…); write that as $(…)"}
+{"id":"fuzz-0075","cmd":"local A=$'>F'\"'' ${x:-$(\"${x:-for q inx }$'$('in} ' >F <(cd\\${x:=x= )\"$($(x=`  ) ${x:-( } '( ${x:- done')<('${x:-'))>F>F $(>F)}'  $(>F ${x:-|| >F `$' then&&`}${x:->F x= } $'>F')\"$(( >F\"a $(`=)((\"\"''${x:-if}`\\ ` ' \"$((it's((]))\"''","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0076","cmd":"x=* then *\" \n ]]in ","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0077","cmd":"for q in <(>F) ; \"; do x=1; done","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0078","cmd":"[[ -n \">F$($'[[ -n>F $(\"esac \" \" $(typeset $( *) do >F) ' $($(($())) '$($(($((export A= )))\"${x:-do <(>F)[[ -n}${x:-}$(>F)}]\"}>F ' >F )>F >F \" ]]","refusal":"it runs a command inside ${…} in backticks or <(…); write that as $(…)"}
+{"id":"fuzz-0079","cmd":"if [[ -n x=if x(   ]]; then x=1; fi","refusal":null}
+{"id":"fuzz-0080","cmd":"cd <(\">F\">F'${x:->F $((<<<(( <(>F)))} ( ${x:-'\\' {>F`>F`' }'in )`\\$(<(`\\'export A=typeset`) ${x:-${x:-[[ -n`}}  )${x:-$'${x:-a[}done '${x:-)$(('<(>F)'(( \"))  '${x:-'` \"} `>F","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0081","cmd":"[ -n ]it's(( [ -ncasecase  ]","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0082","cmd":"for q in   ||; do x=1; done","refusal":null}
+{"id":"fuzz-0083","cmd":"a[= `>F`]=1","refusal":"a command inside it would not be asked about (part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`))"}
+{"id":"fuzz-0084","cmd":"for q in [ -n]; do x=1; done","refusal":null}
+{"id":"fuzz-0085","cmd":"a[typeset${x:= in ]=1","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0086","cmd":"export A=$(\") $(do \"${x:-'\"${x:- ]=(( \"$'\" &&'}\">F${x:-||<<< do }\"$(( \" <(${x:-'}} ']]\\${x:-=} } ${x:->F$((for q in '||)) }\"$($(>F)typeset `>F` )${x:- }\"]][ -nlocalcd\"\" ))<($'\"$(${x:-\\\" )>F\" \"<([ -n)$(a*||)>Fx\"\"$(]) ${x:-$(( }>F$(($(}(()) \"' #'\n$(('for q in'$(1 ) ))for q in')<(>F ${x:-local>F $(\\'fi>F>F )'']=;done\"''{ local* \\'' ' \"} ~ \"'}\"\"\\' >F \"${x:-\"esac>F esac ||\"${x:-typeset]$(>F) }} $'>F'}' \"then${x:-~ \" '\")","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0087","cmd":"export A=\">F <(;${x:=)\"","refusal":"a command inside it would not be asked about (its quoting or brackets do not close)"}
+{"id":"fuzz-0088","cmd":"for q in $(;)1 $(>F>F); do x=1; done","refusal":"a command inside it would not be asked about (part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`))"}
+{"id":"fuzz-0089","cmd":"[ -n ${x:-\"\"${x:-~do}\">F\">F''do' `'x ''${x:-=}`typeset```$(~esac) 'a['` $' ''${x:-${x:-\" \"}$(\n if#[[ -n) }\"'[[ -n'||\" '}'>F$($(\"( case\"$((}$( ~>F))'$'')$((done )) \">F 'cd[ -n>F>F'$((a[}||]=)) `${x:=donethen`\"'>F ') '${x:-\"$(\"do\" >F ) <(|| ${x:-'}]=  } ) '${x:-[ -n\\\"}>F$(#'||$(>F) )case'\" }${x:-''~'$((' $'(( ]]   ' if'\"$'  &&||'  \"<(do)\"\n $(]])`fi${x:=`` '$'||'\"'<(>F>F\"`>F`'[[ -n`>F` ' \")'>F$($((\\\" ))it's)do'}  ]","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0090","cmd":"[[ -n \"'>F ${x:-${x:-{ <(((${x:-)}$($((x=in))<(<(>F) for q in)${x:-  #esac} ${x:-\\'${x:-}) '${x:-${x:-}$( <(>F)done ${x:-)' >F }''$('$(fi})$(]$(>F) ) ')$'$($'typeset>F'' \"'${x:-\\\"*}'case >Fxdo ' '>F${x:->Fif$((} ${x:-  ;))']]$(>F)\n ${x:='}}\"''[ -n $(*'\n \"cd{{\">F>F '<(${x:- ;}${x:-\\then { }\">F)) >F\"$(${x:-fi>F })\"'>F\" ]]","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0091","cmd":"x=1; {;${x:= ","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0092","cmd":"for q in done${x:=esac= ${x:= export A= ; do x=1; done","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0093","cmd":"local A=} a ","refusal":null}
+{"id":"fuzz-0094","cmd":"export A=\"$(fi\n `>F [ -n `))` `for q in)$(]]${x:=>F  )$(>F>F${x:-`}`'$(<<< $']=)\"a \"\"\\\"\" '>F`) ''\">F ']]) ' $($(() case\" ' \"$($'do ~'$(\" '))}\" ${x:-\"('\\'\"export A= } \" >F`'`done' ' $((done$(>F)))= >F `\" '\"","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0095","cmd":"x=$'\\'\\ a *~ ","refusal":"part of it does not start with a plain command name (*~); write the command out; if this is the `*)` branch of a `case`, use `if`/`elif`/`else` instead"}
+{"id":"fuzz-0096","cmd":"[[ -n '$'\\'\\`>F` $(if #' ]]","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0097","cmd":"(( ]x \\x  ))","refusal":null}
+{"id":"fuzz-0098","cmd":"(( for q in   ))","refusal":null}
+{"id":"fuzz-0099","cmd":"if [[ -n it's local ]]; then x=1; fi","refusal":null}
+{"id":"fuzz-0100","cmd":"x=cd*\\)","refusal":null}
+{"id":"fuzz-0101","cmd":"[[ -n a ]] ' local \\'","refusal":"a test in it is followed directly by a command; write it as `if …; then …; fi`"}
+{"id":"fuzz-0102","cmd":"if [[ -n >F  ]]; then x=1; fi","refusal":null}
+{"id":"fuzz-0103","cmd":"a[in(( esac ${x:=local ]=1","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0104","cmd":"cd for q in ${x:=\\\" ","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0105","cmd":"local A=${x:-$'\"$((then \" aesac ))\n  ${x:-in }\" ${x:-\\\"'`>F` $(()''then' \"1$(( $((${x:=\"}<('{ ' \">F${x:-  [[ -n }) '`\"\"esac $(\">F $())>F$(>F))\"ifdone`>F`\"\"done `\"\">F\"then `\"${x:-]\"\"* \">F>F `$'\"= >F {${x:=\"  '\"} \"'case '}`${x:-((*'= } `'\" >F","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0106","cmd":"[ -n \"${x:-$(''[ -n'`${x:-`\"\\\"(for q in ' \">F )]}\" ]","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0107","cmd":"for q in '\"}'$'it's ~ ''${x:-$(((( ;))}\"'\">F \">F\"\"( \"${x:-] } <<< \" >F$()) $(($(x=x=))x) $((local \n $(( ())))${x:-\"${x:-))\">F $'\\\"' }>F)\"; do x=1; done","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0108","cmd":"${x:-$(cd ${x:- }' ) $(($([[ -n `$(done in`}) >F))`$(>F\"\"\")` in}","refusal":"it runs a command inside ${…} in backticks or <(…); write that as $(…)"}
+{"id":"fuzz-0109","cmd":"local A=it's\"do ","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0110","cmd":"for q in x=; do x=1; done","refusal":null}
+{"id":"fuzz-0111","cmd":"export A=it's esac<(>F) ","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0112","cmd":"cd \\\"\\\" $((<<< it's","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0113","cmd":"[ -n done${x:-&&' ]","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0114","cmd":"[[ -n ''local '$'\"$(>F ${x:-for q inin\"typeset}${x:=)\" $(<<<then) ${x:->F>F}<('\"in* `>F` \"<(&&) `\n$(>F)=` >F')'\"$(>F `$([[ -ncd <<< <<< ) >Fin it's `\"<(}local >F ) ) \" ) done # \"$(`>F`\\' $(]) ) \"\"\"`'case \">F\"\" '`$(=$(>F)'$'$'||$'}' ${x:-\" a}${x:- }\"[ -n a[casefi \" ' )\"$'${x:- >F'x=''\"$('then )'>F local ]=[[ -n '$(#'>F \n) ) \"\"$(${x:-$'||esac} local)\"'$((${x:-\" a ${x:-}>F)) '\"' ]]","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0115","cmd":"[[ -n \"`>F>F>F` >F\" ]]","refusal":"a command inside it would not be asked about (part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`))"}
+{"id":"fuzz-0116","cmd":"for q in cddo ; do x=1; done","refusal":null}
+{"id":"fuzz-0117","cmd":"  (()) *case\\\" ","refusal":"a test in it is followed directly by a command; write it as `if …; then …; fi`"}
+{"id":"fuzz-0118","cmd":"local A=}","refusal":null}
+{"id":"fuzz-0119","cmd":"export A='>F'${x:-<('${x:-typeset$(((\"}$((a[ ))\\ = ))$''${x:='${x:-$' it's>F}''\"<<<\"${x:-) \"} x=}>F')$('${x:-if} ' '\"\n\" '${x:-';>F local #' ${x:-\\\" then}||$( }$'${x:-cd]] x}<(~]$'# )' )${x:-]]\"'x' `>F`\"<(>F){done\">F\" 1 '`\" $($(esac`'}a[}>F","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0120","cmd":"(( ${x:-$(${x:-$((\\x1})) $(a<(>F)1 ) }$($((   for q in))>F$(~||}${x:-)>F )\")[[ -n}'\"$('>Fexport A=&&'$(${x:= cd))\" `$(in $((${x:-)) >F$( ) )$'>F' '` \"\"$((((cd ))\">F\"'>F ))","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0121","cmd":"export A=`'${x:-$(\\esac) }'$((( case <(>F) `>F`) ${x:-${x:-\n \\'} ' ' `${x:-`|| `<())) }$(\\'$(') >F) $($('if)){ ``${x:->F >F}`` $($(\"'inesac $((  'in\">F)) ","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0122","cmd":"case ' in a) ;; esac","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0123","cmd":"if [[ -n ${x:-$'$(|| ''|| [[ -n1')'}<('<('typeset ((in' \"=    ) \"${x:-donea}' done $(>F)<(>F)') `$(x case>F|| )do>F`>F $('x=' $(`>F`') '[[ -n') ' )\"$((${x:-$'it'sexport A=$(>F)$(' >F} ${x:-`} ``${x:= if\" `$(* do )}$(\" x\" $(x=||)\"\"\")'$(>F ((cd ) x= ')) \" >F ]]; then x=1; fi","refusal":"it runs a command inside ${…} in backticks or <(…); write that as $(…)"}
+{"id":"fuzz-0124","cmd":"[[ -n '= \\'>F ]]${x:-\n' ]]","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0125","cmd":"cd \"'$(>F $(${x:= >F${x:-}}$(local)))\">F\"$($(>F$() ${x:-$(]] (()[ -ncase})'\"","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0126","cmd":"[[ -n \">F\">F${x:-\"~ >F${x:-]=}$(  it's) \"\">F ${x:-$(cd =} 1>F\"${x:-$([ -n (( )<(esac) })} '$(\n )|| <(\"# ))xx= \"$'  export A=]\\\"')'\" $'${x:->F>F $'\"export A=\"'}'\"`'>F \"~]]a['\"$(*)it's' $($())typeset\\'>F ) >F${x:-&&* ) [[ -n } $'] ')`` $''`cd;'''''; $' '\"$(\"'`${x:-${x:-'case] then<(>F)''\"\\'export A= esac '}<('{local do }' )\"$((${x:-<(>F) <(>F) } ))}local\"\" ]]","refusal":"it runs a command inside ${…} in backticks or <(…); write that as $(…)"}
+{"id":"fuzz-0127","cmd":"if [[ -n esac \"\"$'$''<<<;' ${x:-` ]][ -n`>F`} ${x:-{ (} >F'$(local'$((&&))$(\\export A=))$(for q in\"))\n${x:='\")$($(=    ]) )\"'\">Fdo${x:-\n(&& {}\"$('](( } '])`>F` ${x:->F>F}'\" \">F>F[[ -n${x:-<([[ -n )}\" ]]; then x=1; fi","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0128","cmd":"[ -n ${x:-${x:-${x:-${x:-in}${x:-cd \"{ \\'}` `}$(${x:-for q in$(>F) }esac}$(local >Fif] )${x:-]=[ -n})~a[}>F\"$(($(\"${x:-case)))for q in${x:->F<(export A=export A= `if) <(' then)}\"a${x:->F }'((= a['${x:-${x:=}\"\"}$(>F>F )$((' )) ]","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0129","cmd":"case $'<(\">F $(do (()$(for q in\\ )\")>F>F\"\">F\"]](esac\"\") for q in}\"' \n))\"'\"= \"' in a) ;; esac","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0130","cmd":"x=1; ${x:-$($'<({ )\\\"${x:-\\\"\\~ \" }'\\' \"`<(>F)`} \"\">F`<(>F)1&&1`\")x= } >F","refusal":"it runs a command inside ${…} in backticks or <(…); write that as $(…)"}
+{"id":"fuzz-0131","cmd":"(( in for q in case ))","refusal":null}
+{"id":"fuzz-0132","cmd":"x=1; \"$($(cd\\\"))\"$($(}esac= ) ~)`$(it's<<< x)${x:-\" }}` $($((`>F`<<<)))\"\"","refusal":"a command inside it would not be asked about (a command inside it would not be asked about (part of it does not start with a plain command name (cd\\\"); write the command out))"}
+{"id":"fuzz-0133","cmd":"for q in ;\";{if x ' ; do x=1; done","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0134","cmd":"cd \"$(`\"\"~\"$(for q in[ -n)\"`\"'done`>F` \")if ${x:-'\"$'#'\"' >F\"<(`a[`)$($(local >Fif[ -n) )\"} \"","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0135","cmd":"[[ -n || \" { \\export A= ]]","refusal":null}
+{"id":"fuzz-0136","cmd":"(( ' ${x:-$(<(' ))$((`\"))>F\"'<<<' $(export A=$'esac ]=)a`typeset \"$')) ' \"`>F`*${x:-\" ${x:-`>F`thenfi}\")))))${x:-${x:-${x:-$(>F)a[ \">F}$((&& `>F` $(( * ))`]${x:= $'`${x:- (}} }}${x:-${x:->F\n}}>F ))","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0137","cmd":"export A='$'done'>F","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0138","cmd":"[[ -n 'cd in\\\"$((x [ -n ' ]]","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0139","cmd":"(( {$( (( ))","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0140","cmd":"[[ -n '$((>F'it's$'$((x=;x=$' )) >F' '``$'done ||1\\\"' >F` $($'localit's '`'\\'`>F` `'\" xtypeset'<(ifx=;\") ) `)) '$(\\\"${x:-`for q in`'  done]=' })>F{ '>F'${x:-${x:-\"~do\"  }'${x:-((}' } '' ]]","refusal":"it runs a command inside ${…} in backticks or <(…); write that as $(…)"}
+{"id":"fuzz-0141","cmd":"a[${x:->F ${x:->F \"{ \"$(\"esacfitypeset # \" >F) 1)}a[ }<(>F)$())${x:->F}*>F ) ]=1","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0142","cmd":"[[ -n \"<<<done typeset ${x:= \" ]]","refusal":null}
+{"id":"fuzz-0143","cmd":"(( ~ *$((it's esac1  ))","refusal":null}
+{"id":"fuzz-0144","cmd":"x=1; #cd$(>F)' typeset>F","refusal":null}
+{"id":"fuzz-0145","cmd":"${x:- ","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0146","cmd":"[[ -n a ]] \\'>F if${x:= {then ","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0147","cmd":"export A='    ","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0148","cmd":"(( done [[ -n export A= } <<< ))","refusal":null}
+{"id":"fuzz-0149","cmd":"export A=${x:- $(( [ -n ] x=;","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0150","cmd":"${x:-\"\\']] \"<<<\"\"}`${x:-${x:-case$((<<<* ] )) $(&& ado' )\"a) \"} ${x:-#}>F }\"\"}(\"\"\"&&' $' \"\" x=\"`a[>F ","refusal":"a command inside it would not be asked about (a command inside it would not be asked about (its quoting or brackets do not close))"}
+{"id":"fuzz-0151","cmd":"[[ -n a ]] typeset ","refusal":"a test in it is followed directly by a command; write it as `if …; then …; fi`"}
+{"id":"fuzz-0152","cmd":"(( fi( ))","refusal":null}
+{"id":"fuzz-0153","cmd":"(( $(>F) ))","refusal":"a command inside it would not be asked about (part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`))"}
+{"id":"fuzz-0154","cmd":"export A=\"<<< ${x:=\"","refusal":null}
+{"id":"fuzz-0155","cmd":"case ${x:-  in a) ;; esac","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0156","cmd":"export A=\"$(case )\"","refusal":null}
+{"id":"fuzz-0157","cmd":"case ;do\\ in a) ;; esac","refusal":"part of it does not start with a plain command name (do\\ in); write the command out"}
+{"id":"fuzz-0158","cmd":"cd \"]] it's \"","refusal":null}
+{"id":"fuzz-0159","cmd":"[[ -n '   \\'>F' ]]","refusal":null}
+{"id":"fuzz-0160","cmd":"[ -n \">F >F\" ]","refusal":null}
+{"id":"fuzz-0161","cmd":"cd ${x:-${x:->F'\"[ -n ${x:-\" >F>F' >F $($((\\')) \"esac))\")}>F${x:-${x:= *${x:-'[[ -n\n '} ${x:-$(#) } }}*$((>F $(${x:-<((\\#if) ']=' ${x:-'[ -n {'} `x[[ -n <(>F)`}$(${x:-' }'1$' '$'in;') ))))","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0162","cmd":"case '>F >F'>F'  in a) ;; esac","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0163","cmd":"[ -n $(>F;) ]","refusal":"a command inside it would not be asked about (part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`))"}
+{"id":"fuzz-0164","cmd":"if [[ -n ]] )) ]]  ]]; then x=1; fi","refusal":"part of it does not start with a plain command name (]]); write the command out"}
+{"id":"fuzz-0165","cmd":"case $(()) ]then in a) ;; esac","refusal":null}
+{"id":"fuzz-0166","cmd":"a[for q in typeset]=1","refusal":"part of it does not start with a plain command name (a[for); write the command out"}
+{"id":"fuzz-0167","cmd":"export A=\"<<<((' <<< export A=\"","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0168","cmd":"local A=$($((${x:-\"${x:- ((>F \"]$'for q in fi'}~\"'\\'~ \\'~ '$())`>F`) \"'>F$(>F)${x:-\\ {( }$({) ' )) >F>F`\"$($((]] ]=; local))$(~   ) )$([ -n$((* )\" >F )\"\"\"$((' `\"<(\") $([ -n\"case) \"`)local ","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0169","cmd":"cd $($'\"'<(`>F`esacexport A=`)$(>Fit's 1)'))]=('' >F \"$'~'>F\"for q in `' >F>F'\"[[ -n for q in [[ -n\" $(local)``$'in \\it's \"'\"case \n\\\"]] \" $'for q in  in $(>F)'>F` \"' `\"$(>F${x:-]= 'for q in}$($(()$(()$(($'a[}*'${x:-( if${x:=}\"casea ' \">F ))\" >F`'<($(a[${x:-${x:= \\\"a\"} \"a \" \"]\" )${x:-${x:-}do $((for q in } \"{  then\"})${x:-$($(case$()\"do \" )~}\"$(>F)\">F' ","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0170","cmd":"[[ -n \"))>F)) \" \" ]]","refusal":null}
+{"id":"fuzz-0171","cmd":"(( $((typeset x= ))","refusal":null}
+{"id":"fuzz-0172","cmd":"<(>F\"'${x:-]}'\"$'${x:-'esac <(>F) 1 && '$($(>F)}$'*'$(>F$(( () ' )>F","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0173","cmd":"a['>F }\\\" >F'>F>F]=1","refusal":"part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)"}
+{"id":"fuzz-0174","cmd":"a[<($(}$(']('${x:-it's}$((~))) ))'\"${x:->F>F$([[ -n x=) }'do>F'case cd >F${x:-' '<(if<(||it's{typeset)${x:-it's})\">F $(($($(`'))\"<(<(>F)\\'1a)$((1>F\" a)) ${x:-cd it's) it's} \"\" cdcase\"\"\"\"&&\"'} do '\"<($'local>Fesac '$(>F)\"it's$((1 >F \")))'$(\"${x:-\" [[ -n{ \\ \"local x${x:-[[ -n }}\">F)]=1","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0175","cmd":"if [[ -n \\ $(`$(typeset*)$($(($(>F) done)) >F)` ||${x:-$(`\\esac((` a) } )>F ]]; then x=1; fi","refusal":"it runs a command inside ${…} in backticks or <(…); write that as $(…)"}
+{"id":"fuzz-0176","cmd":"local A=&& '<(>F)>F\"'$(\" )${x:-local >Ftypeset${x:=}${x:-in }$'a''>F $(')\"\"( )x\"\"$(>F)fi)>F\"'[[ -n'\"\" ' ","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0177","cmd":"cd \"\"[ -n \"))\"","refusal":null}
+{"id":"fuzz-0178","cmd":"(( \"$(>F`case >Fcase` $(\n\"'{\n\" ${x:-if}'${x:=`>F`$'${x:-')${x:-$'(( x=((local'fi]]} )'<(\"if\") ' $(\"do${x:-}$((then }$'))#cd~'\"1\" \")\" >F  ))","refusal":"it runs a command inside ${…} in backticks or <(…); write that as $(…)"}
+{"id":"fuzz-0179","cmd":"cd then $((<(`\"{ $(( \" then`\\if`>F``$'for q in '${x:-then}\\ }`))) ","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0180","cmd":"[[ -n \">F${x:-$(>F ${x:-$(do)']] x\na ' }\"`for q inx` $( (( =then)>F`case`\" )\"'' '>F \"${x:-\"${x:-\\\" }}} >F ${x:-[[ -n ;}\"}`$(\";case*\"`~ `>F)'']  '${x:-a[<<<}'>F` }''''\"$(>F) '${x:-esac~<(>F)  } ' >F'${x:-\"'{ ${x:=x '\" $'$( \" { )`{} (( `'`>F` } \">F $(`  [ -nlocal$(( ` '\\'$([[ -n>F$(>F)))\" '[ -n\" ]]","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0181","cmd":"cd \"\"}\\'$($(\"","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0182","cmd":"local A=$(} )${x:->F} >F]] ","refusal":"a redirection in it is attached to `local`, which is not a command; use a real command (for example `: > file`)"}
+{"id":"fuzz-0183","cmd":"[[ -n \"$('$'${x:-)}cd `}' case<(>F$'  \\'do'`for q in `$(`>F` )) ')'>F ('\" ]]","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0184","cmd":"[[ -n a ]] >F","refusal":"a test in it has a redirection but no command"}
+{"id":"fuzz-0185","cmd":"(( do a[= case&&  ))","refusal":null}
+{"id":"fuzz-0186","cmd":"local A=1 = ","refusal":null}
+{"id":"fuzz-0187","cmd":"export A=it's ","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0188","cmd":"[[ -n $''${x:-$(>F)\"\"<(>F)\"\"$'  \" }<(>F${x:-\\'in}${x:->F}$'\n )) ' ) '' ]]","refusal":"it runs a command inside ${…} in backticks or <(…); write that as $(…)"}
+{"id":"fuzz-0189","cmd":"do$((${x:-<<< fifi$((${x:-&& }))}${x:-${x:-\\'<(\\; )}do}))${x:-{'  #${x:-`<(>F)`$(= \n ]]<<<) <(#\n it's )}''\"$(>F)' }","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0190","cmd":"#${x:= infor q in>F","refusal":null}
+{"id":"fuzz-0191","cmd":"for q in $(`<('\"='\n >F$'x=')>F<($(($(( \\\"*))>F `do`)\"\">F)\"\"$' [ -n\" \"}#\"\"\"`$(${x:-${x:- fi a[1}'  ' }`'\n$' '$(a[;a )'a[1done$'' `\") ;); do x=1; done","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0192","cmd":"x=;","refusal":null}
+{"id":"fuzz-0193","cmd":"a[>F $'it's${x:-$($']]') $((>F$((\"))>F>F)) ${x:=} >F*']=1","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0194","cmd":"x=$(>F'$(in) >F '>F) ","refusal":"a command inside it would not be asked about (part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`))"}
+{"id":"fuzz-0195","cmd":"[[ -n xcd<<<))\"typeset$' ]]","refusal":null}
+{"id":"fuzz-0196","cmd":"cd \"<(>F) \"","refusal":"a command inside it would not be asked about (part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`))"}
+{"id":"fuzz-0197","cmd":"case \"\"`>F] \"in a[ (<<< \"$(|| ; ) ` $('a[[ -n;} '\"[[ -n do `>F`\" ) \">F  >F \"\">F${x:-\"$(for q in' )$(x= \" ${x:=&& ) \"'$(>F#>F$' ) ' )} \" in>F in a) ;; esac","refusal":"a command inside it would not be asked about (part of it does not start with a plain command name (\"in a[ (<<< \"$(|| ; )); write the command out; put a space before the redirection)"}
+{"id":"fuzz-0198","cmd":"\"${x:-$'($((  in;} ))\n]]''$'&& $((' '\\'\"$(if )x) ${x:-\n} >F\"=\"\"}a >F \">F ${x:-${x:-~>F} }","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0199","cmd":"cd 1) fi then \\","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0200","cmd":"[[ -n a ]] cd ${x:= \\']it's ","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0201","cmd":"a[\n\"export A=]=1","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0202","cmd":"[[ -n 'a$( * >F' ]]","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0203","cmd":"[[ -n a ]] local  ]]a &&","refusal":"a test in it is followed directly by a command; write it as `if …; then …; fi`"}
+{"id":"fuzz-0204","cmd":"`$(('$(>F})' ))$(\"\"[ -na x=   \" a `*$'`\">F$']' )`>F >F $($'$((`~${x:=`$(fi ' it's )${x:-\\<<< do]=})) ' $(('' ${x:-${x:-<<<((}$'${x:- ]=  a[' } ))  )","refusal":"it runs a command inside ${…} in backticks or <(…); write that as $(…)"}
+{"id":"fuzz-0205","cmd":"x=doesac  `[ -n","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0206","cmd":"x=1; $(<(>F \">F1\") ) ","refusal":"a command inside it would not be asked about (a command inside it would not be asked about (part of it does not start with a plain command name (\">F1\"); write the command out; put a space before the redirection))"}
+{"id":"fuzz-0207","cmd":"[[ -n \"``(`'<<< '$(` \" ]]","refusal":"a command inside it would not be asked about (its quoting or brackets do not close)"}
+{"id":"fuzz-0208","cmd":"[ -n $($'<( $(x case)) $(($()) >F'$(\\')${x:-~((}$((do))${x:-${x:=$')) ]=} ''do '\"$((]]))in))for q in\" '')$('>F )  ]","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0209","cmd":"local A=>F\\\" ]=<(>F)","refusal":"a command inside it would not be asked about (part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`))"}
+{"id":"fuzz-0210","cmd":"a[>F$(>F )<<<${x:-in ${x:-'>F >F$((>F[ -n`>F`))'for q in localcd` '' $((>F'' for q in ''&&&& [ -n''<(>F)'))}} ]=1","refusal":"it runs a command inside ${…} in backticks or <(…); write that as $(…)"}
+{"id":"fuzz-0211","cmd":"cd ]]","refusal":null}
+{"id":"fuzz-0212","cmd":"x=1; #\"$(>F)\" $(<(\">F\"$'\"\n1\" <(>F } )} >F')$(${x:-``{ =) case ` $'>F } then ' >F`local) $(( ) ","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0213","cmd":"local A=${x:-it's<('$();local||)' 1 ) $(${x:-\"[[ -n  `\" \"}\\'<(\"]] $'[[ -n \" ${x:-\" casefi }\"\\\"\\ \")>F) $(>F} ) }","refusal":"it runs a command inside ${…} in backticks or <(…); write that as $(…)"}
+{"id":"fuzz-0214","cmd":"[[ -n \">F$($'>F >F $('\n$( then')[ -n '>F)'; 'cd\" ]]","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0215","cmd":"[ -n $(( ]","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0216","cmd":"x=1; ${x:->F$(>F] ) >F$(>F$(\"]=` <(>F)\" $((<(>F)a[*))\\'>F)\"\" \" >F'\"${x:-\\local '>F\" )}>F ${x:-do ${x:-\"] ';' 'do for q in \n'\"''if '\"]]cd export A=x\" '$(('<( )'>F }}}\"$'\"$((>F))${x:-${x:-if1* }\" >F'>F>Fdo\"","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0217","cmd":"x=1; $(($(>F) esac","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0218","cmd":"[ -n   ]","refusal":null}
+{"id":"fuzz-0219","cmd":"cd \">F\">F $(`]] `[[ -n>F) '$((\nfor q in ( )) 'cd if '${x:-fi}${x:-in }}'>F \">F\">F>F","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0220","cmd":"for q in ","refusal":"a loop in it has no `do`; write it as `for …; do …; done`"}
+{"id":"fuzz-0221","cmd":"local A=>F ${x:-$'\"$('' in'$';{ [[ -n\\') \"$'''((((''in >F$(($(;\n)))'it's'` ","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0222","cmd":"a[$((${x:-<($((<<<cd))) }*>F )) ]=1","refusal":"it runs a command inside ${…} in backticks or <(…); write that as $(…)"}
+{"id":"fuzz-0223","cmd":"export A=}","refusal":null}
+{"id":"fuzz-0224","cmd":"[ -n '>F'``'${x:-*[[ -nit's}>F>F' $($(localx=)\"${x:=\" ) `${x:-` $(a[cd ) `>F`'1 cd' '`$(\"[ -n *\" $(()}`  ]","refusal":"a command inside it would not be asked about (part of it does not start with a plain command name ($(localx=)\"${x:=\"); write the command out)"}
+{"id":"fuzz-0225","cmd":"cd \"\"$($($(`>F` ~ )<(>F) )]=\"<(# '\" )$((>F\") $(>F'>F}' >F)<(${x:-[[ -n>F} )\" \"${x:-\"$'\"\\'\")\"\\] \"\"<(>F)}>F$(<('\\done '${x:-#]=} >F)= >F])<<<\" \"","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0226","cmd":"cd \"`$((${x:-${x:-`[[ -n||]=`\"{\"} }}>F\"'$(esacit's)>F\"esac${x:-'\" '$((${x:= \"$(`>F` export A=) $((`>F`>F))))''[ -n ' ${x:-' '\"\"''if &&'x= \" ]=<<<$(( \" '$(\"\" ;cd >F\"$'x=')\"cd `fi* <(>F) do` \"# } do \"'<<<\\ ))'\"$'$'$(( ''\"${x:=''\" )) \"","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0227","cmd":"export A='<([ -n ${x:-`a[`<<<`(}) '$'1''$((it'scase ]]))'# \"\"<<<do \"\" '' ","refusal":"its quoting or brackets do not close"}
+{"id":"fuzz-0228","cmd":"export A=[ -n$(]=~donein ","refusal":"its quoting or brackets do not close"}
