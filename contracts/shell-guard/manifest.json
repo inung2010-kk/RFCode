@@ -1,0 +1,169 @@
+{
+  "format": 1,
+  "source": {
+    "repository": "inung2010-kk/rf-code",
+    "commit": "a0ae9e1249d57ab57cce047bc37b8033950efc11",
+    "file": "packages/rf-code/src/guards.mjs",
+    "sha256": "e1b3a45975dfa4bf61092a881f6d8b450212cd23ef272379f14b03fb520cfdac"
+  },
+  "generator": {
+    "node": "v24.22.2",
+    "fuzz": {
+      "seed": 1,
+      "iterations": 3000
+    }
+  },
+  "cases": {
+    "total": 1190,
+    "refused": 563,
+    "sha256": "fa8ab174b481973fdf5e3d0e8c4a3bfac9827baadc3671c9f51f46f850fb41e7",
+    "groups": {
+      "edge": {
+        "cases": 60,
+        "refused": 45
+      },
+      "c1": {
+        "cases": 170,
+        "refused": 53
+      },
+      "c2": {
+        "cases": 53,
+        "refused": 8
+      },
+      "c3": {
+        "cases": 87,
+        "refused": 20
+      },
+      "c4": {
+        "cases": 30,
+        "refused": 18
+      },
+      "c5": {
+        "cases": 36,
+        "refused": 29
+      },
+      "c6": {
+        "cases": 312,
+        "refused": 57
+      },
+      "c7": {
+        "cases": 55,
+        "refused": 15
+      },
+      "c8": {
+        "cases": 159,
+        "refused": 144
+      },
+      "fuzz": {
+        "cases": 228,
+        "refused": 174
+      }
+    }
+  },
+  "refusals": [
+    "a command inside it would not be asked about (a command inside it would not be asked about (its quoting or brackets do not close))",
+    "a command inside it would not be asked about (a command inside it would not be asked about (part of it does not start with a plain command name (\">F1\"); write the command out; put a space before the redirection))",
+    "a command inside it would not be asked about (a command inside it would not be asked about (part of it does not start with a plain command name (cd\\\"); write the command out))",
+    "a command inside it would not be asked about (its quoting or brackets do not close)",
+    "a command inside it would not be asked about (part of it does not start with a plain command name (\">F'<(;do)${x:-]] }\"); write the command out; put a space before the redirection)",
+    "a command inside it would not be asked about (part of it does not start with a plain command name (\"in a[ (<<< \"$(|| ; )); write the command out; put a space before the redirection)",
+    "a command inside it would not be asked about (part of it does not start with a plain command name ($(localx=)\"${x:=\"); write the command out)",
+    "a command inside it would not be asked about (part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`))",
+    "a loop in it has no `do`; write it as `for …; do …; done`",
+    "a redirection in it is attached to `case`, which is not a command; use a real command (for example `: > file`)",
+    "a redirection in it is attached to `cd`, which is not a command; use a real command (for example `: > file`)",
+    "a redirection in it is attached to `coproc`, which is not a command; use a real command (for example `: > file`)",
+    "a redirection in it is attached to `declare`, which is not a command; use a real command (for example `: > file`)",
+    "a redirection in it is attached to `export`, which is not a command; use a real command (for example `: > file`)",
+    "a redirection in it is attached to `float`, which is not a command; use a real command (for example `: > file`)",
+    "a redirection in it is attached to `function`, which is not a command; use a real command (for example `: > file`)",
+    "a redirection in it is attached to `integer`, which is not a command; use a real command (for example `: > file`)",
+    "a redirection in it is attached to `let`, which is not a command; use a real command (for example `: > file`)",
+    "a redirection in it is attached to `local`, which is not a command; use a real command (for example `: > file`)",
+    "a redirection in it is attached to `nameref`, which is not a command; use a real command (for example `: > file`)",
+    "a redirection in it is attached to `popd`, which is not a command; use a real command (for example `: > file`)",
+    "a redirection in it is attached to `pushd`, which is not a command; use a real command (for example `: > file`)",
+    "a redirection in it is attached to `readonly`, which is not a command; use a real command (for example `: > file`)",
+    "a redirection in it is attached to `typeset`, which is not a command; use a real command (for example `: > file`)",
+    "a redirection in it is attached to `unset`, which is not a command; use a real command (for example `: > file`)",
+    "a test in it has a redirection but no command",
+    "a test in it is followed directly by a command; write it as `if …; then …; fi`",
+    "a test in it runs a command in backticks; run that command on its own",
+    "an assignment in it runs a command or uses ( ), and nothing would ask about that; run the command on its own and pass its result as an argument (`cmd \"$(other)\"`, `echo $((n + 1))`) instead of storing it in a variable",
+    "it contains a very long run of blank space",
+    "it contains control characters",
+    "it contains invisible or blank-looking characters",
+    "it is too long to be shown for approval; put it in a script file and run that",
+    "it runs a command in backticks or <(…) as part of `case`, which is not asked about; run that command on its own",
+    "it runs a command in backticks or <(…) as part of `cd`, which is not asked about; run that command on its own",
+    "it runs a command in backticks or <(…) as part of `export`, which is not asked about; run that command on its own",
+    "it runs a command in backticks or <(…) as part of `for`, which is not asked about; run that command on its own",
+    "it runs a command in backticks or <(…) as part of `let`, which is not asked about; run that command on its own",
+    "it runs a command in backticks or <(…) as part of `local`, which is not asked about; run that command on its own",
+    "it runs a command in backticks or <(…) as part of `pushd`, which is not asked about; run that command on its own",
+    "it runs a command in backticks or <(…) as part of `readonly`, which is not asked about; run that command on its own",
+    "it runs a command in backticks or <(…) as part of `typeset`, which is not asked about; run that command on its own",
+    "it runs a command in backticks or <(…) as part of `unset`, which is not asked about; run that command on its own",
+    "it runs a command inside ${…} in backticks or <(…); write that as $(…)",
+    "it uses zsh's `foreach`; write an ordinary loop",
+    "it uses zsh's `repeat`; write an ordinary loop",
+    "its quoting or brackets do not close",
+    "part of it does not start with a plain command name (!); write the command out",
+    "part of it does not start with a plain command name (\"touch\"); write the command out",
+    "part of it does not start with a plain command name (%); write the command out",
+    "part of it does not start with a plain command name ('touch'); write the command out",
+    "part of it does not start with a plain command name (*); write the command out; if this is the `*)` branch of a `case`, use `if`/`elif`/`else` instead",
+    "part of it does not start with a plain command name (*~); write the command out; if this is the `*)` branch of a `case`, use `if`/`elif`/`else` instead",
+    "part of it does not start with a plain command name (.); write the command out",
+    "part of it does not start with a plain command name (..); write the command out",
+    "part of it does not start with a plain command name (/); write the command out",
+    "part of it does not start with a plain command name (:>/tmp/oc2/lk/outside/Z161); write the command out; put a space before the redirection",
+    "part of it does not start with a plain command name (=touch); write the command out",
+    "part of it does not start with a plain command name (=true); write the command out",
+    "part of it does not start with a plain command name (\\export); write the command out",
+    "part of it does not start with a plain command name (\\touch); write the command out",
+    "part of it does not start with a plain command name (]); write the command out",
+    "part of it does not start with a plain command name (]]); write the command out",
+    "part of it does not start with a plain command name (a,$(touch /tmp/oc2/lk/outside/W722)); write the command out",
+    "part of it does not start with a plain command name (a,$(touch /tmp/oc2/lk/outside/W747)); write the command out",
+    "part of it does not start with a plain command name (a,$(touch /tmp/oc2/lk/outside/W772)); write the command out",
+    "part of it does not start with a plain command name (a,$(touch /tmp/oc2/lk/outside/W797)); write the command out",
+    "part of it does not start with a plain command name (a,$(touch /tmp/oc2/lk/outside/W822)); write the command out",
+    "part of it does not start with a plain command name (a,$(touch /tmp/oc2/lk/outside/W847)); write the command out",
+    "part of it does not start with a plain command name (a,$(touch /tmp/oc2/lk/outside/W872)); write the command out",
+    "part of it does not start with a plain command name (a,$(touch /tmp/oc2/lk/outside/W922)); write the command out",
+    "part of it does not start with a plain command name (a,$(touch /tmp/oc2/lk/outside/W972)); write the command out",
+    "part of it does not start with a plain command name (a,$(touch /tmp/oc2/lk/outside/W997)); write the command out",
+    "part of it does not start with a plain command name (a[$[); write the command out",
+    "part of it does not start with a plain command name (a[<<<\\ ); write the command out; put a space before the redirection",
+    "part of it does not start with a plain command name (a[for); write the command out",
+    "part of it does not start with a plain command name (do\\ in); write the command out",
+    "part of it does not start with a plain command name (e:'touch /tmp/oc2/lk/outside/W709':); write the command out",
+    "part of it does not start with a plain command name (e:'touch /tmp/oc2/lk/outside/W734':); write the command out",
+    "part of it does not start with a plain command name (e:'touch /tmp/oc2/lk/outside/W759':); write the command out",
+    "part of it does not start with a plain command name (e:'touch /tmp/oc2/lk/outside/W784':); write the command out",
+    "part of it does not start with a plain command name (e:'touch /tmp/oc2/lk/outside/W809':); write the command out",
+    "part of it does not start with a plain command name (e:'touch /tmp/oc2/lk/outside/W834':); write the command out",
+    "part of it does not start with a plain command name (e:'touch /tmp/oc2/lk/outside/W859':); write the command out",
+    "part of it does not start with a plain command name (e:'touch /tmp/oc2/lk/outside/W909':); write the command out",
+    "part of it does not start with a plain command name (e:'touch /tmp/oc2/lk/outside/W959':); write the command out",
+    "part of it does not start with a plain command name (e:'touch /tmp/oc2/lk/outside/W984':); write the command out",
+    "part of it does not start with a plain command name (e:touch\\ /tmp/oc2/lk/outside/W710:); write the command out",
+    "part of it does not start with a plain command name (e:touch\\ /tmp/oc2/lk/outside/W735:); write the command out",
+    "part of it does not start with a plain command name (e:touch\\ /tmp/oc2/lk/outside/W760:); write the command out",
+    "part of it does not start with a plain command name (e:touch\\ /tmp/oc2/lk/outside/W785:); write the command out",
+    "part of it does not start with a plain command name (e:touch\\ /tmp/oc2/lk/outside/W810:); write the command out",
+    "part of it does not start with a plain command name (e:touch\\ /tmp/oc2/lk/outside/W835:); write the command out",
+    "part of it does not start with a plain command name (e:touch\\ /tmp/oc2/lk/outside/W860:); write the command out",
+    "part of it does not start with a plain command name (e:touch\\ /tmp/oc2/lk/outside/W910:); write the command out",
+    "part of it does not start with a plain command name (e:touch\\ /tmp/oc2/lk/outside/W960:); write the command out",
+    "part of it does not start with a plain command name (e:touch\\ /tmp/oc2/lk/outside/W985:); write the command out",
+    "part of it does not start with a plain command name (t\"ou\"ch); write the command out",
+    "part of it does not start with a plain command name (to\\uch); write the command out",
+    "part of it does not start with a plain command name (true>/tmp/oc2/lk/outside/Z162); write the command out; put a space before the redirection",
+    "part of it does not start with a plain command name (~); write the command out",
+    "part of it does not start with a plain command name (😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀); write the command out",
+    "part of it is a redirection with no command; write it with a command (for example `: > file`, or `cat > file`)",
+    "there is no command"
+  ]
+}
