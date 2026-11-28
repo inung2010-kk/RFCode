@@ -112,10 +112,22 @@ fn has_bare_angle(w: &[char]) -> bool {
 const ASSIGNMENT_RUNS: &str = "an assignment in it runs a command or uses ( ), and nothing would ask about that; run the command on its own and pass its result as an argument (`cmd \"$(other)\"`, `echo $((n + 1))`) instead of storing it in a variable";
 
 /// `None`: the command may go on to the approval step. `Some(reason)`: refused, with the sentence the model reads.
+///
+/// The check recurses once per nested `$(…)`, and only `MAX_COMMAND` bounds the nesting (about 3,300 levels).
+/// That needs more than a tokio worker's 2 MiB stack in a debug build and nearly all of it in release, and a
+/// stack overflow aborts the whole engine. So the check runs on its own thread with `GUARD_STACK`, and refuses
+/// if that thread cannot be started or does not finish.
 pub fn shell_refusal(command: &str) -> Option<String> {
     let cmd: Vec<char> = command.chars().collect();
-    refusal(&cmd)
+    let worker = std::thread::Builder::new().name("rf-shell-guard".into()).stack_size(GUARD_STACK);
+    match worker.spawn(move || refusal(&cmd)).map(|handle| handle.join()) {
+        Ok(Ok(verdict)) => verdict,
+        _ => Some("it could not be checked; try again".to_string()),
+    }
 }
+
+/// Measured need at the deepest nesting under `MAX_COMMAND`: under 2 MiB in release, over 8 MiB in debug.
+const GUARD_STACK: usize = 64 * 1024 * 1024;
 
 fn refusal(command: &[char]) -> Option<String> {
     let r = |s: &str| Some(s.to_string());
