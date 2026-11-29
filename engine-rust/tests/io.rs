@@ -4,8 +4,11 @@
 
 use rf_engine::io::{Ctx, Engine, Limits};
 use serde_json::{json, Value};
-use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
-use std::{cell::Cell, rc::Rc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    time::Duration,
+};
 use tokio::io::{duplex, AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, Lines};
 
 const INIT: &str = r#"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":1}}"#;
@@ -281,11 +284,17 @@ async fn cancel_with_empty_session_id_does_not_reach_requests_without_one() {
     assert_eq!(code, 0);
 }
 
-static BUSY_LINES: AtomicUsize = AtomicUsize::new(0);
+thread_local! {
+    // Per test thread (each current_thread test has its own), so parallel tests never share it.
+    static BUSY_LINES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
 fn count_busy(line: &str) {
     if line.starts_with("in-flight limit") {
-        BUSY_LINES.fetch_add(1, Relaxed);
+        BUSY_LINES.with(|l| l.borrow_mut().push(line.to_string()));
     }
+}
+fn busy_lines() -> Vec<String> {
+    BUSY_LINES.with(|l| l.borrow().clone())
 }
 
 /// GUARD #14 LOW-5: a burst of refusals writes one stderr line, plus one count line, not one per request.
@@ -310,10 +319,20 @@ async fn busy_diagnostics_are_one_line_per_burst() {
             send(&mut w, &req(id, "test/wait", json!({"sessionId":"b"}))).await;
             assert_eq!(next(&mut r).await["error"]["code"], -32001);
         }
-        drop(w);
+        assert_eq!(busy_lines().len(), 1, "one line for the whole burst");
+        // GUARD #21 LOW-1: the count line comes when a slot is taken again, not only at EOF.
+        let cancel =
+            |s: &str| format!(r#"{{"jsonrpc":"2.0","method":"session/cancel","params":{{"sessionId":"{s}"}}}}"#);
+        send(&mut w, &cancel("a")).await;
         assert_eq!(next(&mut r).await["id"], 1);
+        send(&mut w, &req(52, "test/wait", json!({"sessionId":"c"}))).await;
+        send(&mut w, &cancel("c")).await;
+        assert_eq!(next(&mut r).await["id"], 52);
+        assert_eq!(busy_lines().len(), 2, "count line before EOF");
+        assert!(busy_lines()[1].contains("50 requests refused"), "{:?}", busy_lines());
+        drop(w);
     };
     let (code, ()) = tokio::join!(run, client);
     assert_eq!(code, 0);
-    assert_eq!(BUSY_LINES.load(Relaxed), 2, "first refusal + \"50 requests refused\"");
+    assert_eq!(busy_lines().len(), 2, "nothing more at EOF: the burst was already counted");
 }
