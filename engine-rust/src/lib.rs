@@ -3,6 +3,7 @@
 pub mod io;
 pub mod jsonrpc;
 pub mod server;
+pub mod sse;
 pub mod tools;
 
 /// Exit codes the app relies on (§2.4): 0 = stdin EOF or the app closed our stdout, 2 = broken peer.
