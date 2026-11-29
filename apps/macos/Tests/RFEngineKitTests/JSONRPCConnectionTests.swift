@@ -67,6 +67,27 @@ struct JSONRPCConnectionTests {
         await #expect(throws: ConnectionError.remote(code: -32602, message: "bad")) { try await reply.value }
     }
 
+    /// ADR-0001 amend 1: over the engine's in-flight cap a request gets -32001 "Server busy" at once.
+    /// The app treats it as one failed request: no retry, the connection and other requests go on.
+    @Test func serverBusyFailsOnlyThatRequestWithoutRetry() async throws {
+        let engine = await FakeEngine()
+        let slow = Task { try await engine.connection.request(.listPresets) }
+        let slowID = try engine.next()["id"] as! Int
+        let refused = Task { try await engine.connection.request(.listSessions) }
+        let refusedID = try engine.next()["id"] as! Int
+        engine.send(#"{"jsonrpc":"2.0","id":\#(refusedID),"error":{"code":-32001,"message":"Server busy"}}"#)
+        await #expect(throws: ConnectionError.remote(code: -32001, message: "Server busy")) { try await refused.value }
+        #expect(await engine.connection.closedBy == nil, "busy is not a reason to drop the engine")
+        // The next line the app writes is a new request with a new id, not a resend of the refused one.
+        let after = Task { try await engine.connection.request(.listSessions) }
+        let next = try engine.next()
+        #expect(next["method"] as? String == "_rf/listSessions" && next["id"] as? Int != refusedID)
+        engine.send(#"{"jsonrpc":"2.0","id":\#(next["id"] as! Int),"result":"ok"}"#)
+        engine.send(#"{"jsonrpc":"2.0","id":\#(slowID),"result":"done"}"#)
+        #expect(String(decoding: try await after.value, as: UTF8.self) == #""ok""#)
+        #expect(String(decoding: try await slow.value, as: UTF8.self) == #""done""#)
+    }
+
     @Test func timeoutThenLateResponseIsDroppedAndCounted() async throws {
         let engine = await FakeEngine()
         let reply = Task { try await engine.connection.request(.listPresets, timeout: .milliseconds(50)) }
