@@ -2,6 +2,7 @@
 
 pub mod io;
 pub mod jsonrpc;
+pub mod provider;
 pub mod server;
 pub mod sse;
 pub mod tools;

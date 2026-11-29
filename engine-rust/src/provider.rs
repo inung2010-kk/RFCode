@@ -1,0 +1,212 @@
+//! Model connection, step 1 (RF-ENGINE-ARCH §3.6): decode an OpenAI Chat Completions stream into
+//! `Delta`s. Bytes in, deltas out; no network here. The HTTP client (https only, fixed origin, no
+//! redirects) comes in the next PR and feeds `Stream::push` with whatever chunks the socket gives.
+//!
+//! Provider text never reaches the app: an `error` event becomes `Delta::Error` with a short code
+//! only, so the app shows our own message (ADR-0001 §3, handler failure).
+
+use crate::sse::{Sse, SseError};
+use serde::Deserialize;
+
+pub use crate::sse::MAX_EVENT_BYTES;
+/// Tool calls per response, by `index`.
+pub const MAX_TOOL_CALLS: usize = 64;
+/// Accumulated `function.arguments` per tool call.
+pub const MAX_TOOL_ARGS_BYTES: usize = 1 << 20;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Delta {
+    Text(String),
+    /// A piece of tool call `index`. `id` and `name` usually come once, in the first piece.
+    ToolCall {
+        index: usize,
+        id: Option<String>,
+        name: Option<String>,
+        args: String,
+    },
+    /// `finish_reason` of the choice: "stop", "length", "tool_calls", ...
+    Finish(String),
+    /// Token counts from the server, when it sends them (§3.5 uses them to correct the estimate).
+    Usage {
+        input: u64,
+        output: u64,
+    },
+    /// The server reported an error inside the stream. `code` is the provider's short code, if any.
+    Error {
+        code: Option<String>,
+    },
+    /// `data: [DONE]`. Nothing after it is read.
+    Done,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StreamError {
+    /// One event grew past `MAX_EVENT_BYTES`.
+    EventTooLong,
+    /// A `data:` payload that is neither `[DONE]` nor a chunk object.
+    BadChunk,
+    /// More than `MAX_TOOL_CALLS` tool calls, or one call's arguments past `MAX_TOOL_ARGS_BYTES`.
+    TooManyToolCalls,
+    ToolArgsTooLong,
+    /// The connection ended before `[DONE]` and before any `finish_reason`.
+    Truncated,
+}
+
+#[derive(Deserialize)]
+struct Chunk {
+    #[serde(default)]
+    choices: Vec<Choice>,
+    usage: Option<Usage>,
+    error: Option<ErrorBody>,
+}
+
+#[derive(Deserialize)]
+struct Choice {
+    #[serde(default)]
+    index: u64,
+    delta: Option<ChoiceDelta>,
+    finish_reason: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ChoiceDelta {
+    content: Option<String>,
+    #[serde(default)]
+    tool_calls: Vec<ToolCallPart>,
+}
+
+#[derive(Deserialize)]
+struct ToolCallPart {
+    index: usize,
+    id: Option<String>,
+    function: Option<FunctionPart>,
+}
+
+#[derive(Deserialize)]
+struct FunctionPart {
+    name: Option<String>,
+    arguments: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Usage {
+    #[serde(default)]
+    prompt_tokens: u64,
+    #[serde(default)]
+    completion_tokens: u64,
+}
+
+#[derive(Deserialize)]
+struct ErrorBody {
+    code: Option<serde_json::Value>,
+}
+
+/// One response stream. Feed it socket chunks with `push`, then call `finish` at EOF.
+#[derive(Default)]
+pub struct Stream {
+    sse: Sse,
+    done: bool,
+    finished: bool,
+    args_len: Vec<usize>,
+}
+
+impl Stream {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Deltas completed by these bytes, in order. After `Done` or an error, input is ignored.
+    pub fn push(&mut self, bytes: &[u8]) -> Result<Vec<Delta>, StreamError> {
+        if self.done {
+            return Ok(vec![]);
+        }
+        let mut events = vec![];
+        let r = self.sse.push(bytes, &mut events).map_err(|e| match e {
+            SseError::EventTooLong => StreamError::EventTooLong,
+            SseError::NotUtf8 => StreamError::BadChunk,
+        });
+        let mut out = vec![];
+        for e in events {
+            if let Err(err) = self.event(&e, &mut out) {
+                self.done = true;
+                return Err(err);
+            }
+            if self.done {
+                return Ok(out);
+            }
+        }
+        if r.is_err() {
+            self.done = true;
+        }
+        r.map(|()| out)
+    }
+
+    /// End of the connection. A stream that never said `[DONE]` or gave a `finish_reason` was cut.
+    pub fn finish(&mut self) -> Result<(), StreamError> {
+        if self.done || self.finished {
+            Ok(())
+        } else {
+            Err(StreamError::Truncated)
+        }
+    }
+
+    fn event(&mut self, data: &str, out: &mut Vec<Delta>) -> Result<(), StreamError> {
+        if data.trim() == "[DONE]" {
+            self.done = true;
+            out.push(Delta::Done);
+            return Ok(());
+        }
+        let chunk: Chunk = serde_json::from_str(data).map_err(|_| StreamError::BadChunk)?;
+        if let Some(e) = chunk.error {
+            let code = e.code.map(|c| match c {
+                serde_json::Value::String(s) => short(&s),
+                other => short(&other.to_string()),
+            });
+            self.done = true;
+            out.push(Delta::Error { code });
+            return Ok(());
+        }
+        // We ask for one choice (n = 1); anything else is not ours to show.
+        for choice in chunk.choices.into_iter().filter(|c| c.index == 0) {
+            if let Some(d) = choice.delta {
+                if let Some(text) = d.content.filter(|t| !t.is_empty()) {
+                    out.push(Delta::Text(text));
+                }
+                for part in d.tool_calls {
+                    out.push(self.tool_call(part)?);
+                }
+            }
+            if let Some(reason) = choice.finish_reason {
+                self.finished = true;
+                out.push(Delta::Finish(short(&reason)));
+            }
+        }
+        if let Some(u) = chunk.usage {
+            out.push(Delta::Usage { input: u.prompt_tokens, output: u.completion_tokens });
+        }
+        Ok(())
+    }
+
+    fn tool_call(&mut self, part: ToolCallPart) -> Result<Delta, StreamError> {
+        if part.index >= MAX_TOOL_CALLS {
+            return Err(StreamError::TooManyToolCalls);
+        }
+        if self.args_len.len() <= part.index {
+            self.args_len.resize(part.index + 1, 0);
+        }
+        let (name, args) = match part.function {
+            Some(f) => (f.name, f.arguments.unwrap_or_default()),
+            None => (None, String::new()),
+        };
+        self.args_len[part.index] += args.len();
+        if self.args_len[part.index] > MAX_TOOL_ARGS_BYTES {
+            return Err(StreamError::ToolArgsTooLong);
+        }
+        Ok(Delta::ToolCall { index: part.index, id: part.id, name, args })
+    }
+}
+
+/// Provider-chosen strings we keep (codes, finish reasons): 64 characters, no control characters.
+fn short(s: &str) -> String {
+    crate::server::truncate(s, 64).chars().filter(|c| !c.is_control()).collect()
+}
