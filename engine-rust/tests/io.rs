@@ -4,6 +4,7 @@
 
 use rf_engine::io::{Ctx, Engine, Limits};
 use serde_json::{json, Value};
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::{cell::Cell, rc::Rc, time::Duration};
 use tokio::io::{duplex, AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, Lines};
 
@@ -278,4 +279,41 @@ async fn cancel_with_empty_session_id_does_not_reach_requests_without_one() {
     };
     let (code, ()) = tokio::join!(run, client);
     assert_eq!(code, 0);
+}
+
+static BUSY_LINES: AtomicUsize = AtomicUsize::new(0);
+fn count_busy(line: &str) {
+    if line.starts_with("in-flight limit") {
+        BUSY_LINES.fetch_add(1, Relaxed);
+    }
+}
+
+/// GUARD #14 LOW-5: a burst of refusals writes one stderr line, plus one count line, not one per request.
+#[tokio::test(flavor = "current_thread")]
+async fn busy_diagnostics_are_one_line_per_burst() {
+    let mut e = Engine::new("9.9.9", Limits { in_flight: 1, ..Limits::default() }, count_busy);
+    e.register(
+        "test/wait",
+        Rc::new(|_, ctx: Ctx| {
+            Box::pin(async move {
+                ctx.cancelled().await;
+                Ok(json!({"stopReason": "cancelled"}))
+            })
+        }),
+    );
+    let ((mut w, mut r), run) = start(e);
+    let client = async move {
+        send(&mut w, INIT).await;
+        next(&mut r).await;
+        send(&mut w, &req(1, "test/wait", json!({"sessionId":"a"}))).await;
+        for id in 2..=51 {
+            send(&mut w, &req(id, "test/wait", json!({"sessionId":"b"}))).await;
+            assert_eq!(next(&mut r).await["error"]["code"], -32001);
+        }
+        drop(w);
+        assert_eq!(next(&mut r).await["id"], 1);
+    };
+    let (code, ()) = tokio::join!(run, client);
+    assert_eq!(code, 0);
+    assert_eq!(BUSY_LINES.load(Relaxed), 2, "first refusal + \"50 requests refused\"");
 }

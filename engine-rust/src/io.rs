@@ -1,5 +1,6 @@
 //! The stdio loop (ADR-0001 §4.2): reader, dispatcher tasks and one writer on a current_thread runtime.
-//! I1: the reader never writes stdout; it waits only for an in-flight slot or an output slot.
+//! I1: the reader never writes stdout and never waits for an in-flight slot (T1 refuses with -32001);
+//! the only place it waits is an output slot (`tx.send`).
 //! I2: output goes through `send().await` only (try_send is a clippy error), so nothing is dropped silently.
 //! I3: the writer task alone owns stdout and is drained and flushed before the process exits.
 
@@ -48,6 +49,8 @@ impl Ctx {
         let _ = self.cancel.clone().wait_for(|c| *c).await;
     }
     /// Delivered in order, or Err. Once cancelled nothing more is sent, even if it was waiting for room.
+    /// Updates already in the output queue when the cancel arrives (at most `out_queue`) still go out;
+    /// the app drops late updates for a cancelled prompt (GUARD #14 LOW-2, ADR §4.3).
     pub async fn notify(&self, method: &str, params: &Value) -> Result<(), Stopped> {
         if self.is_cancelled() {
             return Err(Stopped);
@@ -95,6 +98,8 @@ impl Engine {
         let mut tokens: HashMap<Option<String>, Vec<watch::Sender<bool>>> = HashMap::new();
         let mut tasks = JoinSet::new();
         let mut writer_code = None;
+        // LOW-5: one stderr line per burst of refusals, plus a count when a slot is taken again.
+        let mut refused: u64 = 0;
         let mut line = Vec::new();
         let read_code = loop {
             while tasks.try_join_next().is_some() {}
@@ -137,12 +142,16 @@ impl Engine {
                     // T1 (ADR-0001, decided A): a full gate refuses at once. The reader never waits for a slot,
                     // so session/cancel, responses to engine requests and stdin EOF are always read (§4.2).
                     let Ok(slot) = gate.clone().try_acquire_owned() else {
-                        diag(&format!("in-flight limit reached: {}", truncate(&method, 64)));
+                        refused += 1;
+                        if refused == 1 {
+                            diag(&format!("in-flight limit reached: {}", truncate(&method, 64)));
+                        }
                         if tx.send(encode_error(&id, SERVER_BUSY, "Server busy")).await.is_err() {
                             break EXIT_OK;
                         }
                         continue;
                     };
+                    report_refused(&mut refused, diag);
                     let session = params.as_ref().and_then(|p| p.get("sessionId")).and_then(Value::as_str);
                     let (fire, cancel) = watch::channel(false);
                     tokens.entry(session.map(str::to_owned)).or_default().push(fire);
@@ -163,6 +172,7 @@ impl Engine {
                 }
             }
         };
+        report_refused(&mut refused, diag);
         // Shutdown (ADR §4.2 I3): no new requests, cancel the running ones, give them the grace period.
         for t in tokens.values().flatten() {
             let _ = t.send(true);
@@ -190,6 +200,13 @@ impl Engine {
             write_code
         }
     }
+}
+
+fn report_refused(refused: &mut u64, diag: fn(&str)) {
+    if *refused > 1 {
+        diag(&format!("in-flight limit: {refused} requests refused", refused = *refused));
+    }
+    *refused = 0;
 }
 
 async fn read_line<R: AsyncBufRead + Unpin>(r: &mut R, line: &mut Vec<u8>) -> std::io::Result<ReadLine> {

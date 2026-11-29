@@ -20,6 +20,11 @@ unsafe_code = "forbid"
 print_stdout = "deny"
 dbg_macro = "deny"
 
+[profile.dev]
+# GUARD #14 LOW-4: a handler panic stops the engine in debug builds too, the same as release
+# (ADR-0001 §4.2 "panic"). Test builds ignore this and keep unwinding, as cargo requires.
+panic = "abort"
+
 [profile.release]
 # Small runtime first (CEO, RF-CODE-RUST-MIGRATION-WO).
 opt-level = "s"
