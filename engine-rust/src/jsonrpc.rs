@@ -10,6 +10,8 @@ pub const INVALID_PARAMS: i64 = -32602;
 pub const INTERNAL_ERROR: i64 = -32603;
 /// Server-defined range: a request other than initialize arrived first.
 pub const NOT_INITIALIZED: i64 = -32002;
+/// Server-defined range: every in-flight slot is taken; the request is refused, not queued (ADR-0001 T1).
+pub const SERVER_BUSY: i64 = -32001;
 
 /// Longest line accepted, in bytes, excluding "\n". Same cap as the Swift side (§2.5, GUARD LOW-3).
 pub const MAX_LINE_BYTES: usize = 8 * 1024 * 1024;
@@ -21,8 +23,35 @@ pub enum ReadLine {
     TooLong,
 }
 
-/// Reads one line. The unfinished part is held under the same cap as a whole line, so a peer
-/// that never sends "\n" cannot grow memory past it. Bytes after the last "\n" at EOF are dropped.
+/// One step of line splitting, shared by the blocking and the async reader.
+#[derive(Debug, PartialEq)]
+pub enum Scan {
+    /// No "\n" yet: consume this many bytes and read more.
+    More(usize),
+    /// The line in `line` is complete: consume this many bytes (the "\n" included).
+    Done(usize),
+    TooLong,
+}
+
+/// Moves `buf` up to the first "\n" into `line`. The unfinished part is held under the same cap as a
+/// whole line, so a peer that never sends "\n" cannot grow memory past it.
+pub fn scan(buf: &[u8], max: usize, line: &mut Vec<u8>) -> Scan {
+    let (take, done) = match buf.iter().position(|&b| b == b'\n') {
+        Some(i) => (i, true),
+        None => (buf.len(), false),
+    };
+    if line.len() + take > max {
+        return Scan::TooLong;
+    }
+    line.extend_from_slice(&buf[..take]);
+    if done {
+        Scan::Done(take + 1)
+    } else {
+        Scan::More(take)
+    }
+}
+
+/// Reads one line. Bytes after the last "\n" at EOF are dropped.
 pub fn read_line<R: BufRead>(r: &mut R, max: usize, line: &mut Vec<u8>) -> io::Result<ReadLine> {
     line.clear();
     loop {
@@ -34,17 +63,13 @@ pub fn read_line<R: BufRead>(r: &mut R, max: usize, line: &mut Vec<u8>) -> io::R
         if buf.is_empty() {
             return Ok(ReadLine::Eof);
         }
-        let (take, done) = match buf.iter().position(|&b| b == b'\n') {
-            Some(i) => (i, true),
-            None => (buf.len(), false),
-        };
-        if line.len() + take > max {
-            return Ok(ReadLine::TooLong);
-        }
-        line.extend_from_slice(&buf[..take]);
-        r.consume(if done { take + 1 } else { take });
-        if done {
-            return Ok(ReadLine::Line(std::mem::take(line)));
+        match scan(buf, max, line) {
+            Scan::More(n) => r.consume(n),
+            Scan::Done(n) => {
+                r.consume(n);
+                return Ok(ReadLine::Line(std::mem::take(line)));
+            }
+            Scan::TooLong => return Ok(ReadLine::TooLong),
         }
     }
 }
@@ -52,7 +77,7 @@ pub fn read_line<R: BufRead>(r: &mut R, max: usize, line: &mut Vec<u8>) -> io::R
 #[derive(Debug, PartialEq)]
 pub enum Incoming {
     Request { id: Value, method: String, params: Option<Value> },
-    Notification { method: String },
+    Notification { method: String, params: Option<Value> },
     Response,
     Invalid { id: Value, code: i64, message: &'static str },
 }
@@ -103,7 +128,7 @@ pub fn parse_line(bytes: &[u8]) -> Incoming {
         return invalid(echo, INVALID_REQUEST, "Invalid Request");
     }
     match id {
-        None => Incoming::Notification { method },
+        None => Incoming::Notification { method, params },
         Some(id) => Incoming::Request { id, method, params },
     }
 }
@@ -117,4 +142,9 @@ pub fn encode_result<T: serde::Serialize>(id: &Value, result: &T) -> String {
 pub fn encode_error(id: &Value, code: i64, message: &str) -> String {
     let message = Value::from(message);
     format!("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"error\":{{\"code\":{code},\"message\":{message}}}}}\n")
+}
+
+pub fn encode_notification(method: &str, params: &Value) -> String {
+    let method = Value::from(method);
+    format!("{{\"jsonrpc\":\"2.0\",\"method\":{method},\"params\":{params}}}\n")
 }

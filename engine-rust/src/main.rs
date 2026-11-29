@@ -1,13 +1,20 @@
-// rf-engine entry: stdio JSON-RPC, no ports, no UI (RF-ENGINE-ARCH §2, §2.4).
-// stdout is written only by rf_engine::run; diagnostics go to stderr (§5.1 M2).
+// rf-engine entry: stdio JSON-RPC, no ports, no UI (RF-ENGINE-ARCH §2, §2.4; ADR-0001 §4.2).
+// stdout is written only by the io writer task; diagnostics go to stderr (§5.1 M2).
 
-use std::io::{self, Write};
+use std::io::Write;
+
+fn diag(msg: &str) {
+    let _ = std::io::stderr().write_all(rf_engine::server::diag_line(msg).as_bytes());
+}
 
 fn main() {
-    let stdin = io::stdin();
-    let stdout = io::stdout();
-    let code = rf_engine::run(&mut stdin.lock(), &mut stdout.lock(), |msg| {
-        let _ = io::stderr().write_all(rf_engine::server::diag_line(msg).as_bytes());
-    });
+    let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_time().build() else {
+        diag("runtime start failed");
+        std::process::exit(rf_engine::EXIT_PEER);
+    };
+    let engine = rf_engine::io::Engine::new(env!("CARGO_PKG_VERSION"), Default::default(), diag);
+    let input = tokio::io::BufReader::with_capacity(64 * 1024, tokio::io::stdin());
+    let code = rt.block_on(engine.serve(input, tokio::io::stdout()));
+    // Exit without dropping the runtime: a blocking stdin read may still be parked on its thread.
     std::process::exit(code);
 }
