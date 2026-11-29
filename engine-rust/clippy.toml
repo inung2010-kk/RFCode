@@ -1,0 +1,5 @@
+# ADR-0001 §4.2 I2: output is never dropped. Use send().await.
+disallowed-methods = [
+  { path = "tokio::sync::mpsc::Sender::try_send", reason = "I2: output must not be dropped silently; use send().await" },
+  { path = "tokio::sync::mpsc::Sender::try_reserve", reason = "I2: use send().await" },
+]

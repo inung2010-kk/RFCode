@@ -56,3 +56,7 @@ run no shell). rf-code itself is not changed.
 - Running the commands in a real shell (that is fuzz-guard's original job; the Rust port should keep a
   separate fuzz test against `/bin/zsh -f -c`, the shell the bash tool uses, RF-ENGINE-ARCH v1.5.3 §2.4).
 - E5 permission rules, E6 paths, E9 bash/PATH: separate contracts, separate PRs.
+- One known text difference (GUARD #17 LOW-3): a refusal quotes the first 40 UTF-16 units of the word. When
+  unit 40 is the first half of a surrogate pair, JavaScript keeps the lone half and Rust stops before the pair.
+  The verdict (refused or not) is the same; only the last character of that sentence differs. The corpus has no
+  such case.

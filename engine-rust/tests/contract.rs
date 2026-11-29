@@ -2,7 +2,7 @@
 // engine/protocol-examples/*.json are the shared contract files (also decoded by Swift S3).
 
 use rf_engine::jsonrpc::*;
-use rf_engine::server::{diag_line, Connection};
+use rf_engine::server::{diag_line, Connection, Step};
 use serde_json::{json, Value};
 
 fn conn() -> Connection {
@@ -62,4 +62,30 @@ fn diag_line_replaces_control_characters_and_caps() {
     let l = diag_line("a\rb\nc\u{1b}[31md\0e\u{7f}f\u{85}g\u{2028}h\ti");
     assert_eq!(l, "rf-engine: a b c [31md e f g h i\n");
     assert_eq!(diag_line(&"x".repeat(500)).chars().count(), "rf-engine: ".len() + 200 + 1);
+}
+
+#[test]
+fn route_splits_async_calls_and_cancel_from_sync_replies() {
+    let mut c = conn();
+    c.expose("session/prompt");
+    let cancel = br#"{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"s1"}}"#;
+    let prompt = br#"{"jsonrpc":"2.0","id":7,"method":"session/prompt","params":{"sessionId":"s1"}}"#;
+    // Before initialize: cancel is ignored, a call is refused like any request.
+    assert_eq!(c.route(cancel), Step::Quiet);
+    assert!(matches!(c.route(prompt), Step::Reply(ref t) if t.contains("-32002")));
+    reply(&mut c, INIT);
+    assert_eq!(c.route(cancel), Step::Cancel("s1".into()));
+    let call = Step::Call { id: json!(7), method: "session/prompt".into(), params: Some(json!({"sessionId":"s1"})) };
+    assert_eq!(c.route(prompt), call);
+    assert_eq!(c.handle(prompt), None, "sync replay never runs async calls");
+    // Cancel without a string sessionId, and other notifications, stay quiet.
+    assert_eq!(c.route(br#"{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":1}}"#), Step::Quiet);
+    assert_eq!(c.route(br#"{"jsonrpc":"2.0","method":"x","params":{"sessionId":"s1"}}"#), Step::Quiet);
+    assert!(
+        matches!(c.route(br#"{"jsonrpc":"2.0","id":8,"method":"nope"}"#), Step::Reply(ref t) if t.contains("-32601"))
+    );
+    assert_eq!(
+        encode_notification("a/b", &json!({"k":"줄\n"})),
+        "{\"jsonrpc\":\"2.0\",\"method\":\"a/b\",\"params\":{\"k\":\"줄\\n\"}}\n"
+    );
 }
