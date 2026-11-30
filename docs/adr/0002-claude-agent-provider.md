@@ -126,6 +126,10 @@ RF Code.app (Swift) ──ACP stdio──> rf-engine (Rust)
 | SDK npm 설치(optional 제외) | node_modules 63 MB, 104 패키지 | `npm install --omit=optional --ignore-scripts` |
 | SDK의 플랫폼 CLI 패키지(darwin-arm64) | 압축 해제 383,795,864 바이트 | `npm view … dist.unpackedSize` |
 | 이 Mac에 설치된 `claude` 실행 파일 | 363,855,808 바이트, `2.1.330 (Claude Code)` | `stat`, `claude --version`(아래 주의) |
+| SDK를 넣은 `bun --compile` 사이드카 | 63,597,426 바이트(gzip -9 26,062,389). JS 묶음 gzip -9는 337,247 | `import {query}` 후 stdin 1줄 에코, API 호출 없음 |
+| B를 hardened runtime + 권한 없음으로 ad-hoc 서명 | 실행 실패(exit 1, `ReferenceError: SharedArrayBuffer is not defined`) | `codesign -f -o runtime -s -` |
+| B를 hardened runtime + `allow-jit`으로 ad-hoc 서명 | 실행 성공 | 같은 방법 + entitlements |
+| 위 파일에 quarantine 속성을 붙인 뒤 Gatekeeper 평가 | `rejected`(붙이기 전에도 `rejected`) | `spctl --assess --type execute -v` |
 | SDK 라이선스 | "SEE LICENSE IN README.md"(README는 Anthropic Commercial Terms를 가리킴), 플랫폼 패키지는 "SEE LICENSE IN LICENSE.md" | `npm view` |
 
 - 결론: SDK는 JS만으로 동작하지 않고 Claude Code 실행 파일(약 360 MB)을 띄운다. 그래서 어떤 안이든 CLI는 사용자 설치본을 쓴다(§1 결정 3). 남는 선택은 JS를 돌릴 런타임이다.
@@ -136,7 +140,8 @@ RF Code.app (Swift) ──ACP stdio──> rf-engine (Rust)
 | B. `bun --compile` 사이드카를 앱에 동봉 | 약 63 MB 이상(SDK 포함 시 더 큼, T6) | 회사 인증서로 서명·공증 필요(현재 없음) | 없음 |
 | C. 최초 사용 시 B를 내려받기 | 0(내려받기 약 63 MB+) | 내려받은 실행 파일도 서명·공증 필요. 자체 서명으로는 Gatekeeper 통과 불가 | 네트워크 |
 
-- ARCH 권고: 1차 A(앱 기본 크기 거의 그대로, 인증서 없이 개발·시험 가능). Node가 없는 사용자가 많다는 근거가 생기면 B를 선택형 구성요소로 검토. C는 서명·배포 서버가 필요해 1차에서 제외. 런타임 탐지는 §5와 같은 규칙(고정 후보 경로, 소유자·권한 검사, `node --version`)으로 한다.
+- 서명 영향(실측): Bun 실행 파일은 hardened runtime에서 `allow-jit` 없이는 시작하지 못한다. 그래서 B·C는 ADR 0001 §6이 엔진에서 없앤 JIT 권한을 사이드카에 다시 들인다. 자체(ad-hoc) 서명 파일은 Gatekeeper가 거절하므로 C의 내려받은 파일(quarantine 붙음)은 회사 Developer ID 서명·공증 없이는 사용자 Mac에서 열리지 않는다. A는 우리 쪽 실행 파일이 없어 이 문제가 없다.
+- ARCH 권고: 1차 A. 앱 기본 크기 기본안(미포함)에 맞추려면 JS 묶음(1.1 MB, 압축 0.34 MB)도 사용자가 공급자를 켤 때 내려받고, 엔진이 앱에 고정된 SHA-256으로 검증한 뒤에만 실행한다(JS는 Gatekeeper 대상이 아니므로 해시가 유일한 무결성 장치). 앱에 넣는 쪽을 택해도 크기 영향은 0.34 MB다(CEO 결정). Node가 없는 사용자가 많다는 근거가 생기면 B를 선택형 내려받기 구성요소로 재검토하되, 회사 인증서·공증과 `allow-jit` 위험 수용이 전제다.
 - A의 위험: 사용자 node 버전 차이. 최소 버전 미만이면 `sidecar_unavailable`. JS 묶음 변조는 앱 서명 검증 범위(설치 후 실행 시점 검증은 [확인 필요, T12]).
 
 ## 9. Windows 차이 (1차는 빌드만)
