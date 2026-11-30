@@ -13,6 +13,8 @@ pub use crate::sse::MAX_EVENT_BYTES;
 pub const MAX_TOOL_CALLS: usize = 64;
 /// Accumulated `function.arguments` per tool call.
 pub const MAX_TOOL_ARGS_BYTES: usize = 1 << 20;
+/// A tool call's `id` and `name`, each (GUARD #23 LOW-2).
+pub const MAX_TOOL_ID_BYTES: usize = 256;
 
 /// Error codes passed through as they are (GUARD #23 MEDIUM-1). Anything else becomes `UNKNOWN`.
 pub const ERROR_CODES: &[&str] = &[
@@ -67,6 +69,8 @@ pub enum StreamError {
     /// More than `MAX_TOOL_CALLS` tool calls, or one call's arguments past `MAX_TOOL_ARGS_BYTES`.
     TooManyToolCalls,
     ToolArgsTooLong,
+    /// A tool call `id` or `name` past `MAX_TOOL_ID_BYTES`.
+    ToolIdTooLong,
     /// The connection ended before `[DONE]` and before any `finish_reason`.
     Truncated,
 }
@@ -134,33 +138,38 @@ impl Stream {
         Self::default()
     }
 
-    /// Deltas completed by these bytes, in order. After `Done` or an error, input is ignored.
-    pub fn push(&mut self, bytes: &[u8]) -> Result<Vec<Delta>, StreamError> {
+    /// Appends the deltas these bytes complete to `out`, in order. On `Err`, the deltas of earlier
+    /// events in the same bytes are still in `out` (GUARD #23 LOW-1); the failing event adds none.
+    /// After `Done`, a `Delta::Error` or an `Err`, input is ignored.
+    pub fn push(&mut self, bytes: &[u8], out: &mut Vec<Delta>) -> Result<(), StreamError> {
         if self.done {
-            return Ok(vec![]);
+            return Ok(());
         }
         let mut events = vec![];
         let r = self.sse.push(bytes, &mut events).map_err(|e| match e {
             SseError::EventTooLong => StreamError::EventTooLong,
             SseError::NotUtf8 => StreamError::BadChunk,
         });
-        let mut out = vec![];
         for e in events {
-            if let Err(err) = self.event(&e, &mut out) {
+            let mut one = vec![];
+            if let Err(err) = self.event(&e, &mut one) {
                 self.done = true;
                 return Err(err);
             }
+            out.append(&mut one);
             if self.done {
-                return Ok(out);
+                return Ok(());
             }
         }
         if r.is_err() {
             self.done = true;
         }
-        r.map(|()| out)
+        r
     }
 
     /// End of the connection. A stream that never said `[DONE]` or gave a `finish_reason` was cut.
+    /// After `Done`, a `Delta::Error` or an `Err` from `push` this is `Ok`: the end was already
+    /// reported, by that delta or that error.
     pub fn finish(&mut self) -> Result<(), StreamError> {
         if self.done || self.finished {
             Ok(())
@@ -182,8 +191,11 @@ impl Stream {
             out.push(Delta::Error { code });
             return Ok(());
         }
-        // We ask for one choice (n = 1); anything else is not ours to show.
-        for choice in chunk.choices.into_iter().filter(|c| c.index == 0) {
+        // We ask for one choice (n = 1); anything else is not ours to show. After its finish_reason
+        // the answer is over: later content or tool calls are dropped, only usage and [DONE] count
+        // (GUARD #23 LOW-3).
+        let open = !self.finished;
+        for choice in chunk.choices.into_iter().filter(|c| c.index == 0 && open) {
             if let Some(d) = choice.delta {
                 if let Some(text) = d.content.filter(|t| !t.is_empty()) {
                     out.push(Delta::Text(text));
@@ -214,6 +226,10 @@ impl Stream {
             Some(f) => (f.name, f.arguments.unwrap_or_default()),
             None => (None, String::new()),
         };
+        let long = |v: &Option<String>| v.as_ref().is_some_and(|v| v.len() > MAX_TOOL_ID_BYTES);
+        if long(&part.id) || long(&name) {
+            return Err(StreamError::ToolIdTooLong);
+        }
         self.args_len[part.index] += args.len();
         if self.args_len[part.index] > MAX_TOOL_ARGS_BYTES {
             return Err(StreamError::ToolArgsTooLong);
