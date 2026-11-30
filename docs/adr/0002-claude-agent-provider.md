@@ -1,6 +1,6 @@
 # ADR 0002: 선택형 공급자 "Claude Code" — 사용자 설치본을 엔진이 직접 구동 (stream-json)
 
-- 상태: 제안(ARCH, 2026-11-30). GUARD 검토 전. 작업지시서 RF-CODE-AGENT-SDK-WO 개정 3의 ARCH 항목. 개정 1·2(TS 사이드카, SDK·`claude` 동봉)는 CEO 결정으로 폐기했고 이 문서가 이전 초안 전체를 대체한다.
+- 상태: 제안(ARCH, 2026-11-30). GUARD 검토 전. 작업지시서 RF-CODE-AGENT-SDK-WO 개정 3·4의 ARCH 항목(개정 4: TS 코드 전부 범위 제외). 개정 1·2(TS 사이드카, SDK·`claude` 동봉)는 CEO 결정으로 폐기했고 이 문서가 이전 초안 전체를 대체한다.
 - 기준: main `e000db7`. ADR 0001(Rust 엔진: 프로세스 그룹, env 허용 목록, 오류 원문 비누출)을 따른다. ADR 0003(ChatGPT 요금제)과 도구·승인 원칙을 공유한다.
 - 표기: [추정]은 근거 부족, [확인 필요]는 공식 문서·픽스처로 닫을 항목(§11).
 - 출처(2026-11-30 열람): https://code.claude.com/docs/en/cli-reference , …/headless , …/hooks , …/permissions , …/settings , …/setup
@@ -196,7 +196,7 @@ claude -p --input-format stream-json --output-format stream-json --verbose
 
 1. ARCH: 이 ADR(PR #31 재작성).
 2. FORGE: `engine-rust/src/provider/claude_code/` — 탐지·검사·버전(§5), spawn·env(§2), 스트림 해석(§3), 브리지 하위 명령·소켓(§4), 취소·kill(§10), 오류(§7). T1~T10. #27 위에 쌓는다.
-3. FORGE2: Claude 쪽 작업 없음(TS 사이드카 보류). ADR 0003 Codex 먼저.
+3. FORGE2: Claude 쪽 작업 없음(TS 사이드카 종료, 개정 4). ADR 0003 Codex 먼저.
 4. SWIFT: Claude 로그인·키 입력 화면 제거, "감지됨/미설치" 상태 화면, §7 안내, VerifyBundle T12. #30 이후.
 5. PIXEL: 상태 화면·경로 지정·설치 안내 목업. 구독 문구 없음.
 6. BUILD: Helpers 목록 고정, 동봉 흔적 검사.
