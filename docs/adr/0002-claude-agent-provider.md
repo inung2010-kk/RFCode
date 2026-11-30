@@ -1,6 +1,6 @@
 # ADR 0002: 선택형 공급자 "Claude Agent" (TypeScript 사이드카 + 공식 Agent SDK)
 
-- 상태: 제안(ARCH, 2026-11-30). GUARD 검토 전. 작업지시서 RF-CODE-AGENT-SDK-WO(개정 1 포함)의 ARCH 항목.
+- 상태: 제안(ARCH, 2026-11-30). GUARD 검토 전. 작업지시서 RF-CODE-AGENT-SDK-WO(개정 1·2 포함)의 ARCH 항목. 개정 2(CEO 11-30) 반영: 사이드카 `bun --compile` 동봉, SDK 구성요소(Claude Code 실행 파일 포함) 동봉, 실제 API 키 시험 없음.
 - 기준: main 62520ba. ADR 0001(Rust 엔진)의 원칙(작은 런타임, wire 계약 불변, 프로세스 그룹, env 허용 목록, 오류 원문 비누출)을 그대로 따른다.
 - 표기: [추정]은 실측 전 값, [확인 필요]는 공식 문서나 실측으로 닫아야 하는 항목이다. 확인 방법은 §11에 모았다.
 - 출처(2026-11-30 열람): Agent SDK 개요 https://code.claude.com/docs/en/agent-sdk/overview , TypeScript 레퍼런스 https://code.claude.com/docs/en/agent-sdk/typescript , 권한 https://code.claude.com/docs/en/agent-sdk/permissions , 헤드리스 https://code.claude.com/docs/en/headless , CLI 레퍼런스 https://code.claude.com/docs/en/cli-reference
@@ -9,21 +9,21 @@
 
 1. 공급자 "Claude Agent"(id `claude-agent`)를 선택형으로 추가한다. 기존 OpenAI 호환 공급자는 그대로이고 기본값도 그대로다.
 2. 구조(WO 개정 1): `sidecar/claude-agent/`의 TypeScript 사이드카가 공식 `@anthropic-ai/claude-agent-sdk`를 쓴다. Rust 엔진은 코어(세션·ACP·shell-guard·승인·오류 정규화)를 그대로 갖고, 사이드카를 자식 프로세스로 띄워 내부 프로토콜(§3, stdio JSON lines)로 구동한다.
-3. Claude Code 실행 파일은 동봉하지 않는다. 사용자가 설치한 `claude`를 엔진이 탐지(§5)해 SDK `pathToClaudeCodeExecutable`로 넘긴다. 동봉은 약관 검토(ATLAS)와 CEO 결정 전까지 보류한다.
+3. 동봉(개정 2): 사이드카(`bun build --compile` 단일 실행 파일)와 SDK 플랫폼 패키지의 Claude Code 실행 파일 `claude`를 `Contents/Helpers/`에 넣는다(§8). 사용자가 따로 설치한 `claude`는 쓰지 않는다(버전 고정·서명 검사를 위해). SDK 파일은 저장소에 커밋하지 않고 빌드 때 lock 고정 설치로 가져온다.
 4. 인증은 사용자 Anthropic API 키(키체인)만 쓴다. claude.ai 구독 로그인 경로는 코드·UI·안내 어디에도 두지 않고, 실행 중에도 차단을 확인한다(§6).
 5. CLI 내장 도구는 끈다. 모델이 쓰는 도구는 RF Code 도구뿐이고, 실행은 Rust가 한다(shell-guard·승인 흐름 그대로). 사이드카는 혼자서 어떤 도구도 허용하지 않는다(§4).
 6. 앱 wire 계약(ACP)은 바꾸지 않는다. 추가는 공급자 id 1개와 오류 코드 7개(§7)뿐이다.
 
 ### 1.1 버린 안
 
-- 안 R(Rust가 CLI를 `--output-format stream-json`으로 직접 구동, Node 없음): 런타임은 가장 작지만, CEO 개정 1("코드 일부는 TypeScript로")이 공식 SDK 사용을 지시했다. SDK의 권한 콜백·init 검증을 그대로 쓰는 쪽이 비공식 stream-json 해석보다 변경에 강하다. 사이드카 런타임을 끝내 넣을 수 없게 되면(§8 CEO 결정) 이 안으로 돌아간다. 내부 프로토콜(§3)은 두 안에서 같게 두어 Rust 쪽 코드를 버리지 않는다.
+- 안 R(Rust가 CLI를 `--output-format stream-json`으로 직접 구동, Node 없음): 런타임은 가장 작지만, CEO 개정 1("코드 일부는 TypeScript로")이 공식 SDK 사용을 지시했다. SDK의 권한 콜백·init 검증을 그대로 쓰는 쪽이 비공식 stream-json 해석보다 변경에 강하다. 크기 문제로 사이드카를 빼야 하면(§8.4-5 b) 이 안으로 돌아간다. 내부 프로토콜(§3)은 두 안에서 같게 두어 Rust 쪽 코드를 버리지 않는다.
 - 사이드카가 CLI 내장 도구(Bash·Edit 등)를 쓰고 `canUseTool`로만 막는 안: 권한 평가 순서상 allow 규칙·권한 모드·관리 정책이 `canUseTool`보다 먼저라(권한 문서 "How permissions are evaluated"), 한 군데만 열려도 RF Code 승인·shell-guard를 우회한다. 그래서 구조로 막는다(§4).
 
 ## 2. 프로세스 모델
 
 ```
 RF Code.app (Swift) ──ACP stdio──> rf-engine (Rust)
-                                     └─ sidecar (TS, 프로세스 그룹 리더) ──SDK──> claude (사용자 설치 CLI)
+                                     └─ sidecar (TS, 프로세스 그룹 리더) ──SDK──> claude (동봉, Anthropic 서명)
 ```
 
 - 세션당 사이드카 1개, 요청(턴) 중에만 산다. 턴이 끝나면 사이드카가 스스로 끝나고, 엔진은 종료 상태를 거둔다. 상주 프로세스는 두지 않는다(1차). 시작 비용 실측(T6) 후 세션 상주로 바꿀 수 있다.
@@ -41,7 +41,7 @@ RF Code.app (Swift) ──ACP stdio──> rf-engine (Rust)
 
 | t | 필드 | 뜻 |
 |---|---|---|
-| `start` | `proto`, `cli` (탐지한 절대 경로), `cwd`, `model`, `messages` (대화), `tools` (RF 도구 스키마 목록), `max_turns` | 턴 시작. 키는 이 줄에 넣지 않는다(env로만) |
+| `start` | `proto`, `cli` (Helpers의 claude 절대 경로), `cwd`, `model`, `messages` (대화), `tools` (RF 도구 스키마 목록), `max_turns` | 턴 시작. 키는 이 줄에 넣지 않는다(env로만) |
 | `tool_result` | `call`, `ok`, `content` | RF 도구 실행 결과(Rust가 승인·실행한 뒤) |
 | `perm_result` | `req`, `allow` | `canUseTool` 왕복의 답 |
 | `cancel` | — | 턴 취소 |
@@ -91,13 +91,12 @@ RF Code.app (Swift) ──ACP stdio──> rf-engine (Rust)
 - 남는 위험: 엔드포인트 관리 정책(managed settings)은 `settingSources: []`로도 막히지 않는다(TS 레퍼런스 `settingSources`). 3번 검사가 도구 쪽은 막지만, 관리 정책의 훅이 bare 모드에서 도는지는 [확인 필요, T7].
 - GUARD 판정 기준(WO): 1~3 중 하나라도 빠지면 권한 우회 HIGH.
 
-## 5. 탐지와 버전
+## 5. 실행 파일 위치와 검사 (개정 2)
 
-- 후보 경로(순서대로, 셸 PATH나 로그인 셸은 쓰지 않음): 사용자가 설정에서 고른 경로 → `~/.local/bin/claude` → `/opt/homebrew/bin/claude` → `/usr/local/bin/claude`. 심볼릭 링크는 실제 경로로 푼다.
-- 받아들이는 조건: 일반 파일, 실행 가능, 소유자가 현재 사용자 또는 root, 그룹·기타 쓰기 권한 없음. 아니면 `error: cli_unsafe`(앱은 "설치 상태 확인" 안내).
-- 버전: `claude --version`을 env 허용 목록(키 없음)으로 3초 [추정, T8] 안에 실행해 `^(\d+)\.(\d+)\.(\d+) \(Claude Code\)$`만 받는다. 형식이 다르면 `cli_not_found`.
-- 버전 기준: SDK는 `package-lock`에서 정확한 버전으로 고정한다. 문서상 SDK 버전은 동봉 CLI 버전을 따라간다(예: SDK 0.3.191 ↔ CLI 2.1.191). 최소 CLI 버전은 고정한 SDK의 짝 버전으로 두고, 낮으면 `cli_version_unsupported`. 더 낮은 CLI와의 호환 범위는 [확인 필요, T9]. 탐지 결과는 엔진이 세션 시작 때 한 번 캐시하고, 사용자가 설정에서 "다시 찾기"를 누를 때만 갱신한다.
-- 미설치·버전 낮음 안내 문구는 PIXEL·SWIFT가 정한다. 설치 명령이나 링크를 넣을 때는 공식 설치 문서만 가리키고, 구독·로그인 언급은 넣지 않는다.
+- 경로: 엔진은 자기 실행 파일 위치(`Contents/Helpers/rf-engine`) 옆에서만 찾는다. 사이드카 `Contents/Helpers/rf-agent-sidecar`, CLI `Contents/Helpers/claude`(이름은 FORGE가 확정, VerifyBundle 목록과 같아야 함). PATH·사용자 설치본·설정의 사용자 경로는 쓰지 않는다. 없으면 `cli_not_found`/`sidecar_unavailable`.
+- 받아들이는 조건: 일반 파일(심볼릭 링크 아님), 실행 가능, 그룹·기타 쓰기 권한 없음. 아니면 `cli_unsafe`. 서명 검사는 빌드·패키징 시험(VerifyBundle)이 맡고, 엔진은 실행할 때마다 다시 검사하지 않는다(시작 비용). 앱 번들 서명이 Helpers 전체를 봉인한다.
+- 버전: 빌드 스크립트가 lock의 SDK 버전과 `claude --version`(빌드 머신에서, 키 없는 env) 결과의 짝을 확인해 번들에 `agent-versions.json`(`sdk`, `cli`)으로 기록한다. 엔진은 실행 시 `--version`을 부르지 않고 이 파일을 읽는다. 사이드카 `hello.sdk`가 기록과 다르면 `cli_version_unsupported`. 하위 호환 범위 판단(T9)은 동봉 고정으로 필요 없어졌다.
+- 갱신: SDK·CLI 버전 올림은 lock 변경 PR 1개로만 한다. PR 본문에 새 버전의 Team ID·entitlements·크기를 적는다(§8.2 검사가 바뀌면 시험이 실패해 알게 된다).
 
 ## 6. 키와 구독 로그인 차단
 
@@ -115,34 +114,54 @@ RF Code.app (Swift) ──ACP stdio──> rf-engine (Rust)
 - 앱으로 가는 추가 코드(계약 추가, SWIFT 영향): `cli_not_found`, `cli_version_unsupported`, `cli_unsafe`, `sidecar_unavailable`(런타임·사이드카 없음, §8), `auth_mode`, `tools_not_isolated`, `agent_failed`. 키가 틀린 경우 등 API 오류는 SDK가 구분해 주는 범위에서 기존 `ERROR_CODES`(`rate_limit_exceeded` 등)로 바꾸고, 구분할 수 없으면 `agent_failed`. 구분 방법(`SDKAssistantMessage.error` 같은 구조화 필드만 사용, 문장 매칭 금지)은 [확인 필요, T11].
 - 시험: 가짜 SDK가 키 모양 문자열·경로·스택을 담은 오류를 내도 엔진 stdout·로그에 그 문자열이 0건.
 
-## 8. 사이드카 런타임 (CEO 결정)
+## 8. 동봉과 서명 (CEO 결정, 개정 2)
 
-실측(ARCH, 2026-11-30, 이 Mac, 저장소 밖 scratch):
+### 8.1 실측 (ARCH, 2026-11-30, 이 Mac, 저장소 밖 scratch, API 호출 없음)
 
 | 항목 | 값 | 방법 |
 |---|---|---|
-| `bun build --compile` 최소 실행 파일(Bun 1.4.2, arm64) | 62,226,930 바이트, ad-hoc·linker 서명 | stdin→stdout 에코 한 줄짜리 |
-| SDK 0.3.332를 Node용 단일 JS로 묶은 크기 | 1,102,846 바이트(minify) | `bun build --target=node`; Node 24에서 `import` 성공(`typeof query` = function), API 호출 없음 |
-| SDK npm 설치(optional 제외) | node_modules 63 MB, 104 패키지 | `npm install --omit=optional --ignore-scripts` |
-| SDK의 플랫폼 CLI 패키지(darwin-arm64) | 압축 해제 383,795,864 바이트 | `npm view … dist.unpackedSize` |
-| 이 Mac에 설치된 `claude` 실행 파일 | 363,855,808 바이트, `2.1.330 (Claude Code)` | `stat`, `claude --version`(아래 주의) |
-| SDK를 넣은 `bun --compile` 사이드카 | 63,597,426 바이트(gzip -9 26,062,389). JS 묶음 gzip -9는 337,247 | `import {query}` 후 stdin 1줄 에코, API 호출 없음 |
-| B를 hardened runtime + 권한 없음으로 ad-hoc 서명 | 실행 실패(exit 1, `ReferenceError: SharedArrayBuffer is not defined`) | `codesign -f -o runtime -s -` |
-| B를 hardened runtime + `allow-jit`으로 ad-hoc 서명 | 실행 성공 | 같은 방법 + entitlements |
-| 위 파일에 quarantine 속성을 붙인 뒤 Gatekeeper 평가 | `rejected`(붙이기 전에도 `rejected`) | `spctl --assess --type execute -v` |
-| SDK 라이선스 | "SEE LICENSE IN README.md"(README는 Anthropic Commercial Terms를 가리킴), 플랫폼 패키지는 "SEE LICENSE IN LICENSE.md" | `npm view` |
+| SDK 플랫폼 패키지 내용(0.3.332) | 파일 4개: `claude`, `package.json`, `README.md`, `LICENSE.md`. `claude`가 사실상 전부 | `npm pack` 후 `tar tz` |
+| `claude` darwin-arm64 | 383,795,280 바이트, Mach-O arm64 | `stat`, `file` |
+| `claude` darwin-x64 | 397,278,064 바이트 | 같음 |
+| npm tarball(gzip) | arm64 174,555,311 / x64 180,917,255 바이트 | `npm pack` |
+| `claude` 서명 | Anthropic Developer ID 서명, TeamIdentifier `Q6L2SF6YDW`, hardened runtime, `codesign --verify --strict` 통과 | `codesign -dv` |
+| `claude` entitlements | `cs.allow-jit`, `cs.allow-unsigned-executable-memory`, `cs.disable-library-validation`, `device.audio-input`, `automation.apple-events` | `codesign -d --entitlements -` |
+| 사이드카(SDK 포함 `bun --compile`, arm64) | 63,597,426 바이트 | §1.1 이전 실측 |
+| 사이드카 hardened runtime, 권한 없음 | 실행 실패(`SharedArrayBuffer is not defined`) | ad-hoc `-o runtime` |
+| 사이드카 hardened runtime + `allow-jit` | 실행 성공 | 같음 + entitlements |
+| arm64 `claude` + 사이드카만 담은 DMG | UDZO 216,292,342 / ULFO 195,530,429 바이트(ULMO는 180초 초과로 미측정) | `hdiutil create -fs APFS` |
 
-- 결론: SDK는 JS만으로 동작하지 않고 Claude Code 실행 파일(약 360 MB)을 띄운다. 그래서 어떤 안이든 CLI는 사용자 설치본을 쓴다(§1 결정 3). 남는 선택은 JS를 돌릴 런타임이다.
+- 앱 본체 포함 DMG, x64 DMG, universal 여부는 FORGE2 실측으로 확정한다. 위 값은 추가분의 하한 근거다.
 
-| 안 | 앱에 더해지는 크기 | 서명·공증 | 사용자 조건 |
-|---|---|---|---|
-| A. 사용자 Node(≥18.14, SDK `engines`) + 앱 Resources의 JS 묶음 | 약 1.1 MB | JS는 앱 서명의 리소스 봉인에 포함. 실행하는 node는 사용자 것 | Node 설치 필요. 없으면 `sidecar_unavailable` |
-| B. `bun --compile` 사이드카를 앱에 동봉 | 약 63 MB 이상(SDK 포함 시 더 큼, T6) | 회사 인증서로 서명·공증 필요(현재 없음) | 없음 |
-| C. 최초 사용 시 B를 내려받기 | 0(내려받기 약 63 MB+) | 내려받은 실행 파일도 서명·공증 필요. 자체 서명으로는 Gatekeeper 통과 불가 | 네트워크 |
+### 8.2 서명과 VerifyBundle
 
-- 서명 영향(실측): Bun 실행 파일은 hardened runtime에서 `allow-jit` 없이는 시작하지 못한다. 그래서 B·C는 ADR 0001 §6이 엔진에서 없앤 JIT 권한을 사이드카에 다시 들인다. 자체(ad-hoc) 서명 파일은 Gatekeeper가 거절하므로 C의 내려받은 파일(quarantine 붙음)은 회사 Developer ID 서명·공증 없이는 사용자 Mac에서 열리지 않는다. A는 우리 쪽 실행 파일이 없어 이 문제가 없다.
-- ARCH 권고: 1차 A. 앱 기본 크기 기본안(미포함)에 맞추려면 JS 묶음(1.1 MB, 압축 0.34 MB)도 사용자가 공급자를 켤 때 내려받고, 엔진이 앱에 고정된 SHA-256으로 검증한 뒤에만 실행한다(JS는 Gatekeeper 대상이 아니므로 해시가 유일한 무결성 장치). 앱에 넣는 쪽을 택해도 크기 영향은 0.34 MB다(CEO 결정). Node가 없는 사용자가 많다는 근거가 생기면 B를 선택형 내려받기 구성요소로 재검토하되, 회사 인증서·공증과 `allow-jit` 위험 수용이 전제다.
-- A의 위험: 사용자 node 버전 차이. 최소 버전 미만이면 `sidecar_unavailable`. JS 묶음 변조는 앱 서명 검증 범위(설치 후 실행 시점 검증은 [확인 필요, T12]).
+- `claude`는 다시 서명하지 않는다. Anthropic 서명을 그대로 둔다(재서명하면 Anthropic이 준 entitlements·Team ID가 바뀌고, 실행 파일 변경은 약관 문제도 된다). 패키징은 Helpers를 하나씩 서명하고 `claude`는 건너뛴 뒤, 바깥 앱을 `--deep` 없이 서명한다. 바깥 서명은 `claude`의 cdhash를 봉인하므로 바꿔치기는 `codesign --verify --deep --strict`에서 걸린다.
+- VerifyBundle·entitlements 허용 목록(정확히 일치):
+
+| 파일 | 서명 | entitlements |
+|---|---|---|
+| `rf-engine` | 자체(ad-hoc) | 없음(ADR 0001 §6) |
+| `rf-agent-sidecar` | 자체, hardened runtime | `com.apple.security.cs.allow-jit` 하나 |
+| `claude` | Team ID `Q6L2SF6YDW`, hardened runtime | §8.1 다섯 개 그대로(추가·누락 모두 실패) |
+
+- 시험(SWIFT): 위 표 대조, `claude` 1바이트 변조 시 앱 검증 실패, Team ID가 다르면 실패, 사이드카에 `allow-jit` 외 권한이 있으면 실패.
+- `claude`의 `device.audio-input`·`apple-events`: 내장 도구를 끄므로(§4) 쓰일 경로는 없다. 자식 프로세스의 TCC 요청이 RF Code 앱 이름으로 뜰 수 있는지는 [확인 필요, T14]. 앱 Info.plist에 마이크·자동화 설명 문구는 넣지 않는다(요청이 뜨면 버그로 본다).
+- 사이드카는 ADR 0001이 엔진에서 없앤 JIT 권한을 다시 들인다. 그래서 사이드카는 네트워크·파일 권한을 따로 갖지 않고, 키 외 비밀을 받지 않으며(§6), 공급자를 켠 세션에서만 뜬다.
+
+### 8.3 라이선스
+
+- `claude` 패키지 LICENSE.md: "© Anthropic PBC. All rights reserved"(MIT 아님). SDK 본체도 Commercial Terms를 가리킨다.
+- 저장소: SDK 파일 커밋 금지(`sidecar/claude-agent/node_modules`, 동봉 산출물은 .gitignore). lock 파일과 THIRD_PARTY_NOTICES만 커밋한다.
+- THIRD_PARTY_NOTICES 항목: 패키지 이름·정확 버전, "Anthropic proprietary, not MIT — © Anthropic PBC. All rights reserved", 약관 링크(legal-and-compliance, Commercial Terms), "RF Code의 MIT 라이선스는 이 구성요소에 적용되지 않음".
+- 재배포 허용 여부는 미확인. 공개 출시 전 약관 확인이 출시 게이트다(WO 개정 2). 변호사 확인 권고.
+
+### 8.4 크기 줄이기 권고
+
+1. 아키텍처별 DMG(arm64·x64 따로). universal로 묶으면 `claude`만 781 MB(383.8+397.3)가 된다. 이것이 가장 큰 절감이다. ARCH 권고.
+2. DMG 형식 ULFO(lzfse). 실측에서 UDZO보다 20.8 MB(9.6%) 작다. macOS 14+ 대상이라 호환 문제 없음. ULMO(lzma)는 더 작을 수 있으나 생성이 느려 미측정(BUILD 실측). ARCH 권고.
+3. `claude`는 줄이지 않는다. strip·lipo·재압축은 서명을 깨고 약관상 수정에 해당한다.
+4. 사이드카: `--minify`, 소스맵 없음, SDK 외 의존성 0. 실행 파일 대부분이 Bun 런타임이라 절감은 1 MB 이내 [추정].
+5. 더 줄이려면 CEO 결정이 필요한 안(1차 권고 아님): (a) `claude`를 앱에 넣지 않고 공급자를 켤 때 내려받기(Anthropic 서명이 있어 Gatekeeper 문제는 없을 것 [확인 필요]). 앱 DMG가 약 180 MB 줄어든다. (b) 사이드카를 없애고 Rust가 동봉 `claude`를 stream-json으로 직접 구동(§1.1 안 R). 약 63 MB(압축 약 26 MB) 절감. 개정 1의 TS 지시와 충돌하므로 기록만 한다.
 
 ## 9. Windows 차이 (1차는 빌드만)
 
@@ -150,7 +169,7 @@ RF Code.app (Swift) ──ACP stdio──> rf-engine (Rust)
 |---|---|---|
 | 종료 | 프로세스 그룹 + killpg | Job Object(`KILL_ON_JOB_CLOSE`)에 사이드카를 넣음 |
 | CLI 후보 | §5 | `%USERPROFILE%\.local\bin\claude.exe` 등 [확인 필요, T13] |
-| 런타임 | node | `node.exe`(안 A), bun `--target=bun-windows-x64`(안 B) |
+| 동봉 | Helpers: 사이드카 + `claude` | bun `--target=bun-windows-x64` 사이드카 + SDK win32 패키지 `claude.exe`(크기 [확인 필요]) |
 | 키 | 키체인 | Windows 자격 증명 관리자(ADR 0001 §7) |
 | 권한 검사 | 소유자·쓰기 비트 | ACL(1차는 경로가 사용자 프로필 아래인지만) |
 
@@ -158,7 +177,7 @@ RF Code.app (Swift) ──ACP stdio──> rf-engine (Rust)
 
 1. ARCH: 이 ADR.
 2. FORGE2: `sidecar/claude-agent/` — TS strict, SDK 정확 버전 고정, lock·라이선스 목록. `query()`를 §4 옵션으로 감싸고 §3 프로토콜을 말함. 가짜 SDK(`query`를 대체하는 모의 모듈)로 시험: 스트리밍·권한 왕복·취소·init 검사.
-3. FORGE: `engine-rust/src/provider/claude_agent/` — 탐지(§5), spawn·env·그룹 종료(§2), 프로토콜 해석(§3), §4·§6 검사, 오류 정규화(§7). 가상 사이드카 픽스처(스크립트)로 시험: 스트리밍, 취소, kill, 비정상 종료, 줄 상한, 모르는 `t`, init 검사 실패. 실제 CLI·API 호출 없음. R3c(#27) 흐름 위에 쌓는다.
+3. FORGE: `engine-rust/src/provider/claude_agent/` — Helpers 경로·검사(§5), spawn·env·그룹 종료(§2), 프로토콜 해석(§3), §4·§6 검사, 오류 정규화(§7). 가상 사이드카 픽스처(스크립트)로 시험: 스트리밍, 취소, kill, 비정상 종료, 줄 상한, 모르는 `t`, init 검사 실패. 실제 CLI·API 호출 없음. R3c(#27) 흐름 위에 쌓는다.
 4. SWIFT: 공급자 선택, API 키 입력, §7 추가 코드 안내(PIXEL 스펙). #30 이후.
 5. PIXEL: 설정 화면 목업. 구독·로그인 문구 없음.
 6. GUARD: 구독 로그인 경로, 키 노출, 원문 누출, 권한 우회 = HIGH.
@@ -167,28 +186,31 @@ RF Code.app (Swift) ──ACP stdio──> rf-engine (Rust)
 
 | # | 항목 | 확인 방법(통과 기준) | 담당 |
 |---|---|---|---|
-| T1 | `tools: []`가 내장 도구를 모두 끈다 | 모의 시험으로는 확인 불가. 실계정 시험(CEO 승인 후)에서 `init.tools`가 `mcp__rf__*`뿐인지. 그 전까지 §4의 3번 검사가 안전장치 | FORGE2, CEO 승인 후 |
+| T1 | `tools: []`가 내장 도구를 모두 끈다 | 녹화 응답 픽스처(사람이 만든 init 메시지)로는 엔진 검사만 확인된다. 실제 CLI의 동작은 실키 E2E(출시 전 별도 결정, 개정 2)에서만: `init.tools`가 `mcp__rf__*`뿐인지. 그 전까지 §4의 3번 검사가 안전장치 | FORGE2, CEO 승인 후 |
 | T2 | `extraArgs: { bare: null }`가 `--bare`로 전달됨 | SDK가 CLI를 띄우는 인자를 `pathToClaudeCodeExecutable`에 둔 가짜 실행 파일로 기록해 `--bare` 포함 확인(API 호출 없음) | FORGE2 |
 | T3 | `env` 옵션이 대체 동작 | 같은 가짜 실행 파일로 받은 env가 허용 목록 + 키뿐인지 | FORGE2 |
 | T4 | CLI가 사이드카와 같은 프로세스 그룹 | 같은 가짜 실행 파일이 손자를 띄우고, 엔진 그룹 종료 뒤 `ps -g <pgid>` 0줄 | FORGE |
 | T5 | 내부 프로토콜 왕복 | 가상 사이드카 픽스처로 §3 표의 모든 `t` 1회 이상, 상한 초과·모르는 `t`는 종료 | FORGE |
-| T6 | 사이드카 시작 시간·크기(안 A/B) | `start`→`hello` 왕복 중앙값 30회, 묶음 크기 | BUILD |
+| T6 | 사이드카 시작 시간·크기, 앱 포함 DMG 크기(arm64·x64) | `start`→`hello` 왕복 중앙값 30회, 묶음 크기 | BUILD |
 | T7 | 관리 정책 훅이 bare에서 도는지 | 공식 문서 확인, 문서에 없으면 미확인으로 남김 | ARCH |
 | T8 | `--version` 3초 | 가짜 실행 파일이 5초 잠들 때 3초 ±0.2초에 `cli_not_found` | FORGE |
 | T9 | CLI 최소 버전 정책 | SDK 변경 기록·문서에서 하위 호환 언급 확인. 없으면 짝 버전 이상만 허용 유지 | ARCH·FORGE2 |
-| T10 | init이 첫 API 요청보다 먼저 | 실계정 시험(CEO 승인 후). 그 전까지는 `auth_mode` 검사를 첫 `text` 전 필수 조건으로 둠 | FORGE2 |
+| T10 | init이 첫 API 요청보다 먼저 | 실키 E2E(출시 전 별도 결정). 그 전까지는 `auth_mode` 검사를 첫 `text` 전 필수 조건으로 둠 | FORGE2 |
 | T11 | API 오류 구분 필드 | TS 레퍼런스의 구조화 오류 필드 확인, 문장 매칭 없음 | FORGE2 |
-| T12 | Resources JS 변조 감지 | ad-hoc 서명 앱에서 JS 1바이트 변조 뒤 `codesign --verify --deep --strict` 실패 | BUILD |
+| T12 | Helpers 변조 감지 | ad-hoc 서명 앱에서 `claude`·사이드카 1바이트 변조 뒤 `codesign --verify --deep --strict` 실패, §8.2 표 대조 | SWIFT·BUILD |
+| T14 | `claude`의 마이크·자동화 권한 요청이 뜨지 않음 | 모의 세션 실행 중 TCC 프롬프트 0회(로그 `log show --predicate 'subsystem == "com.apple.TCC"'`) | BUILD |
 | T13 | Windows CLI 설치 경로 | 공식 설치 문서 | ARCH |
 
 ## 12. 남은 위험
 
 - SDK·CLI는 Anthropic이 자주 바꾼다. SDK 정확 버전 고정, §3.1 허용 목록, §4 3번 검사로 변화를 "실패로 멈춤"으로 바꾼다(조용히 열리지 않게).
-- 약관: SDK는 Commercial Terms 적용. 재배포(안 B의 SDK 동봉, CLI 동봉)와 "Claude Agent" 명칭 사용은 ATLAS 약관 검토 후 CEO 결정. 변호사 확인 권고.
-- 실계정 시험이 없으면 T1·T10은 닫히지 않는다.
+- 약관: SDK·`claude`는 All rights reserved, Commercial Terms 적용. 재배포(개정 2로 동봉 진행, 출시 게이트)와 "Claude Agent" 명칭 사용은 ATLAS 약관 검토 후 CEO 결정. 변호사 확인 권고.
+- 실키 시험이 없으므로(개정 2) T1·T10은 출시 전 별도 결정까지 열려 있다. 그 사이 §4 3번·§6 3번 검사가 안전장치다.
+- 앱 DMG가 수백 MB 늘어난다(§8.1). 내려받기·업데이트 비용이 커진다.
 
 ## 13. CEO 결정 필요
 
-1. 사이드카 런타임: 안 A(권고) / B / C(§8).
-2. 실계정 시험(T1·T10) 승인 시점.
-3. 표시 이름 "Claude Agent" 사용 여부(약관 검토와 함께).
+1. (결정됨, 개정 2) 런타임 bun 동봉, SDK·`claude` 동봉, 실키 시험 없음.
+2. 아키텍처별 DMG(권고) 또는 universal(§8.4-1).
+3. 크기가 문제가 될 때 §8.4-5 (a) `claude` 사용 시 내려받기를 검토할지.
+4. 표시 이름 "Claude Agent" 사용 여부, 재배포 허용(출시 게이트, 약관 검토와 함께).
