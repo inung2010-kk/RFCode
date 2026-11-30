@@ -203,7 +203,7 @@ engine-rust/
 
 | # | 항목 | 확인 방법(통과 기준) | 담당·시점 | 결과 |
 |---|---|---|---|---|
-| T1 | 동시 요청 상한 32 | stdio 시험으로 느린 처리기 요청 100개를 보낸다. 33번째부터는 바로 `-32001` 응답이 오고 reader는 계속 읽는지(뒤에 보낸 cancel이 처리되는지) 본다(개정 1). 앱의 실제 최대 동시 요청 수(S2a `EngineConnection` pending 수)보다 크면 통과 | FORGE R2, SWIFT 값 회신 | 미측정 |
+| T1 | 동시 요청 상한 32 | stdio 시험으로 느린 처리기 요청 100개를 보낸다. 33번째부터는 바로 `-32001` 응답이 오고 reader는 계속 읽는지(뒤에 보낸 cancel이 처리되는지) 본다(개정 1). 앱의 실제 최대 동시 요청 수(S2a `EngineConnection` pending 수)보다 크면 통과 | FORGE R2, SWIFT 값 회신 | 엔진 쪽 통과(2026-11-30 SWIFT, main cf0d40b + 시험 전용 `examples/slow_engine`(PR #28)): 느린 요청 100개 → id 1~32 처리, id 33~100(68개)은 바로 `-32001`, 뒤에 보낸 cancel 처리됨. 앱 쪽 값 미측정: 제품 코드에 아직 `request` 호출자가 없다(S3 `EngineClient` 전). 계측점 `JSONRPCConnection.peakPending`을 넣었고, S3 이후 실사용 값을 이 칸에 적는다 |
 | T2 | 출력 채널 64 | I1·I2 시험(알림 1만 개, 느린 클라이언트)에서 순서·개수가 같고, 엔진 RSS 증가가 8 MiB × 64 이하인지 본다(`/usr/bin/time -l` 최대 RSS) | FORGE R2 | 미측정 |
 | T3 | 종료 시 취소 대기 2초 | 취소에 응하지 않는 가짜 처리기로 stdin을 닫는다. 2초 ±0.2초 안에 exit 0이고, writer flush 뒤 끝나는지 본다. 앱 종료 대기(S2 계획 3초)보다 짧아야 함 | FORGE R2, SWIFT S2b 대조 | 미측정 |
 | T4 | SIGTERM→SIGKILL 2초 | SIGTERM을 무시하는 자식(`trap '' TERM; sleep 60`)과 그 손자를 띄운다. 2초 뒤 그룹 전체가 사라지고 좀비가 없는지 본다(`ps -g <pgid>` 0줄) | FORGE2 E9 | 미측정 |
