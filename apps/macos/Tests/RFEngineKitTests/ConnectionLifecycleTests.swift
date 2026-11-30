@@ -74,6 +74,33 @@ struct ConnectionLifecycleTests {
         close(pipes.appRead); close(pipes.appWrite)
     }
 
+    /// GUARD #30 MEDIUM-1: a caller that keeps its fds (FakeEngine's `Pipe`) may close the read fd while
+    /// the connection lives on. The reader must not touch that number again — it may already be another
+    /// pipe's, and a read(2) blocked on it keeps that pipe's read end open (seen as a 31 s hang in
+    /// writeAfterEngineGoneIsAnErrorNotSIGPIPE). It reads a dup of its own, so the connection keeps working.
+    @Test func readerDoesNotUseTheCallersFDNumber() async throws {
+        let pipes = try Pipes()
+        defer { close(pipes.appWrite) }
+        let connection = JSONRPCConnection(readFD: pipes.appRead, writeFD: pipes.appWrite, generation: 1)
+        await connection.start()
+        try await Task.sleep(for: .milliseconds(150))  // reader waiting in poll(2)
+        close(pipes.appRead)
+        try await Task.sleep(for: .milliseconds(250))  // two poll ticks
+        #expect(await connection.closedBy == nil, "reader went back to the closed number")
+        let reply = Task { try await connection.request(.listPresets, timeout: .seconds(3)) }
+        var line = Data(), byte: UInt8 = 0
+        while byte != 0x0A {
+            var ready = pollfd(fd: pipes.engineRead, events: Int16(POLLIN), revents: 0)
+            guard poll(&ready, 1, 3000) == 1, read(pipes.engineRead, &byte, 1) == 1 else { break }
+            line.append(byte)
+        }
+        let request = try #require(try JSONSerialization.jsonObject(with: line) as? [String: Any])
+        let answer = Data(#"{"jsonrpc":"2.0","id":\#(request["id"] as! Int),"result":"ok"}"#.utf8 + [0x0A])
+        _ = answer.withUnsafeBytes { write(pipes.engineWrite, $0.baseAddress, $0.count) }
+        #expect(String(decoding: try await reply.value, as: UTF8.self) == #""ok""#)
+        await connection.close()
+    }
+
     /// The writer is stuck on a full pipe when the connection goes. Its fd must not be closed under it:
     /// a pipe opened right after (likely reusing the fd number) must never get the old writer's bytes.
     @Test func writeFDIsClosedOnlyAfterWriterEnds() async throws {
