@@ -5,6 +5,9 @@
 //! Provider text never reaches the app: an `error` event becomes `Delta::Error` with a short code
 //! only, so the app shows our own message (ADR-0001 §3, handler failure).
 
+#[cfg(unix)]
+pub mod claude_code;
+
 use crate::sse::{Sse, SseError};
 use serde::Deserialize;
 
