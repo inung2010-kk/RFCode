@@ -4,20 +4,27 @@ import Foundation
 /// `maxQueuedLines` lines / `maxQueuedBytes` bytes are handed out and not yet `release`d; past that
 /// the thread stops reading, so the engine's writes block instead of app memory growing.
 /// (`FileHandle.readabilityHandler` + an unbounded stream would grow without limit.)
+/// Waits with poll(2) in 100 ms ticks, so `stop` ends the thread even if the engine never writes or
+/// closes. With `closesFD` the fd is closed in deinit, i.e. only after the thread (it holds `self`) ended.
 package final class PipeReader: @unchecked Sendable {  // mutable state is guarded by `condition`
     package struct ReadFailed: Error { package let errno: Int32 }
 
-    private let fd: Int32
+    private let fd: Int32, closesFD: Bool
     private let maxLineBytes: Int, maxQueuedLines: Int, maxQueuedBytes: Int
     private let condition = NSCondition()
     private var queuedLines = 0, queuedBytes = 0, stopped = false
 
     package init(fd: Int32, maxLineBytes: Int = Limits.maxLineBytes,
-                 maxQueuedLines: Int = Limits.maxQueuedLines, maxQueuedBytes: Int = Limits.maxQueuedBytes) {
-        self.fd = fd
+                 maxQueuedLines: Int = Limits.maxQueuedLines, maxQueuedBytes: Int = Limits.maxQueuedBytes,
+                 closesFD: Bool = false) {
+        (self.fd, self.closesFD) = (fd, closesFD)
         self.maxLineBytes = maxLineBytes
         self.maxQueuedLines = maxQueuedLines
         self.maxQueuedBytes = maxQueuedBytes
+    }
+
+    deinit {
+        if closesFD { Darwin.close(fd) }
     }
 
     /// Starts the thread. Ends at EOF; throws `LineFramer.LineTooLong` or `ReadFailed`.
@@ -28,6 +35,9 @@ package final class PipeReader: @unchecked Sendable {  // mutable state is guard
             var framer = LineFramer(maxLineBytes: maxLineBytes)
             var buffer = [UInt8](repeating: 0, count: Limits.readChunkBytes)
             while true {
+                var ready = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+                if isStopped { return continuation.finish() }
+                if poll(&ready, 1, 100) == 0 { continue }  // EINTR / readable / hang-up: read(2) tells
                 let count = buffer.withUnsafeMutableBytes { read(fd, $0.baseAddress, $0.count) }
                 if count < 0 && errno == EINTR { continue }
                 if count < 0 { return continuation.finish(throwing: ReadFailed(errno: errno)) }
@@ -55,13 +65,15 @@ package final class PipeReader: @unchecked Sendable {  // mutable state is guard
         }
     }
 
-    /// The thread hands out nothing more. (It may still sit in read(2) until the writer closes.)
+    /// The thread hands out nothing more and ends within one poll tick.
     package func stop() {
         condition.withLock {
             stopped = true
             condition.signal()
         }
     }
+
+    private var isStopped: Bool { condition.withLock { stopped } }
 
     private func waitForRoom(adding bytes: Int) -> Bool {
         condition.withLock {

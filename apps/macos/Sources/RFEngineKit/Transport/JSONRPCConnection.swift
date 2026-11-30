@@ -48,6 +48,8 @@ extension NSLock {
 /// Ends on EOF, an over-long or malformed line, a write error, a full backlog or `close`: then every
 /// pending request fails, every responder goes dead and both streams finish. Never reused: restart =
 /// new object. Writes go through `LineWriter`, so the actor never blocks on the engine.
+/// Dropped without `close`, deinit stops both threads (GUARD #6 LOW-1); with `closesFDs` each fd is
+/// closed once its thread has ended (LOW-2).
 package actor JSONRPCConnection {
     package let generation: Int
     package nonisolated let notifications: AsyncStream<(IncomingNotification, Data?)>
@@ -64,12 +66,13 @@ package actor JSONRPCConnection {
     private var pending: [Int: (continuation: CheckedContinuation<Data, Error>, timer: Task<Void, Never>?)] = [:]
 
     /// `abandonResults`: raw JSON result sent for a responder dropped unanswered.
+    /// `closesFDs`: the connection owns both fds (S2b `EngineProcess`); otherwise the caller closes them.
     package init(readFD: Int32, writeFD: Int32, generation: Int, abandonResults: [IncomingMethod: Data] = [:],
-                 reader: PipeReader? = nil) {
-        writer = LineWriter(fd: writeFD)
+                 reader: PipeReader? = nil, closesFDs: Bool = false) {
+        writer = LineWriter(fd: writeFD, closesFD: closesFDs)
         self.generation = generation
         self.abandonResults = abandonResults
-        self.reader = reader ?? PipeReader(fd: readFD)
+        self.reader = reader ?? PipeReader(fd: readFD, closesFD: closesFDs)
         (notifications, notify) = AsyncStream.makeStream(bufferingPolicy: .bufferingOldest(Limits.maxQueuedLines))
         (requests, incoming) = AsyncStream.makeStream(bufferingPolicy: .bufferingOldest(Limits.maxQueuedRequests))
     }
@@ -77,17 +80,24 @@ package actor JSONRPCConnection {
     package func start() {
         writer.start { [weak self] failure in Task { await self?.close(.writeFailed(errno: failure)) } }
         let lines = reader.lines()
-        Task { [reader] in
+        Task { [weak self, reader] in  // weak: reading must not keep a dropped connection alive
             do {
                 for try await line in lines {
                     reader.release(line.count)
-                    guard receive(line) else { return }
+                    guard let connection = self, await connection.receive(line) else { return }
                 }
-                close(.engineTerminated)
+                await self?.close(.engineTerminated)
             } catch {
-                close(error is LineFramer.LineTooLong ? .lineTooLong : .engineTerminated)
+                await self?.close(error is LineFramer.LineTooLong ? .lineTooLong : .engineTerminated)
             }
         }
+    }
+
+    deinit {  // nothing can be pending here: a waiting request keeps the actor alive
+        reader.stop()
+        writer.stop()
+        notify.finish()
+        incoming.finish()
     }
 
     package func request(_ method: OutgoingMethod, _ params: some Encodable & Sendable = [String: String](),

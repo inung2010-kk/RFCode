@@ -3,15 +3,21 @@ import Foundation
 /// Writes queued lines on its own thread, so the connection actor never blocks in write(2) when
 /// the engine stops reading. The fd is made non-blocking and waited on with poll(2) in 100 ms ticks,
 /// so `stop` frees a writer stuck on a full pipe. At most `maxQueuedBytes` may wait.
+/// With `closesFD` the fd is closed in deinit, which only runs once the thread (it holds `self`) has
+/// ended: never closed under a running write, so a reused fd number is never written to.
 package final class LineWriter: @unchecked Sendable {  // mutable state is guarded by `condition`
-    private let fd: Int32, maxQueuedBytes: Int
+    private let fd: Int32, maxQueuedBytes: Int, closesFD: Bool
     private let condition = NSCondition()
     private var queue: [Data] = [], queuedBytes = 0, stopped = false
 
-    package init(fd: Int32, maxQueuedBytes: Int = Limits.maxQueuedWriteBytes) {
+    package init(fd: Int32, maxQueuedBytes: Int = Limits.maxQueuedWriteBytes, closesFD: Bool = false) {
         _ = fcntl(fd, F_SETNOSIGPIPE, 1)  // a dead engine gives EPIPE, not a SIGPIPE that kills the app
         _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK)
-        (self.fd, self.maxQueuedBytes) = (fd, maxQueuedBytes)
+        (self.fd, self.maxQueuedBytes, self.closesFD) = (fd, maxQueuedBytes, closesFD)
+    }
+
+    deinit {
+        if closesFD { Darwin.close(fd) }
     }
 
     /// Starts the thread. `onError(errno)` is called once if a write fails; the writer then stops.
