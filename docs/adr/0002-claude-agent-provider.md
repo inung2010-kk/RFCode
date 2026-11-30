@@ -197,7 +197,7 @@ claude -p --input-format stream-json --output-format stream-json --verbose
 1. ARCH: 이 ADR(PR #31 재작성).
 2. FORGE: `engine-rust/src/provider/claude_code/` — 탐지·검사·버전(§5), spawn·env(§2), 스트림 해석(§3), 브리지 하위 명령·소켓(§4), 취소·kill(§10), 오류(§7). T1~T10. #27 위에 쌓는다.
 3. FORGE2: Claude 쪽 작업 없음(TS 사이드카 종료, 개정 4). ADR 0003 Codex 먼저.
-4. SWIFT: Claude 로그인·키 입력 화면 제거, "감지됨/미설치" 상태 화면, §7 안내, VerifyBundle T12. #30 이후.
+4. SWIFT: Claude 전용 로그인·키 입력 화면 제거(기존 BYOK·OpenAI 호환 API 키 입력 화면은 유지), "감지됨/미설치" 상태 화면, §7 안내, VerifyBundle T12. #30 이후.
 5. PIXEL: 상태 화면·경로 지정·설치 안내 목업. 구독 문구 없음.
 6. BUILD: Helpers 목록 고정, 동봉 흔적 검사.
 7. GUARD: HIGH = 동봉 흔적, 권한 우회·전체 허용 플래그, 사용자 Claude 설정·자격 증명 접근.
