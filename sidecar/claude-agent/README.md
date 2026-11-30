@@ -9,6 +9,7 @@ Status: S1 scaffold only. No protocol, no `query()` call, no network.
 ## Rules
 - Exact versions in `package.json`, `bun.lock` committed, `bun install --frozen-lockfile --ignore-scripts`.
   `trustedDependencies` stays empty: no dependency runs install scripts.
+- `THIRD_PARTY_NOTICES.md` names the proprietary Anthropic parts (not MIT).
 - `THIRD_PARTY_LICENSES.md` is generated (`bun run licenses`); a test fails if it is stale.
 - Never: a real API call in tests, claude.ai/subscription login, `bypassPermissions`, a tool allowed without
   the Rust round trip, a key or provider text in logs or errors.

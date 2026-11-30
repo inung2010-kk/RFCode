@@ -34,3 +34,9 @@ describe("sidecar package pins", () => {
     expect(run.stdout.toString()).toBe(readFileSync(join(root, "THIRD_PARTY_LICENSES.md"), "utf8"));
   });
 });
+
+test("notices name the pinned SDK version as proprietary", () => {
+  const notices = readFileSync(join(root, "THIRD_PARTY_NOTICES.md"), "utf8");
+  expect(notices).toContain("Anthropic proprietary, not MIT");
+  expect(notices).toContain(`| \`@anthropic-ai/claude-agent-sdk\` | ${pkg.dependencies["@anthropic-ai/claude-agent-sdk"]} |`);
+});
