@@ -67,6 +67,21 @@ struct JSONRPCConnectionTests {
         await #expect(throws: ConnectionError.remote(code: -32602, message: "bad")) { try await reply.value }
     }
 
+    /// ADR-0001 T1: the connection records the most requests ever waiting at once; answers do not lower it.
+    @Test func peakPendingCountsRequestsWaitingAtOnce() async throws {
+        let engine = await FakeEngine()
+        #expect(await engine.connection.peakPending == 0)
+        let replies = (0..<3).map { _ in Task { try await engine.connection.request(.listPresets) } }
+        let ids = try (0..<3).map { _ in try engine.next()["id"] as! Int }
+        #expect(await engine.connection.peakPending == 3)
+        for id in ids { engine.send(#"{"jsonrpc":"2.0","id":\#(id),"result":1}"#) }
+        for reply in replies { _ = try await reply.value }
+        let later = Task { try await engine.connection.request(.listSessions) }
+        engine.send(#"{"jsonrpc":"2.0","id":\#(try engine.next()["id"] as! Int),"result":1}"#)
+        _ = try await later.value
+        #expect(await engine.connection.peakPending == 3)
+    }
+
     /// ADR-0001 amend 1: over the engine's in-flight cap a request gets -32001 "Server busy" at once.
     /// The app treats it as one failed request: no retry, the connection and other requests go on.
     @Test func serverBusyFailsOnlyThatRequestWithoutRetry() async throws {

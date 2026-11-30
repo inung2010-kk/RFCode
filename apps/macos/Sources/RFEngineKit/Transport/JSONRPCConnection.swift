@@ -54,6 +54,9 @@ package actor JSONRPCConnection {
     package nonisolated let requests: AsyncStream<IncomingRequest>
     package private(set) var droppedResponses = 0, unknownNotifications: [String: Int] = [:]
     package private(set) var closedBy: ConnectionError?
+    /// Most requests ever waiting for an answer at once on this connection (ADR-0001 T1: must stay
+    /// below the engine's in-flight cap of 32, or the extra ones get -32001).
+    package private(set) var peakPending = 0
 
     private let writer: LineWriter
     private let reader: PipeReader
@@ -104,6 +107,7 @@ package actor JSONRPCConnection {
                     Task { try? await Task.sleep(for: limit); if !Task.isCancelled { fail(id, ConnectionError.timeout) } }
                 }
                 pending[id] = (continuation, timer)
+                peakPending = max(peakPending, pending.count)
                 write(line)
             }
         } onCancel: {
