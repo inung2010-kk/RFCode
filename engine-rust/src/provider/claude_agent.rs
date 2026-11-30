@@ -13,6 +13,8 @@
 //! and shell-guard is ADR-0002's (ARCH). Until then `tool_use` blocks are skipped.
 //! [확인 필요] The exact event shapes are ADR-0002's to fix (ARCH); this follows the public docs.
 
+pub mod cli;
+
 use super::{Delta, StreamError, UNKNOWN};
 use serde::Deserialize;
 use serde_json::Value;
