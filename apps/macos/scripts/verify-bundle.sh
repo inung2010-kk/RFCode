@@ -11,6 +11,14 @@ FORBIDDEN=(com.apple.security.cs.allow-dyld-environment-variables
 
 ENGINE_ENTITLEMENTS="com.apple.security.cs.allow-jit"  # exact list; change with rf-engine.entitlements + GUARD
 APP_ENTITLEMENTS=""
+# Claude Agent helpers (ADR 0002 §8.2). Both or neither. The sidecar is ours; `claude` keeps Anthropic's
+# signature untouched (never re-signed), so its entitlements and Team ID are pinned here, exactly.
+SIDECAR_ENTITLEMENTS="com.apple.security.cs.allow-jit"
+CLAUDE_ENTITLEMENTS="com.apple.security.automation.apple-events com.apple.security.cs.allow-jit \
+com.apple.security.cs.allow-unsigned-executable-memory com.apple.security.cs.disable-library-validation \
+com.apple.security.device.audio-input"
+CLAUDE_TEAM="Q6L2SF6YDW"
+CLAUDE_IDENTIFIER="com.anthropic.claude-code"
 
 lint() {
     # Join `\` continuations, drop comments; then codesign may appear only in the one-line sign_inner
@@ -36,6 +44,8 @@ BUNDLE_ID="${BUNDLE_ID:-roadfinancial.co.kr.rfcode}"
 ARCH="${ARCH:-$(uname -m)}"
 PLIST="$APP/Contents/Info.plist"
 ENGINE="$APP/Contents/Helpers/rf-engine"
+SIDECAR="$APP/Contents/Helpers/rf-agent-sidecar"
+CLAUDE="$APP/Contents/Helpers/claude"
 
 [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$PLIST")" == "$BUNDLE_ID" ]] || fail "bundle ID"
 [[ "$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$PLIST")" == "14.0" ]] || fail "minimum macOS"
@@ -49,7 +59,20 @@ EXE="$APP/Contents/MacOS/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable
 [[ -z "$(find "$APP" -type l)" ]] || fail "symlink in bundle: $(find "$APP" -type l | head -1)"
 [[ " $(lipo -archs "$ENGINE") " == *" $ARCH "* ]] || fail "engine lacks $ARCH: $(lipo -archs "$ENGINE")"
 
-for code in "$ENGINE" "$APP"; do
+# Helpers: a regular, executable file of this arch, writable by its owner only.
+helper() {
+    [[ -f "$1" && ! -L "$1" ]] || fail "helper missing or a symlink: $1"
+    [[ -x "$1" ]] || fail "helper not executable: $1"
+    [[ -z "$(find "$1" -perm +022)" ]] || fail "helper writable by group or others: $1"
+    [[ " $(lipo -archs "$1") " == *" $ARCH "* ]] || fail "helper lacks $ARCH: $1"
+}
+AGENT=0
+if [[ -e "$SIDECAR" || -e "$CLAUDE" || -L "$SIDECAR" || -L "$CLAUDE" ]]; then
+    AGENT=1; helper "$SIDECAR"; helper "$CLAUDE"
+fi
+
+CODE=("$ENGINE"); [[ $AGENT == 1 ]] && CODE+=("$SIDECAR")
+for code in "${CODE[@]}" "$APP"; do
     codesign --verify --strict "$code" 2>&1 || fail "signature: $code"
     # Capture first: `codesign | grep -q` under pipefail fails when grep exits early (SIGPIPE).
     info="$(codesign -dv "$code" 2>&1)"
@@ -60,11 +83,22 @@ for code in "$ENGINE" "$APP"; do
     done
 done
 [[ "$(keys "$ENGINE")" == "$ENGINE_ENTITLEMENTS" ]] || fail "engine entitlements: $(keys "$ENGINE")"
+[[ $AGENT == 0 || "$(keys "$SIDECAR")" == "$SIDECAR_ENTITLEMENTS" ]] || fail "sidecar entitlements: $(keys "$SIDECAR")"
 [[ "$(keys "$APP")" == "$APP_ENTITLEMENTS" ]] || fail "app entitlements: $(keys "$APP")"
 
-# Nothing extra: Helpers = rf-engine, MacOS = the executable, no symlinks anywhere.
-[[ "$(ls -A "$APP/Contents/Helpers")" == "rf-engine" ]] || fail "unexpected file in Helpers: $(ls -A "$APP/Contents/Helpers" | tr '\n' ' ')"
+# Nothing extra: Helpers = rf-engine (+ claude, rf-agent-sidecar), MacOS = the executable, no symlinks anywhere.
+HELPERS="rf-engine"; [[ $AGENT == 1 ]] && HELPERS="claude rf-agent-sidecar rf-engine"
+[[ "$(ls -A "$APP/Contents/Helpers" | LC_ALL=C sort | tr '\n' ' ')" == "$HELPERS " ]] || fail "unexpected file in Helpers: $(ls -A "$APP/Contents/Helpers" | tr '\n' ' ')"
 [[ "$(ls -A "$APP/Contents/MacOS")" == "$(basename "$EXE")" ]] || fail "unexpected file in MacOS: $(ls -A "$APP/Contents/MacOS" | tr '\n' ' ')"
+# claude: Anthropic's signature, kept as shipped (checked last so the fixture tests reach the rest).
+if [[ $AGENT == 1 ]]; then
+    codesign --verify --strict "$CLAUDE" 2>&1 || fail "signature: $CLAUDE"
+    info="$(codesign -dv "$CLAUDE" 2>&1)"
+    grep -q '^CodeDirectory.*flags=.*runtime' <<<"$info" || fail "no hardened runtime: $CLAUDE"
+    [[ "$(keys "$CLAUDE")" == "$CLAUDE_ENTITLEMENTS" ]] || fail "claude entitlements: $(keys "$CLAUDE")"
+    grep -qx "Identifier=$CLAUDE_IDENTIFIER" <<<"$info" || fail "claude identifier: $(grep '^Identifier=' <<<"$info")"
+    grep -qx "TeamIdentifier=$CLAUDE_TEAM" <<<"$info" || fail "claude team: $(grep '^TeamIdentifier=' <<<"$info")"
+fi
 codesign --verify --strict --deep "$APP" 2>&1 || fail "nested signatures"
 lint "$(dirname "$0")/package-app.sh"
 echo "verify-bundle: ok"
