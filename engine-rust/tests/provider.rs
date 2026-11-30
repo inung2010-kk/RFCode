@@ -1,7 +1,9 @@
 // OpenAI Chat Completions stream decoding (RF-ENGINE-ARCH §3.6). Synthetic streams only: no network,
 // no real provider output copied. Each stream is also fed split at every byte, since sockets cut anywhere.
 
-use rf_engine::provider::{Delta, Stream, StreamError, MAX_EVENT_BYTES, MAX_TOOL_ARGS_BYTES};
+use rf_engine::provider::{
+    Delta, Stream, StreamError, ERROR_CODES, FINISH_REASONS, MAX_EVENT_BYTES, MAX_TOOL_ARGS_BYTES, UNKNOWN,
+};
 // SSE framing itself (cuts, CRLF, BOM, limits) is tested in tests/sse.rs.
 
 fn all(chunks: &[&[u8]]) -> (Vec<Delta>, Result<(), StreamError>) {
@@ -139,4 +141,51 @@ fn tool_call_limits() {
     assert!(MAX_TOOL_ARGS_BYTES == 2 * piece.len());
     let one_more = "data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"y\"}}]}}]}\n\n";
     assert_eq!(st.push(one_more.as_bytes()), Err(StreamError::ToolArgsTooLong));
+}
+
+fn error_of(code_json: &str) -> Vec<Delta> {
+    let s = format!("data: {{\"error\":{{\"message\":\"secret-message\",\"code\":{code_json}}}}}\n\n");
+    all(&[s.as_bytes()]).0
+}
+
+/// GUARD #23 MEDIUM-1 probe Q1 and its relatives: no provider text survives in `code`.
+#[test]
+fn error_code_is_from_our_list_or_a_fixed_value() {
+    let unknown = || vec![Delta::Error { code: Some(UNKNOWN.into()) }];
+    for leaky in [
+        r#"{"detail":"secret-token-abc /Users/x"}"#,
+        r#"["secret-token-abc","/Users/x"]"#,
+        r#""secret-token-abc /Users/x""#,
+        r#""rate_limit_exceeded secret""#,
+        r#""RATE_LIMIT_EXCEEDED""#,
+        r#""secret_code_123""#,
+        "true",
+        "-1",
+        "1.5",
+        "4290",
+        "99",
+    ] {
+        let d = error_of(leaky);
+        assert_eq!(d, unknown(), "code {leaky}");
+        assert!(!format!("{d:?}").contains("secret"), "code {leaky}");
+    }
+    for ok in ERROR_CODES {
+        assert_eq!(error_of(&format!("\"{ok}\"")), vec![Delta::Error { code: Some(ok.to_string()) }]);
+    }
+    assert_eq!(error_of("429"), vec![Delta::Error { code: Some("429".into()) }]);
+    assert_eq!(error_of("null"), vec![Delta::Error { code: None }]);
+    let no_code = "data: {\"error\":{\"message\":\"secret\"}}\n\n";
+    assert_eq!(all(&[no_code.as_bytes()]).0, vec![Delta::Error { code: None }]);
+}
+
+#[test]
+fn finish_reason_is_from_our_list_or_a_fixed_value() {
+    let fin = |r: &str| {
+        let s = format!("data: {{\"choices\":[{{\"index\":0,\"delta\":{{}},\"finish_reason\":\"{r}\"}}]}}\n\n");
+        all(&[s.as_bytes()]).0
+    };
+    for ok in FINISH_REASONS {
+        assert_eq!(fin(ok), vec![Delta::Finish(ok.to_string())]);
+    }
+    assert_eq!(fin("secret /Users/x"), vec![Delta::Finish(UNKNOWN.into())]);
 }
