@@ -1,4 +1,5 @@
 import SwiftUI
+import OSLog
 
 /// Settings tabs in PRD §5-5 S7 order. Contents arrive in later PRs.
 public enum SettingsTab: String, CaseIterable, Identifiable, Sendable {
@@ -7,6 +8,16 @@ public enum SettingsTab: String, CaseIterable, Identifiable, Sendable {
     public var id: String { rawValue }
     /// String Catalog key (English source text).
     public var titleKey: String { rawValue }
+
+    public var descriptionKey: String {
+        switch self {
+        case .connection: "Provider connections will be available in a future update."
+        case .models: "Model selection will be available after connecting a provider."
+        case .permissions: "Folder access controls will appear here when workspaces are available."
+        case .general: "App preferences will be available in a future update."
+        case .about: "RF Code is a native macOS workspace for coding with AI."
+        }
+    }
 
     public var systemImage: String {
         switch self {
@@ -20,16 +31,27 @@ public enum SettingsTab: String, CaseIterable, Identifiable, Sendable {
 }
 
 public struct SettingsView: View {
+    @State private var selection: SettingsTab = .connection
+    private static let logger = Logger(subsystem: "roadfinancial.co.kr.rfcode", category: "Settings")
+
     public init() {}
 
     public var body: some View {
-        TabView {
+        TabView(selection: $selection) {
             ForEach(SettingsTab.allCases) { tab in
-                ContentUnavailableView(LocalizedStringKey(tab.titleKey), systemImage: tab.systemImage)
+                ContentUnavailableView {
+                    Label(LocalizedStringKey(tab.titleKey), systemImage: tab.systemImage)
+                } description: {
+                    Text(LocalizedStringKey(tab.descriptionKey))
+                }
                     .tabItem { Label(LocalizedStringKey(tab.titleKey), systemImage: tab.systemImage) }
                     .tag(tab)
             }
         }
         .frame(width: 520, height: 360)
+        .onAppear { Self.logger.info("Settings appeared") }
+        .onChange(of: selection) { _, tab in
+            Self.logger.info("Selected settings tab: \(tab.rawValue, privacy: .public)")
+        }
     }
 }

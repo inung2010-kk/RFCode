@@ -10,7 +10,7 @@
   "CFBundleShortVersionString": "__VERSION__",
   "CFBundleVersion": "__BUILD__",
   "LSApplicationCategoryType": "public.app-category.developer-tools",
-  "LSMinimumSystemVersion": "14.0",
+  "LSMinimumSystemVersion": "27.0",
   "NSHighResolutionCapable": true,
   "NSHumanReadableCopyright": "Copyright (c) 2026 Road Financial. MIT License.",
   "NSPrincipalClass": "NSApplication"

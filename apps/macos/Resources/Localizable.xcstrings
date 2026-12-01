@@ -1,18 +1,26 @@
 {
-  "sourceLanguage" : "en",
-  "strings" : {
-    "About" : {},
-    "Connection" : {},
-    "General" : {},
-    "Models" : {},
-    "New Session" : {},
-    "No Sessions" : {},
-    "Open a Folder to Start" : {},
-    "Open Folder…" : {},
-    "Permissions" : {},
-    "RF Code works inside a folder you trust." : {},
-    "Session" : {},
-    "Stop Response" : {}
+  "sourceLanguage": "en",
+  "strings": {
+    "About": {},
+    "App preferences will be available in a future update.": {},
+    "Connection": {},
+    "Folder access controls will appear here when workspaces are available.": {},
+    "General": {},
+    "Model selection will be available after connecting a provider.": {},
+    "Models": {},
+    "New Session": {},
+    "No Sessions": {},
+    "Open Folder…": {},
+    "Open Settings (⌘,)": {},
+    "Open a Folder to Start": {},
+    "Permissions": {},
+    "Provider connections will be available in a future update.": {},
+    "RF Code is a native macOS workspace for coding with AI.": {},
+    "RF Code works inside a folder you trust.": {},
+    "Session": {},
+    "Sessions": {},
+    "Settings…": {},
+    "Stop Response": {}
   },
-  "version" : "1.0"
+  "version": "1.0"
 }

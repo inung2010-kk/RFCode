@@ -81,7 +81,7 @@ import Testing
 
     @Test func infoPlistIsChecked() throws {
         #expect(try verify(#"plutil -replace CFBundleIdentifier -string other "$A/Contents/Info.plist"; codesign -f -o runtime -s - "$A" 2>/dev/null"#) == "verify-bundle: bundle ID")
-        #expect(try verify(#"plutil -replace LSMinimumSystemVersion -string 13.0 "$A/Contents/Info.plist"; codesign -f -o runtime -s - "$A" 2>/dev/null"#) == "verify-bundle: minimum macOS")
+        #expect(try verify(#"plutil -replace LSMinimumSystemVersion -string 26.0 "$A/Contents/Info.plist"; codesign -f -o runtime -s - "$A" 2>/dev/null"#) == "verify-bundle: minimum macOS")
     }
 
     /// GUARD (가)·(나): entitlements are an exact allow-list, so a deep re-sign or an extra key fails.

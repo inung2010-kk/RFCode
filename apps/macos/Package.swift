@@ -4,7 +4,7 @@ import PackageDescription
 // RF Code macOS app. No external Swift packages (see apps/macos/README.md).
 let package = Package(
     name: "RFCode",
-    platforms: [.macOS(.v14)],
+    platforms: [.macOS("27.0")],
     products: [
         .executable(name: "RFCode", targets: ["RFCodeApp"]),
     ],
