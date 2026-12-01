@@ -1,6 +1,8 @@
 //! Claude Code provider (ADR-0002): drives the user's own installed `claude`. Nothing is bundled.
 
 pub mod detect;
+#[cfg(unix)]
+pub mod process;
 pub mod stream;
 
 /// §7 error codes the app shows its own text for. Never carries a path or the CLI's words.
