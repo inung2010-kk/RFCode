@@ -38,7 +38,7 @@ PLIST="$APP/Contents/Info.plist"
 ENGINE="$APP/Contents/Helpers/rf-engine"
 
 [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$PLIST")" == "$BUNDLE_ID" ]] || fail "bundle ID"
-[[ "$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$PLIST")" == "14.0" ]] || fail "minimum macOS"
+[[ "$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$PLIST")" == "27.0" ]] || fail "minimum macOS"
 ! grep -q '__[A-Z_]*__' "$PLIST" || fail "unreplaced placeholder in Info.plist"
 EXE="$APP/Contents/MacOS/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$PLIST")"
 [[ -f "$EXE" && -x "$EXE" ]] || fail "app executable"

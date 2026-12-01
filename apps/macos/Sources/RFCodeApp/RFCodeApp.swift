@@ -9,6 +9,8 @@ struct RFCodeApp: App {
         WindowGroup {
             MainWindowView()
         }
+        .defaultSize(width: 960, height: 640)
+        .windowToolbarStyle(.unified)
         .commands { RFCodeCommands() }
 
         Settings {
