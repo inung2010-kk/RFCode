@@ -7,7 +7,7 @@ import Testing
 /// Checks the consumer side of the Rust switch: handshake, errors, backpressure, EOF exit, restart.
 @Suite(.enabled(if: ProcessInfo.processInfo.environment["RF_ENGINE_BINARY"] != nil), .timeLimit(.minutes(1)))
 struct RealEngineConnectionTests {
-    /// One spawned engine: own pipes (no Foundation.Process, so every fd is closed exactly once).
+    /// One spawned engine: own pipes (no Foundation.Process, so every pipe end is released exactly once).
     /// GUARD #12 LOW: on every path (spawn failure, timeout, test failure) all pipe fds are closed
     /// and the child is reaped — deinit kills and waits for a child nobody waited for.
     final class Engine: @unchecked Sendable {  // `reaped`/`inputOpen` are guarded by `lock`
@@ -48,7 +48,7 @@ struct RealEngineConnectionTests {
             }
             pid = child
             (toEngine, fromEngine) = (input[1], output[0])
-            // JSONRPCConnection closes neither fd: input[1] is closed by endInput/deinit, output[0] by deinit.
+            // JSONRPCConnection closes neither fd: input[1] is released by endInput/deinit, output[0] by deinit.
             connection = JSONRPCConnection(readFD: output[0], writeFD: input[1], generation: generation)
             await connection.start()
         }
@@ -56,7 +56,17 @@ struct RealEngineConnectionTests {
         deinit {
             endInput()
             if !lock.withLock({ reaped }) { kill(pid, SIGKILL); var status: Int32 = 0; waitpid(pid, &status, 0) }
-            Darwin.close(fromEngine)  // child is gone, so the reader thread has had its EOF
+            release(fromEngine, O_RDONLY)  // child is gone, so the reader thread reads EOF
+        }
+
+        /// Gives up the pipe end without freeing its fd number: the number now points at /dev/null.
+        /// A plain close lets another suite's next pipe take the number while this connection's reader
+        /// or writer thread has not yet made its last read(2)/write(2) on it; that thread would then
+        /// read or write the other test's pipe (seen as a 30 s timeout in writeAfterEngineGone…).
+        private func release(_ fd: Int32, _ mode: Int32) {
+            let null = open("/dev/null", mode)
+            _ = dup2(null, fd)
+            Darwin.close(null)
         }
 
         /// Engine exit status, or nil if it did not exit within `seconds` (then it is killed and reaped).
@@ -72,9 +82,9 @@ struct RealEngineConnectionTests {
             return nil
         }
 
-        /// stdin EOF, the way the app ends a session. The writer fd is closed here (once) only.
+        /// stdin EOF, the way the app ends a session. The writer end is released here (once) only.
         func endInput() {
-            if lock.withLock({ defer { inputOpen = false }; return inputOpen }) { Darwin.close(toEngine) }
+            if lock.withLock({ defer { inputOpen = false }; return inputOpen }) { release(toEngine, O_WRONLY) }
         }
     }
 
