@@ -2,6 +2,12 @@ import Foundation
 import Testing
 @testable import RFEngineKit
 
+/// Every FakeEngine lives until the test process ends, so its pipe fds are never closed and reused.
+/// A finished test's reader thread can still sit in read(2) on its fd; once that number is reused by a
+/// later test's pipe, the stale thread steals that test's lines (it fails NoLine or hangs).
+private let retainedLock = NSLock()
+nonisolated(unsafe) private var retainedEngines: [FakeEngine] = []
+
 /// In-memory "engine": two pipes, no process. The test writes engine lines and reads app lines.
 final class FakeEngine: Sendable {
     let toApp = Pipe(), fromApp = Pipe()
@@ -12,6 +18,7 @@ final class FakeEngine: Sendable {
                                        writeFD: fromApp.fileHandleForWriting.fileDescriptor,
                                        generation: generation, abandonResults: abandon)
         await connection.start()
+        retainedLock.withLock { retainedEngines.append(self) }
     }
 
     func send(_ text: String) { toApp.fileHandleForWriting.write(Data((text + "\n").utf8)) }
@@ -28,14 +35,21 @@ final class FakeEngine: Sendable {
 
     /// Next line the app wrote, as a JSON object. Fails after 5 s without a byte (a missing reply
     /// must fail the test, not hang it — a blocked read(2) ignores Swift Testing's time limit).
-    func next() throws -> [String: Any] {
+    /// The wait runs on a thread of its own: blocking a cooperative-pool thread for up to 5 s starves the
+    /// connection actor that would write the line, once enough tests run in parallel (all fail NoLine).
+    func next() async throws -> [String: Any] {
         let fd = fromApp.fileHandleForReading.fileDescriptor
-        var line = Data(), byte: UInt8 = 0
-        while true {
-            var ready = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
-            guard poll(&ready, 1, 5000) == 1, read(fd, &byte, 1) == 1 else { throw NoLine() }
-            if byte == 0x0A { break }
-            line.append(byte)
+        let line: Data = try await withCheckedThrowingContinuation { done in
+            Thread {
+                var line = Data(), byte: UInt8 = 0
+                while true {
+                    var ready = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+                    guard poll(&ready, 1, 5000) == 1, read(fd, &byte, 1) == 1 else { return done.resume(throwing: NoLine()) }
+                    if byte == 0x0A { break }
+                    line.append(byte)
+                }
+                done.resume(returning: line)
+            }.start()
         }
         return try #require(try JSONSerialization.jsonObject(with: line) as? [String: Any])
     }
@@ -49,7 +63,8 @@ struct JSONRPCConnectionTests {
         let engine = await FakeEngine()
         let first = Task { try await engine.connection.request(.listPresets) }
         let second = Task { try await engine.connection.request(.listSessions) }
-        let a = try engine.next(), b = try engine.next()
+        let a = try await engine.next()
+        let b = try await engine.next()
         #expect(a["id"] as? Int != b["id"] as? Int && a["jsonrpc"] as? String == "2.0")
         for (request, value) in [(b, "B"), (a, "A")] {
             engine.send(#"{"jsonrpc":"2.0","id":\#(request["id"] as! Int),"result":"\#(value)\#(request["method"] as! String)"}"#)
@@ -62,7 +77,7 @@ struct JSONRPCConnectionTests {
     @Test func remoteErrorIsThrown() async throws {
         let engine = await FakeEngine()
         let reply = Task { try await engine.connection.request(.initialize) }
-        let id = try engine.next()["id"] as! Int
+        let id = try await engine.next()["id"] as! Int
         engine.send(#"{"jsonrpc":"2.0","id":\#(id),"error":{"code":-32602,"message":"bad"}}"#)
         await #expect(throws: ConnectionError.remote(code: -32602, message: "bad")) { try await reply.value }
     }
@@ -72,12 +87,13 @@ struct JSONRPCConnectionTests {
         let engine = await FakeEngine()
         #expect(await engine.connection.peakPending == 0)
         let replies = (0..<3).map { _ in Task { try await engine.connection.request(.listPresets) } }
-        let ids = try (0..<3).map { _ in try engine.next()["id"] as! Int }
+        var ids: [Int] = []
+        for _ in 0..<3 { ids.append(try await engine.next()["id"] as! Int) }
         #expect(await engine.connection.peakPending == 3)
         for id in ids { engine.send(#"{"jsonrpc":"2.0","id":\#(id),"result":1}"#) }
         for reply in replies { _ = try await reply.value }
         let later = Task { try await engine.connection.request(.listSessions) }
-        engine.send(#"{"jsonrpc":"2.0","id":\#(try engine.next()["id"] as! Int),"result":1}"#)
+        engine.send(#"{"jsonrpc":"2.0","id":\#(try await engine.next()["id"] as! Int),"result":1}"#)
         _ = try await later.value
         #expect(await engine.connection.peakPending == 3)
     }
@@ -87,15 +103,15 @@ struct JSONRPCConnectionTests {
     @Test func serverBusyFailsOnlyThatRequestWithoutRetry() async throws {
         let engine = await FakeEngine()
         let slow = Task { try await engine.connection.request(.listPresets) }
-        let slowID = try engine.next()["id"] as! Int
+        let slowID = try await engine.next()["id"] as! Int
         let refused = Task { try await engine.connection.request(.listSessions) }
-        let refusedID = try engine.next()["id"] as! Int
+        let refusedID = try await engine.next()["id"] as! Int
         engine.send(#"{"jsonrpc":"2.0","id":\#(refusedID),"error":{"code":-32001,"message":"Server busy"}}"#)
         await #expect(throws: ConnectionError.remote(code: -32001, message: "Server busy")) { try await refused.value }
         #expect(await engine.connection.closedBy == nil, "busy is not a reason to drop the engine")
         // The next line the app writes is a new request with a new id, not a resend of the refused one.
         let after = Task { try await engine.connection.request(.listSessions) }
-        let next = try engine.next()
+        let next = try await engine.next()
         #expect(next["method"] as? String == "_rf/listSessions" && next["id"] as? Int != refusedID)
         engine.send(#"{"jsonrpc":"2.0","id":\#(next["id"] as! Int),"result":"ok"}"#)
         engine.send(#"{"jsonrpc":"2.0","id":\#(slowID),"result":"done"}"#)
@@ -106,7 +122,7 @@ struct JSONRPCConnectionTests {
     @Test func timeoutThenLateResponseIsDroppedAndCounted() async throws {
         let engine = await FakeEngine()
         let reply = Task { try await engine.connection.request(.listPresets, timeout: .milliseconds(50)) }
-        let id = try engine.next()["id"] as! Int
+        let id = try await engine.next()["id"] as! Int
         _ = Task { try await Task.sleep(for: .seconds(5)); reply.cancel() }  // no timeout fired -> Cancellation, fails
         await #expect(throws: ConnectionError.timeout) { try await reply.value }
         engine.send(#"{"jsonrpc":"2.0","id":\#(id),"result":1}"#)
@@ -118,7 +134,7 @@ struct JSONRPCConnectionTests {
     @Test func cancellationFailsThePendingRequest() async throws {
         let engine = await FakeEngine()
         let task = Task { try await engine.connection.request(.prompt) }
-        _ = try engine.next()
+        _ = try await engine.next()
         task.cancel()
         await #expect(throws: CancellationError.self) { try await task.value }
     }
@@ -136,7 +152,7 @@ struct JSONRPCConnectionTests {
     @Test func incomingRequestAnsweredOnceAndUnknownGets32601() async throws {
         let engine = await FakeEngine()
         engine.send(#"{"jsonrpc":"2.0","id":7,"method":"fs/write_text_file","params":{}}"#)
-        let refusal = try engine.next()
+        let refusal = try await engine.next()
         #expect(refusal["id"] as? Int == 7 && (refusal["error"] as? [String: Any])?["code"] as? Int == -32601)
         engine.send(#"{"jsonrpc":"2.0","id":"p1","method":"session/request_permission","params":{"h":"abc"}}"#)
         var requests = engine.connection.requests.makeAsyncIterator()
@@ -144,7 +160,7 @@ struct JSONRPCConnectionTests {
         #expect(request.method == .requestPermission && request.params == Data(#"{"h":"abc"}"#.utf8))
         #expect(await request.responder.respond(["outcome": "ok"]))
         #expect(await !request.responder.respond(["outcome": "again"]))
-        let answer = try engine.next()
+        let answer = try await engine.next()
         #expect(answer["id"] as? String == "p1" && (answer["result"] as? [String: String]) == ["outcome": "ok"])
     }
 
@@ -153,7 +169,7 @@ struct JSONRPCConnectionTests {
         engine.send(#"{"jsonrpc":"2.0","id":5,"method":"session/request_permission"}"#)
         var requests = engine.connection.requests.makeAsyncIterator()
         _ = await requests.next()  // dropped unanswered
-        let answer = try engine.next()
+        let answer = try await engine.next()
         #expect(answer["id"] as? Int == 5 && (answer["result"] as? [String: String]) == ["outcome": "reject"])
     }
 
@@ -170,7 +186,7 @@ struct JSONRPCConnectionTests {
         var requests = engine.connection.requests.makeAsyncIterator()
         let held = try #require(await requests.next())
         let reply = Task { try await engine.connection.request(.prompt) }
-        _ = try engine.next()
+        _ = try await engine.next()
         switch cause {
         case "eof": engine.endOfFile()
         case "malformed": engine.send("{oops")
@@ -217,7 +233,7 @@ struct JSONRPCConnectionTests {
         let reply = Task { try await engine.connection.request(.prompt, ["p": String(repeating: "b", count: 1 << 20)]) }
         var received = 0
         for await _ in engine.connection.notifications { received += 1; if received == 1000 { break } }
-        let id = try engine.next()["id"] as! Int  // the 1 MB request arrived whole
+        let id = try await engine.next()["id"] as! Int  // the 1 MB request arrived whole
         engine.send(#"{"jsonrpc":"2.0","id":\#(id),"result":1}"#)
         #expect(try await reply.value == Data("1".utf8) && received == 1000)
     }
@@ -230,7 +246,9 @@ struct JSONRPCConnectionTests {
         var received = 0
         for await _ in engine.connection.notifications { received += 1 }
         #expect(await engine.connection.closedBy == .backlogFull && received == Limits.maxQueuedLines)
-        try? engine.toApp.fileHandleForReading.close()  // frees the background writer
+        // The fd is not closed to free the blocked background writer: the stopped PipeReader can still
+        // be in read(2) on it, and would then read the next test's pipe once that number is reused.
+        // The writer thread stays blocked until the test process ends.
     }
 
     @Test func unsentBytesOverTheCapCloseTheConnection() async throws {
