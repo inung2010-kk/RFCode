@@ -1,7 +1,7 @@
 # ADR 0003: 선택형 공급자 "ChatGPT 요금제(Codex)" — Sign in with ChatGPT + Codex app-server
 
 - 상태: 제안(ARCH, 2026-11-30). GUARD 검토 전. 작업지시서 RF-CODE-CODEX-OAUTH-WO의 ARCH 항목.
-- 기준: main `e000db7`. ADR 0001(Rust 엔진, env 허용 목록, 프로세스 그룹, 키체인 §5, 오류 원문 비누출)과 ADR 0002(PR #31, Helpers 동봉·VerifyBundle 목록)를 따른다.
+- 기준: main `e000db7`. ADR 0001(Rust 엔진, env 허용 목록, 프로세스 그룹, 키체인 §5, 오류 원문 비누출)을 따른다. 동봉·VerifyBundle 규칙은 이 문서 §8에 자체로 둔다(ADR 0002는 개정 3으로 동봉이 없어져 참조하지 않음).
 - 범위: OAuth·토큰 수명주기(엔진), app-server 구동·변환(엔진), 승인 연결, 앱↔엔진 계약 추가, 동봉. UI 문구·목업은 PIXEL, 화면 연결은 SWIFT.
 - 근거(공식, 2026-11-30 원문 `.md` 확인):
   - https://developers.openai.com/siwc/token-sharing-open-source (개요·대상)
@@ -12,7 +12,7 @@
 
 ## 1. 결정 요약
 
-1. 공급자 `chatgpt_plan`을 BYOK·Claude Agent와 나란히 둔다. 선택형이고 기본값이 아니다.
+1. 공급자 `chatgpt_plan`을 BYOK·Claude Code 공급자와 나란히 둔다. 선택형이고 기본값이 아니다.
 2. OAuth와 토큰은 엔진(Rust `auth/chatgpt`)만 다룬다. 앱(Swift)은 토큰을 보지 않는다. 앱은 브라우저 열기와 계정 목록 표시만 한다.
 3. 추론은 엔진이 `codex-app-server --listen stdio://`를 자식 프로세스로 띄우고 JSON-RPC(NDJSON)로 구동한다. 액세스 토큰은 `ACCESS_TOKEN` 환경변수로만 넘긴다.
 4. 도구 실행은 RF Code가 한다. Codex 내장 셸·패치·웹·MCP·하위 에이전트는 끄고, RF Code 도구를 `dynamicTools`로 준다(§6). 모든 실행은 기존 승인 UI·shell-guard 경로를 지난다.
@@ -96,11 +96,11 @@ SwiftUI 앱 ──stdio JSON-RPC(ACP + _rfcode/chatgpt/*)── rf-engine (Rust)
 
 ### 5.1 실행
 
-- 경로: `Contents/Helpers/codex-app-server`만(ADR 0002 §5와 같은 검사: 일반 파일, 링크 아님, 그룹·기타 쓰기 없음). PATH·사용자 설치 codex는 쓰지 않는다.
+- 경로: `Contents/Helpers/codex-app-server`만(spawn 전 검사: 일반 파일, 링크 아님, 그룹·기타 쓰기 없음, 해시가 §8.2 고정값과 같음). PATH·사용자 설치 codex는 쓰지 않는다.
 - argv(토큰 없음): `--listen stdio://` 와 `-c` 고정 목록:
   - 공식 provider: `model_provider="openai_chatgpt_plan"`, `…name="ChatGPT plan"`, `…base_url="https://api.openai.com/v1"`, `…env_key="ACCESS_TOKEN"`, `…wire_api="responses"`, `…requires_openai_auth=false`, `…supports_websockets=false`
   - 격리(§6): `features.shell_tool=false`, `features.unified_exec=false`, 패치 도구 끄기(config-reference에 키 없음, 이름 [확인 필요, T7]), `web_search="disabled"`, `features.multi_agent=false`, `mcp_servers={}`, `approval_policy="on-request"`, `sandbox_mode="read-only"`, `shell_environment_policy.inherit="none"`, `history.persistence="none"`([확인 필요, T7] config-reference에서 못 찾음)
-- env: `env_clear()` 후 ADR 0001 허용 목록 + `CODEX_HOME` + `ACCESS_TOKEN`. 다른 계정 토큰·Anthropic 키·`OPENAI_API_KEY`는 넣지 않는다.
+- env: `env_clear()` 후 ADR 0001 허용 목록 + `CODEX_HOME` + `ACCESS_TOKEN`. 로그 env(`RUST_LOG`, `RUST_BACKTRACE`, `CODEX_*` 중 `CODEX_HOME` 외)는 허용 목록에서 뺀다(자식이 토큰을 로그에 남길 여지 축소). 다른 계정 토큰·Anthropic 키·`OPENAI_API_KEY`는 넣지 않는다.
 - 프로세스 그룹, stdin/stdout pipe, stderr는 읽어서 버린다(길이만 진단). 종료: `shutdown` 요청 → 2초 → SIGTERM → 2초 → SIGKILL(ADR 0001 E9와 같은 계단).
 - 같은 Mac의 같은 사용자 프로세스는 자식 env를 읽을 수 있다(`ps eww`). 키체인도 같은 사용자 위협 모델이므로 수용한다. 다른 사용자는 읽지 못한다.
 
@@ -118,8 +118,13 @@ SwiftUI 앱 ──stdio JSON-RPC(ACP + _rfcode/chatgpt/*)── rf-engine (Rust)
 ### 5.4 토큰 갱신과 재시작 (직렬화)
 
 - 갱신 시점: `turn/start` 직전에 `access_exp - now < 10분`이면 갱신. 응답의 `earliest_refresh_at` 이전에는 갱신하지 않는다(그 사이 만료가 오면 [확인 필요, T9]). 턴 중에는 갱신하지 않는다(액세스 토큰 1시간, 10분 여유).
-- 직렬화(GUARD HIGH: 갱신 경합): 계정마다 (1) 엔진 안 `tokio::sync::Mutex` 와 (2) 프로세스 간 파일 잠금 `chatgpt/locks/<local_id>.lock`(`flock` 배타, 대기 10초). 순서: 잠금 획득 → 키체인 다시 읽기 → 이미 다른 쪽이 갱신해 `access_exp`가 충분하면 그 값을 쓰고 끝 → 아니면 `grant_type=refresh_token`(발급 `client_id`, `resource`) → 새 토큰을 키체인에 먼저 쓰고 → 잠금 해제 → 사용.
-- 키체인 쓰기 실패: 새 refresh 토큰은 메모리에만 있다. 이번 세션은 계속하되 앱에 `chatgpt_storage_failed`를 알리고, 다음 실행 때 재로그인이 필요할 수 있다고 표시한다.
+- 직렬화(GUARD HIGH: 갱신 경합): 계정마다 (1) 엔진 안 `tokio::sync::Mutex` 와 (2) 프로세스 간 파일 잠금 `chatgpt/locks/<local_id>.lock`(`flock` 배타, 대기 10초). 순서: 잠금 획득 → 키체인 다시 읽기 → 이미 다른 쪽이 갱신해 `access_exp`가 충분하면 그 값을 쓰고 끝 → 아니면 `grant_type=refresh_token`(발급 `client_id`, `resource`) → 새 토큰을 키체인에 먼저 쓰고 → 잠금 해제 → 사용. 세부 규칙은 아래 회전 확정 규칙.
+- 회전 확정 규칙(GUARD HIGH-1): 잠금 안에서 refresh 요청 **전에** `accounts.json`의 그 계정에 `refresh_state="in_flight"`를 원자적으로 쓴다. 이 표시 쓰기가 실패하면 요청하지 않는다(`chatgpt_storage_failed`, 옛 토큰 유지).
+  - 응답 → 키체인 쓰기 성공 → `refresh_state` 삭제 → 잠금 해제. 이때만 회전이 확정된다.
+  - 키체인 쓰기 실패: `refresh_state="pending"`으로 바꾼다. 이 프로세스는 새 토큰으로 진행 중 세션만 이어 가고, 턴 경계마다 잠금 안에서 키체인 쓰기를 다시 시도한다(성공 시 표시 삭제). 앱에 `chatgpt_storage_failed`.
+  - 다른 프로세스·다음 실행이 잠금을 잡았을 때 `in_flight`나 `pending`이 보이면 키체인의 옛 refresh 토큰을 **쓰지 않는다**. 표시를 남긴 프로세스가 살아 있으면(`pending`, 소유 pid·시작 시각 일치) 그 계정은 `chatgpt_storage_failed`로 멈추고, 아니면(`in_flight`는 잠금이 풀렸으니 소유자가 응답 처리 전에 죽은 것) 그 계정 토큰을 삭제하고 `chatgpt_signin_required`. 옛 토큰 재사용 → `refresh_token_reused` → 계정 삭제 경로가 생기지 않는다.
+  - pending 프로세스가 끝날 때까지 키체인 쓰기에 실패하면 종료 시 표시를 `in_flight`와 같은 처리 대상으로 남긴다(다음 실행 재로그인). 새 토큰을 0600 파일 등 다른 곳에 임시 저장하지 않는다.
+- 같은 잠금 안에서만 하는 쓰기: 갱신 저장, 재인가(로그인) 저장, `signOut`(§9). 갱신은 키체인에 쓰기 직전에 그 계정 레코드가 아직 있는지(로그아웃되지 않았는지) 다시 확인하고, 없으면 새 토큰을 버리고 폐기만 시도한다(토큰 부활 방지).
 - 갱신 오류: `invalid_grant`·`invalid_refresh_token`·`token_expired`·`refresh_token_expired`·`refresh_token_invalidated`·`refresh_token_reused` → 그 계정 토큰 삭제, `chatgpt_signin_required`. `invalid_client` → `chatgpt_client_invalid`(재등록 안내). 네트워크·5xx → 최대 3회 지수 백오프, 실패 시 `chatgpt_unavailable`(토큰 유지).
 - 재시작: 갱신 뒤 다음 턴 전에 app-server를 §5.1 순서로 끄고 새 `ACCESS_TOKEN`으로 다시 띄운 뒤 `initialize` → `thread/resume { threadId }`(같은 `CODEX_HOME`이라 기록이 이어진다, 공식 "Local thread history and thread/resume still work with store:false"). 턴 사이에만 하므로 대기 중 승인 요청은 없다.
 - 턴 중 `unauthorized`(만료·폐기): 턴을 `chatgpt_auth_expired`로 끝내고 위 갱신·재시작을 한다. 사용자 입력을 자동 재전송하지 않는다(도구 부작용 중복 방지).
@@ -128,7 +133,7 @@ SwiftUI 앱 ──stdio JSON-RPC(ACP + _rfcode/chatgpt/*)── rf-engine (Rust)
 
 ### 6.1 원칙
 
-- RF Code 밖에서 실행되는 도구가 없어야 한다. Codex의 승인 요청만 믿고 내장 셸을 켜 두면, `on-request` 정책에서 샌드박스 안 명령은 묻지 않고 실행된다(공식 approval 설명). 그래서 내장 실행 도구를 끄고 RF Code 도구를 `dynamicTools`로 준다. ADR 0002 §4(내장 도구 끔 + RF Code 도구만)와 같은 모양이다.
+- RF Code 밖에서 실행되는 도구가 없어야 한다. Codex의 승인 요청만 믿고 내장 셸을 켜 두면, `on-request` 정책에서 샌드박스 안 명령은 묻지 않고 실행된다(공식 approval 설명). 그래서 내장 실행 도구를 끄고 RF Code 도구를 `dynamicTools`로 준다. BYOK 공급자와 같은 도구 실행 경로(RF Code 도구 + 승인 UI + shell-guard)다.
 - `dynamicTools`(`thread/start`, 실험 API): 도구 정의는 기존 RF Code 도구 스키마에서 만든다. 이름은 Codex 예약 이름공간을 피해 `rfcode` 이름공간에 둔다. 호출은 `item/tool/call` 서버 요청으로 오고, 엔진은 이를 기존 도구 실행기(승인 UI → shell-guard → 실행)로 보낸 뒤 결과를 응답한다. 승인 거절은 `success:false`와 고정 문구로 돌려준다.
 - 이중 장치: 혹시 내장 실행이 남아 `item/commandExecution/requestApproval`·`item/fileChange/requestApproval`·`item/permissions/requestApproval`이 오면 항상 `decline`(권한은 빈 부분집합)으로 답하고 `tools_not_isolated` 진단을 1회 남긴다. 사용자에게 승인 창을 띄워 Codex 내장 실행을 허용하는 경로는 만들지 않는다. `acceptForSession`·`acceptWithExecpolicyAmendment`는 어떤 경우에도 보내지 않는다.
 - 시작 검사: `thread/start` 응답·첫 `item/started`에서 `commandExecution`·`fileChange`·`mcpToolCall`·`webSearch`·`collabToolCall` 항목이 보이면 턴을 중단하고 `tools_not_isolated`. 모의 app-server로 시험(T6), 실제 동작은 실계정 E2E에서만 닫힌다.
@@ -166,11 +171,11 @@ SwiftUI 앱 ──stdio JSON-RPC(ACP + _rfcode/chatgpt/*)── rf-engine (Rust)
 
 ### 8.2 규칙
 
-- ADR 0002 §8.2와 같다: 다시 서명하지 않고, 바깥 앱 서명이 봉인한다. VerifyBundle 목록에 추가: `codex-app-server` | Team ID `2DC432GLL2`, hardened runtime | 위 두 entitlements 정확히.
+- 다시 서명하지 않고 OpenAI 서명을 그대로 두며, 바깥 앱 서명이 봉인한다. VerifyBundle의 Helpers 목록(`rf-engine` + 이것)에 고정: `codex-app-server` | Team ID `2DC432GLL2`, hardened runtime | 위 두 entitlements 정확히.
 - 받는 방법: 빌드 스크립트가 GitHub 릴리스에서 고정 태그·파일 이름으로 받고 저장소에 고정한 SHA-256으로 검증한다. 저장소에 실행 파일을 커밋하지 않는다.
 - 라이선스: Apache-2.0. THIRD_PARTY_NOTICES에 LICENSE·NOTICE 전문, 버전·태그. 수정하지 않으므로 변경 고지 의무는 없다 [변호사 확인 권고].
-- 버전 올림: 태그·해시 변경 PR 1개. 버전 기록은 ADR 0002의 `agent-versions.json`에 `codex` 키로 합친다.
-- 크기: Claude Agent 동봉(§ADR 0002 8.1)에 더해 arm64 약 237 MB(압축 약 90 MB) 추가 [추정, DMG 실측은 FORGE2]. 아키텍처별 DMG 권고(ADR 0002 §8.4)가 여기서도 가장 큰 절감이다. 더 줄일 안은 §1.1 직접 구동.
+- 버전 올림: 태그·해시 변경 PR 1개. 버전 기록은 새 파일 `engine-rust/helpers.lock.json`(`codex-app-server`: 태그·파일 이름·SHA-256, 아키텍처별)에 둔다.
+- 크기: 현재 앱 대비 arm64 약 237 MB(압축 약 90 MB) 추가, Claude 쪽 동봉은 없음(ADR 0002 개정 3) [추정, DMG 실측은 FORGE2]. 가장 큰 절감은 아키텍처별 DMG(universal이면 x64분이 더해짐). 동봉 없이 사용자 설치 codex를 구동하는 안은 §1.1(CEO 결정 §14-3).
 
 ## 9. 앱↔엔진 계약 추가 (SWIFT·PIXEL 영향)
 
@@ -178,7 +183,7 @@ SwiftUI 앱 ──stdio JSON-RPC(ACP + _rfcode/chatgpt/*)── rf-engine (Rust)
   - `accounts/list` → `{accounts:[{localId,label,email,planEnabled,active}]}`
   - `login/start {localId?}` → 엔진이 `openUrl` 알림 후 결과를 `login/finished {localId}` 또는 오류 코드로 알림. `localId` 없으면 새 계정.
   - `login/cancel`, `accounts/setActive {localId}`, `accounts/rename {localId,label}`, `accounts/signOut {localId}` → `{remoteRevoked: bool}`
-- 로그아웃(공식 순서): 해당 계정 요청 중단 → 실행 중 app-server 종료 → `revocation_endpoint`(openid-configuration)에 refresh 토큰 폐기(form, `token_type_hint=refresh_token`, 발급 `client_id`), 네트워크·5xx는 3회 백오프 → 로컬 토큰 삭제 → `remoteRevoked=false`면 "원격 해제를 확인하지 못했습니다. ChatGPT 설정에서 앱 연결을 해제할 수 있습니다" 표시. 메타데이터·발급 `client_id`·host ID는 남긴다(같은 계정 재로그인 시 재사용, 공식).
+- 로그아웃(공식 순서, §5.4의 계정별 Mutex + flock 안에서 전부 수행. 다른 프로세스가 갱신 중이면 잠금을 기다린다): 해당 계정 요청 중단 → 실행 중 app-server 종료 → `revocation_endpoint`(openid-configuration)에 refresh 토큰 폐기(form, `token_type_hint=refresh_token`, 발급 `client_id`), 네트워크·5xx는 3회 백오프 → 로컬 토큰 삭제 → `remoteRevoked=false`면 "원격 해제를 확인하지 못했습니다. ChatGPT 설정에서 앱 연결을 해제할 수 있습니다" 표시. 메타데이터·발급 `client_id`·host ID는 남긴다(같은 계정 재로그인 시 재사용, 공식).
 - 버튼 문구 "Continue with ChatGPT"와 로고 사용은 UI/UX 가이드라인을 따른다(PIXEL). Claude 쪽 구독 문구 금지 원칙은 그대로다(ChatGPT 경로만 공식 공개 경로).
 
 ## 10. 대상 조건과 CEO 결정 (출시 게이트)
@@ -195,19 +200,19 @@ SwiftUI 앱 ──stdio JSON-RPC(ACP + _rfcode/chatgpt/*)── rf-engine (Rust)
 | T2 | 루프백: 127.0.0.1만, 한 번만, 5분 만료, 다른 경로 404 | 단위·통합 | FORGE |
 | T3 | `dynamic_agent_client`를 발급 ID로 저장하지 않음, 발급 ID 없는 콜백은 미완료 | 모의 서버 | FORGE |
 | T4 | ID 토큰: 잘못된 서명·iss·aud·exp·nonce·`alg:none`·HS256 거절 | 합성 JWKS | FORGE |
-| T5 | 갱신 경합: 두 엔진 프로세스가 동시에 갱신해도 refresh 요청 1회, 회전 토큰 재사용 0회 | 모의 서버가 `refresh_token_reused` 감시 | FORGE |
+| T5 | 갱신 경합: 두 엔진 프로세스가 동시에 갱신해도 refresh 요청 1회, 회전 토큰 재사용 0회. 추가: 키체인 쓰기 실패 주입(다른 프로세스가 옛 토큰으로 요청 0회), 응답 직후 프로세스 kill(`in_flight` 잔존 → 재로그인, 재사용 0회), 갱신 중 signOut(로그아웃 뒤 키체인 레코드 0건) | 모의 서버가 `refresh_token_reused` 감시, 키체인 계층 실패 주입 | FORGE |
 | T6 | 내장 도구 항목·승인 요청이 오면 decline·중단 | 모의 app-server | FORGE2 |
 | T7 | 패치 도구 끄기·`history.persistence` 키 이름이 v0.172.0에서 유효, 모르는 `-c` 키가 오류인지 무시인지 | 소스 태그 대조, 로그인 없이 `initialize`까지만 | FORGE2 |
 | T8 | 갱신 후 재시작 + `thread/resume`이 같은 스레드를 이어 감 | 모의 app-server | FORGE2 |
 | T9 | `earliest_refresh_at`과 만료 사이 경계 | 모의 서버 | FORGE |
-| T10 | 합성 토큰 문자열이 stdout·stderr·진단·argv에 0건 | 통합 | FORGE·FORGE2 |
+| T10 | 합성 토큰 문자열이 stdout·stderr·진단·argv에 0건, 모의 실행 후 계정 `CODEX_HOME` 전체(로그·sqlite·rollout 포함)에 `rfct_` 0건, 자식 env에 로그 변수 0건 | 통합 + 모의 app-server(토큰을 env로 받음) | FORGE·FORGE2 |
 | T11 | 계정 A 토큰이 계정 B 세션 env에 들어가지 않음 | 두 계정 모의 | FORGE2 |
 | T12 | `dynamicTools`가 실제 모델에 보이고 내장 셸이 꺼짐 | 실계정 E2E만(출시 전 CEO 결정) | — |
 | T13 | 키체인 접근 창(ad-hoc 서명 업데이트) | 개발 빌드 2회 | BUILD |
 
 ## 12. 결과와 위험
 
-- 좋은 점: 토큰이 엔진 밖(앱·디스크 평문·URL)에 나가지 않는다. 도구 실행 경로가 BYOK·Claude Agent와 같다.
+- 좋은 점: 토큰이 엔진 밖(앱·디스크 평문·URL)에 나가지 않는다. 도구 실행 경로가 BYOK와 같다.
 - 위험: `dynamicTools`·`experimentalApi`는 실험 API다. 버전 고정과 T6·T8 회귀 시험으로 막고, 바뀌면 버전 올림 PR에서 드러난다.
 - 위험: 앱 크기 추가(§8.2). 위험: Preview 제한(필드·도구 미지원, 사용량 공유)은 OpenAI 쪽 변경에 따른다.
 - 위험: T12가 실계정 없이 닫히지 않는다. 그 사이 §6.1 이중 장치와 시작 검사가 안전장치다.
