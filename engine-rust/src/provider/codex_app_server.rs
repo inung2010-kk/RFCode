@@ -1,8 +1,11 @@
 //! Codex app-server, step 1a (ADR-0003 §5.1): check and start the bundled `codex-app-server`, and
-//! move NDJSON objects in and out of it. Handshake, turns and approval answers come in step 1b.
+//! move NDJSON objects in and out of it. Handshake, turns and approval answers: `session`.
 //!
 //! The access token reaches the child only as `ACCESS_TOKEN` in its environment: never argv, never a
 //! line we write, never an error. Refresh, restart and `thread/resume` (§5.4, T8) come later.
+
+mod session;
+pub use session::{AppServer, BUILTIN_ITEMS, REQUEST_TIMEOUT};
 
 use crate::auth::chatgpt::Secret;
 use serde_json::Value;
