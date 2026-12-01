@@ -11,6 +11,8 @@ import Testing
         #expect(catalog["sourceLanguage"] as? String == "en")
         let strings = try #require(catalog["strings"] as? [String: Any])
         let keys = AppCommand.allCases.map(\.titleKey) + SettingsTab.allCases.map(\.titleKey)
+            + SettingsTab.allCases.map(\.descriptionKey)
+            + ["Sessions", "Settings…", "Open Settings (⌘,)"]
             + ["Session", "No Sessions", "Open a Folder to Start", "RF Code works inside a folder you trust."]
         #expect(Set(keys).subtracting(strings.keys).isEmpty, "missing: \(Set(keys).subtracting(strings.keys))")
     }
