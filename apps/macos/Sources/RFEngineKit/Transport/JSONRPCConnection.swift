@@ -206,7 +206,8 @@ package actor JSONRPCConnection {
         return closedBy == nil
     }
 
-    /// Queued for the writer thread; past `Limits.maxQueuedWriteBytes` unsent, the connection closes.
+    /// Queued for the writer thread; past the writer's cap (`maxQueuedWriteBytes`, default
+    /// `Limits.maxQueuedWriteBytes`) unsent, the connection closes.
     private func write(_ line: Data) {
         guard closedBy == nil else { return }
         if !writer.enqueue(line) { close(.backlogFull) }
