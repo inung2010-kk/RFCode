@@ -17,10 +17,16 @@
     "Provider connections will be available in a future update.": {},
     "RF Code is a native macOS workspace for coding with AI.": {},
     "RF Code works inside a folder you trust.": {},
+    "RF Code’s engine stopped unexpectedly.": {},
+    "Report Issue…": {},
+    "Restart Engine": {},
+    "Restarting the engine…": {},
     "Session": {},
     "Sessions": {},
     "Settings…": {},
-    "Stop Response": {}
+    "Stop Response": {},
+    "Unavailable until the engine restarts.": {},
+    "Your sessions are saved. Restart the engine to continue.": {}
   },
   "version": "1.0"
 }

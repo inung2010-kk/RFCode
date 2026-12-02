@@ -14,6 +14,8 @@ import Testing
             + SettingsTab.allCases.map(\.descriptionKey)
             + ["Sessions", "Settings…", "Open Settings (⌘,)"]
             + ["Session", "No Sessions", "Open a Folder to Start", "RF Code works inside a folder you trust."]
+            + ["RF Code’s engine stopped unexpectedly.", "Your sessions are saved. Restart the engine to continue.",
+               "Report Issue…", "Restart Engine", "Restarting the engine…", "Unavailable until the engine restarts."]
         #expect(Set(keys).subtracting(strings.keys).isEmpty, "missing: \(Set(keys).subtracting(strings.keys))")
     }
 }
