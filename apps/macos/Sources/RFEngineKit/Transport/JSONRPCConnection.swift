@@ -48,6 +48,8 @@ extension NSLock {
 /// Ends on EOF, an over-long or malformed line, a write error, a full backlog or `close`: then every
 /// pending request fails, every responder goes dead and both streams finish. Never reused: restart =
 /// new object. Writes go through `LineWriter`, so the actor never blocks on the engine.
+/// The fds stay the caller's. Close them only after `shutdown()` has returned: until then the reader
+/// or writer thread may still touch the fd numbers, which a new pipe could by then have reused.
 package actor JSONRPCConnection {
     package let generation: Int
     package nonisolated let notifications: AsyncStream<(IncomingNotification, Data?)>
@@ -80,17 +82,24 @@ package actor JSONRPCConnection {
     package func start() {
         writer.start { [weak self] failure in Task { await self?.close(.writeFailed(errno: failure)) } }
         let lines = reader.lines()
-        Task { [reader] in
+        Task { [weak self, reader] in  // weak: reading must not keep a dropped connection alive
             do {
                 for try await line in lines {
                     reader.release(line.count)
-                    guard receive(line) else { return }
+                    guard let connection = self, await connection.receive(line) else { return }
                 }
-                close(.engineTerminated)
+                await self?.close(.engineTerminated)
             } catch {
-                close(error is LineFramer.LineTooLong ? .lineTooLong : .engineTerminated)
+                await self?.close(error is LineFramer.LineTooLong ? .lineTooLong : .engineTerminated)
             }
         }
+    }
+
+    deinit {  // dropped without `shutdown`: still stop both threads (nothing is pending here)
+        reader.stop()
+        writer.stop()
+        notify.finish()
+        incoming.finish()
     }
 
     package func request(_ method: OutgoingMethod, _ params: some Encodable & Sendable = [String: String](),
@@ -129,6 +138,14 @@ package actor JSONRPCConnection {
         pending.removeAll()
         notify.finish()
         incoming.finish()
+    }
+
+    /// `close`, then wait until the reader and writer threads have ended. After this returns, neither
+    /// thread touches the fds again, so the owner may close them (S2b `EngineProcess`: always this way).
+    package func shutdown(_ reason: ConnectionError = .engineTerminated) async {
+        close(reason)
+        await reader.finished()
+        await writer.finished()
     }
 
     func reply(_ generation: Int, _ envelope: some Encodable) -> Bool {

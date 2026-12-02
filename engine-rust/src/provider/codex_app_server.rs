@@ -1,8 +1,6 @@
-//! Codex app-server, step 1a (ADR-0003 §5.1): check and start the bundled `codex-app-server`, and
-//! move NDJSON objects in and out of it. Handshake, turns and approval answers: `session`.
-//!
-//! The access token reaches the child only as `ACCESS_TOKEN` in its environment: never argv, never a
-//! line we write, never an error. Refresh, restart and `thread/resume` (§5.4, T8) come later.
+//! Codex app-server (ADR-0003 §5.1): check and start the bundled `codex-app-server`, move NDJSON
+//! objects in and out; turns are in `session`. The token reaches the child only as `ACCESS_TOKEN` in
+//! its env: never argv, a line we write, or an error. Refresh, restart and `thread/resume` (§5.4, T8) come later.
 
 mod session;
 pub use session::{AppServer, BUILTIN_ITEMS, REQUEST_TIMEOUT};
@@ -21,13 +19,11 @@ use std::time::{Duration, Instant};
 
 /// One NDJSON line from the child. A longer line ends the session.
 pub const MAX_LINE_BYTES: usize = 8 << 20;
-/// Each step of stop: stdin EOF, then SIGTERM to the group, then SIGKILL (§5.1, ADR-0001 E9).
+/// Wait between the steps of `Proc::stop` (§5.1, ADR-0001 E9).
 pub const STOP_STEP: Duration = Duration::from_secs(2);
-/// Variables kept from our own environment (RF-ENGINE-ARCH §2.4). Log switches (`RUST_LOG`,
-/// `RUST_BACKTRACE`, `CODEX_*`) and every other key are dropped.
+/// Kept from our env (RF-ENGINE-ARCH §2.4); log switches (`RUST_LOG`, `CODEX_*`) and all else drop.
 pub const ENV_ALLOW: &[&str] = &["HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL", "PATH", "SHELL"];
-/// `-c` overrides (§5.1). The patch-tool switch and `history.persistence` wait for T7 to confirm
-/// their names: an unknown key must not stop the child.
+/// `-c` overrides (§5.1). Patch-tool switch and `history.persistence` wait for T7 to confirm names.
 pub const CONFIG: &[&str] = &[
     r#"model_provider="openai_chatgpt_plan""#,
     r#"model_providers.openai_chatgpt_plan.name="ChatGPT plan""#,
@@ -62,10 +58,9 @@ impl AccessToken for Secret {
 pub enum Error {
     /// The file failed the check, the child did not start, exited, timed out, or broke the protocol.
     Unavailable,
-    /// A built-in tool item or approval request arrived (§6.1). The session is over.
+    /// A built-in tool item or approval request arrived (§6.1); the session is over.
     ToolsNotIsolated,
-    /// The turn ended `interrupted`.
-    Cancelled,
+    Cancelled, // the turn ended `interrupted`
     /// The turn ended `failed`: one of the §7 codes, or `unknown`.
     Turn(&'static str),
 }
@@ -89,11 +84,8 @@ pub fn check_exe(path: &Path, pinned: &[u8; 32]) -> Result<(), Error> {
     }
     let mut f = std::fs::File::open(path).map_err(|_| Error::Unavailable)?;
     let (mut h, mut buf) = (Sha256::new(), vec![0u8; 1 << 16]);
-    loop {
-        match f.read(&mut buf).map_err(|_| Error::Unavailable)? {
-            0 => break,
-            n => h.update(&buf[..n]),
-        }
+    while let n @ 1.. = f.read(&mut buf).map_err(|_| Error::Unavailable)? {
+        h.update(&buf[..n]);
     }
     if h.finalize().as_slice() != pinned {
         return Err(Error::Unavailable);
@@ -116,6 +108,7 @@ pub struct Proc {
     child: Child,
     stdin: Option<ChildStdin>,
     rx: Receiver<Value>,
+    stopped: bool,
 }
 
 impl Proc {
@@ -141,27 +134,21 @@ impl Proc {
         let (stdin, out, mut err) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
         // stderr may hold anything, the token included: read and drop it, never keep or log it.
         std::thread::spawn(move || err.as_mut().map(|e| std::io::copy(e, &mut std::io::sink())));
-        let (tx, rx) = mpsc::channel();
+        // Bounded: a child that writes faster than we read blocks on its pipe (GUARD3 L2).
+        let (tx, rx) = mpsc::sync_channel(64);
         std::thread::spawn(move || {
             let Some(out) = out else { return };
             let mut r = BufReader::new(out);
             loop {
                 let mut line = Vec::new();
-                match r.by_ref().take(MAX_LINE_BYTES as u64 + 1).read_until(b'\n', &mut line) {
-                    Ok(n) if n > 0 && line.len() <= MAX_LINE_BYTES => {}
-                    _ => return,
-                }
-                match serde_json::from_slice::<Value>(&line) {
-                    Ok(v) if v.is_object() => {
-                        if tx.send(v).is_err() {
-                            return;
-                        }
-                    }
-                    _ => return,
+                let n = r.by_ref().take(MAX_LINE_BYTES as u64 + 1).read_until(b'\n', &mut line).unwrap_or(0);
+                let v = serde_json::from_slice::<Value>(&line).ok().filter(|v| n > 0 && v.is_object());
+                if line.len() > MAX_LINE_BYTES || !v.is_some_and(|v| tx.send(v).is_ok()) {
+                    return;
                 }
             }
         });
-        Ok(Self { child, stdin, rx })
+        Ok(Self { child, stdin, rx, stopped: false })
     }
 
     pub fn send(&mut self, v: &Value) -> Result<(), Error> {
@@ -181,20 +168,21 @@ impl Proc {
         .ok_or(Error::Unavailable)
     }
 
-    /// Stdin EOF, `STOP_STEP`, SIGTERM to the group, `STOP_STEP`, SIGKILL.
+    /// Stdin EOF, `STOP_STEP`, SIGTERM to the group, `STOP_STEP` if the leader still runs, SIGKILL to
+    /// the group, even if the leader is gone: no grandchild keeps the token env (GUARD3 M1). Once only,
+    /// as the pgid may be reused after every member is gone.
     pub fn stop(&mut self) {
+        if std::mem::replace(&mut self.stopped, true) {
+            return;
+        }
         drop(self.stdin.take());
         let group = format!("-{}", self.child.id());
-        for sig in ["-TERM", "-KILL"] {
-            if wait(&mut self.child, STOP_STEP) {
-                return;
-            }
-            let _ = Command::new("/bin/kill")
-                .args([sig, "--", &group])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
+        let exited = wait(&mut self.child, STOP_STEP);
+        kill("-TERM", &group);
+        if !exited {
+            wait(&mut self.child, STOP_STEP);
         }
+        kill("-KILL", &group);
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
@@ -204,6 +192,10 @@ impl Drop for Proc {
     fn drop(&mut self) {
         self.stop();
     }
+}
+
+fn kill(sig: &str, group: &str) {
+    let _ = Command::new("/bin/kill").args([sig, "--", group]).stdout(Stdio::null()).stderr(Stdio::null()).status();
 }
 
 fn wait(child: &mut Child, d: Duration) -> bool {
