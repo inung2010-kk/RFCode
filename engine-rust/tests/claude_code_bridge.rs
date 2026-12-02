@@ -58,20 +58,28 @@ fn hook_says_deny_or_nothing_and_writes_the_ledger() {
     let key = new_key().unwrap();
     let b = Bridge::start(&d, key, no_ask(), APPROVE_TIMEOUT).unwrap();
     let e = child_env(&b.socket(), &hex(&key));
-    assert_eq!(hook(&e, &pre("t1", "Bash", json!({"command": "ls -la"}))), (0, String::new()));
-    assert_eq!(hook(&e, &pre("t2", "Read", json!({"file_path": "a.txt"}))), (0, String::new()));
-    let (code, out) = hook(&e, &pre("t3", "Bash", json!({"command": "x=$(id)"})));
+    assert_eq!(hook(&e, &pre("toolu_t1", "Bash", json!({"command": "ls -la"}))), (0, String::new()));
+    assert_eq!(hook(&e, &pre("toolu_t2", "Read", json!({"file_path": "a.txt"}))), (0, String::new()));
+    let (code, out) = hook(&e, &pre("toolu_t3", "Bash", json!({"command": "x=$(id)"})));
     assert_eq!(code, 0);
     assert!(deny_reason(&out).starts_with("an assignment in it runs a command"), "{out}");
-    let (code, out) = hook(&e, &pre("t4", "Bash", json!({})));
+    let (code, out) = hook(&e, &pre("toolu_t4", "Bash", json!({})));
     assert_eq!((code, deny_reason(&out).as_str()), (0, "there is no command"));
-    let (code, out) = hook(&e, &pre("t5", "PowerShell", json!({"command": "dir"})));
+    let (code, out) = hook(&e, &pre("toolu_t5", "PowerShell", json!({"command": "dir"})));
     assert_eq!((code, deny_reason(&out).as_str()), (0, "PowerShell is not available in RF Code"));
-    // §4.4: every hooked id passes, refused ones included; anything else is a bypass.
-    for id in ["t1", "t2", "t3", "t4", "t5"] {
-        assert_eq!(b.check_result(id), Ok(()), "{id}");
+    // §4.4: every hooked call passes once, refused ones included; anything else is a bypass.
+    let calls = [
+        ("toolu_t1", "Bash", json!({"command": "ls -la"})),
+        ("toolu_t2", "Read", json!({"file_path": "a.txt"})),
+        ("toolu_t3", "Bash", json!({"command": "x=$(id)"})),
+        ("toolu_t4", "Bash", json!({})),
+        ("toolu_t5", "PowerShell", json!({"command": "dir"})),
+    ];
+    for (id, tool, input) in &calls {
+        assert_eq!(b.check_result(id, tool, input), Ok(()), "{id}");
+        assert_eq!(b.check_result(id, tool, input), Err(Code::GuardBypassed), "{id} used up");
     }
-    assert_eq!(b.check_result("t6").unwrap_err(), Code::GuardBypassed);
+    assert_eq!(b.check_result("toolu_t6", "Bash", &json!({})).unwrap_err(), Code::GuardBypassed);
     assert_eq!(Code::GuardBypassed.code(), "guard_bypassed");
 }
 
@@ -80,7 +88,7 @@ fn any_doubt_blocks_with_exit_2_and_leaves_no_ledger_entry() {
     let d = dir("block");
     let key = new_key().unwrap();
     let b = Bridge::start(&d, key, no_ask(), APPROVE_TIMEOUT).unwrap();
-    let ok = pre("x", "Bash", json!({"command": "ls"}));
+    let ok = pre("toolu_x", "Bash", json!({"command": "ls"}));
     let mut wrong = key;
     wrong[31] ^= 1;
     let cases = [
@@ -90,14 +98,21 @@ fn any_doubt_blocks_with_exit_2_and_leaves_no_ledger_entry() {
         (child_env(&d.join("nope.sock"), &hex(&key)), ok.clone(), "no socket"),
         (child_env(&b.socket(), &hex(&key)), "not json".into(), "bad input"),
         (child_env(&b.socket(), &hex(&key)), pre("", "Bash", json!({"command": "ls"})), "empty id"),
-        (child_env(&b.socket(), &hex(&key)), pre("x", "Bash", json!("ls")), "input not an object"),
-        (child_env(&b.socket(), &hex(&key)), pre("x", "", json!({})), "empty tool name"),
-        (child_env(&b.socket(), &hex(&key)), pre(&"i".repeat(257), "Bash", json!({"command": "ls"})), "long id"),
+        (child_env(&b.socket(), &hex(&key)), pre("toolu_x", "Bash", json!("ls")), "input not an object"),
+        (child_env(&b.socket(), &hex(&key)), pre("toolu_x", "", json!({})), "empty tool name"),
+        (
+            child_env(&b.socket(), &hex(&key)),
+            pre(&format!("toolu_{}", "i".repeat(251)), "Bash", json!({"command": "ls"})),
+            "long id",
+        ),
+        (child_env(&b.socket(), &hex(&key)), pre("x1", "Bash", json!({"command": "ls"})), "no toolu_"),
+        (child_env(&b.socket(), &hex(&key)), pre("toolu_", "Bash", json!({"command": "ls"})), "only toolu_"),
+        (child_env(&b.socket(), &hex(&key)), pre("toolu_a-b", "Bash", json!({"command": "ls"})), "a dash"),
     ];
     for (e, input, why) in cases {
         assert_eq!(hook(&e, &input), (2, String::new()), "{why}");
     }
-    assert_eq!(b.check_result("x").unwrap_err(), Code::GuardBypassed);
+    assert_eq!(b.check_result("toolu_x", "Bash", &json!({"command": "ls"})).unwrap_err(), Code::GuardBypassed);
     // A bridge that is gone blocks too.
     let e = child_env(&b.socket(), &hex(&key));
     drop(b);

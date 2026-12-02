@@ -89,7 +89,8 @@ pub fn mcp_main(mut stdin: impl BufRead, mut stdout: impl Write) -> i32 {
 
 fn approve(args: &Value) -> Value {
     let input = &args["input"];
-    let req = json!({"kind": "approve", "tool_name": args["tool_name"], "tool_input": input});
+    // §4.5 rule 3: the id, when Claude Code gives one, pairs the question with the hooked call.
+    let req = json!({"kind": "approve", "tool_name": args["tool_name"], "tool_input": input, "tool_use_id": args["tool_use_id"]});
     let allowed = ask(req).is_some_and(|r| r["behavior"] == "allow");
     let decision = match allowed {
         true => json!({"behavior": "allow", "updatedInput": input}),
