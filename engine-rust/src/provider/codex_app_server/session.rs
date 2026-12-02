@@ -1,8 +1,8 @@
 //! Codex app-server, step 1b (ADR-0003 §5.2, §5.3, §6): handshake, `thread/start`, one turn at a
 //! time with agent text as `Delta::Text`, and fixed answers to server requests.
 //!
-//! Built-in tools are off by config. If one shows up anyway, or Codex asks to run a command, change
-//! a file or widen permissions, we decline and end the session (§6.1, T6). `rfcode` dynamic tools and
+//! Built-in tools are off by config. If any item outside `ALLOWED_ITEMS` shows up anyway, or Codex
+//! asks to run a command, change a file or widen permissions, we decline and end the session (§6.1, T6). `rfcode` dynamic tools and
 //! the approval UI round trip come later; until then every `item/tool/call` fails.
 
 use super::{Error, Proc};
@@ -14,8 +14,10 @@ use std::time::{Duration, Instant};
 
 /// Wait for a reply to `initialize` and `thread/start`.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
-/// Item types that mean Codex runs something outside RF Code (§6.1 start check).
-pub const BUILTIN_ITEMS: &[&str] = &["commandExecution", "fileChange", "mcpToolCall", "webSearch", "collabToolCall"];
+/// The only item types a turn may carry (§6.1, GUARD3 M2: allow, not deny, so a new built-in tool in
+/// a later Codex is stopped too). `dynamicToolCall` joins once `rfcode` tools are registered.
+pub const ALLOWED_ITEMS: &[&str] =
+    &["userMessage", "agentMessage", "reasoning", "plan", "contextCompaction", "hookPrompt"];
 
 /// `error.codexErrorInfo` (a string, or an object keyed by the variant) to a §7 code.
 fn turn_code(err: &Value) -> &'static str {
@@ -82,7 +84,7 @@ impl AppServer {
                         on(Delta::Text(d.to_owned()));
                     }
                 }
-                Some("item/started") if BUILTIN_ITEMS.iter().any(|t| p["item"]["type"] == *t) => {
+                Some("item/started" | "item/completed") if !ALLOWED_ITEMS.iter().any(|t| p["item"]["type"] == *t) => {
                     if let Some(t) = &turn_id {
                         let params = json!({"threadId": thread_id, "turnId": t});
                         let _ = self.send(&json!({"id": id + 1, "method": "turn/interrupt", "params": params}));
@@ -123,6 +125,8 @@ impl AppServer {
             "item/tool/requestUserInput" | "mcpServer/elicitation/request" => {
                 (json!({"result": {"action": "cancel"}}), false)
             }
+            // Legacy v1 approvals (`execCommandApproval`, `applyPatchApproval`) and any new one (GUARD3 L6).
+            m if m.ends_with("Approval") => (json!({"result": {"decision": "denied"}}), true),
             _ => (json!({"error": {"code": -32601, "message": "Method not found"}}), false),
         };
         reply["id"] = id.clone();

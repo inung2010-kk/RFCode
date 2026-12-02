@@ -34,9 +34,12 @@ fn end(status: &str, err: &str) -> String {
 #[test]
 fn handshake_then_text_deltas_and_nothing_else() {
     let s = format!(
-        "> {{\"method\":\"item/agentMessage/delta\",\"params\":{{\"delta\":\"Hel\"}}}}\n\
+        "> {{\"method\":\"item/started\",\"params\":{{\"item\":{{\"type\":\"reasoning\"}}}}}}\n\
+         > {{\"method\":\"item/started\",\"params\":{{\"item\":{{\"type\":\"agentMessage\"}}}}}}\n\
+         > {{\"method\":\"item/agentMessage/delta\",\"params\":{{\"delta\":\"Hel\"}}}}\n\
          > {{\"method\":\"item/reasoning/textDelta\",\"params\":{{\"delta\":\"x\"}}}}\n\
-         > {{\"method\":\"item/agentMessage/delta\",\"params\":{{\"delta\":\"lo\"}}}}\n{}",
+         > {{\"method\":\"item/agentMessage/delta\",\"params\":{{\"delta\":\"lo\"}}}}\n\
+         > {{\"method\":\"item/completed\",\"params\":{{\"item\":{{\"type\":\"agentMessage\"}}}}}}\n{}",
         end("completed", "")
     );
     let (text, r, exe) = run("ok", &s);
@@ -63,14 +66,18 @@ fn only_completed_is_success() {
 /// T6: a built-in tool item stops the turn; approval requests are declined and stop it too.
 #[test]
 fn t6_builtin_tools_are_declined_and_stop_the_session() {
-    let item = "> {\"method\":\"item/started\",\"params\":{\"item\":{\"type\":\"commandExecution\"}}}\n";
-    let (_, r, exe) = run("t6-item", item);
-    assert_eq!(r, Err(Error::ToolsNotIsolated));
-    assert!(file(&exe, "in").contains("\"method\":\"turn/interrupt\""));
+    for t in ["commandExecution", "collabAgentToolCall", "subAgentActivity", "imageView", "futureTool", ""] {
+        let item = format!("> {{\"method\":\"item/started\",\"params\":{{\"item\":{{\"type\":\"{t}\"}}}}}}\n");
+        let (_, r, exe) = run(&format!("t6-item-{t}"), &item);
+        assert_eq!(r, Err(Error::ToolsNotIsolated), "{t}");
+        assert!(file(&exe, "in").contains("\"method\":\"turn/interrupt\""), "{t}");
+    }
     for (n, m, want) in [
         ("cmd", "item/commandExecution/requestApproval", "{\"decision\":\"decline\"}"),
         ("file", "item/fileChange/requestApproval", "{\"decision\":\"decline\"}"),
         ("perm", "item/permissions/requestApproval", "{\"permissions\":{}}"),
+        ("v1exec", "execCommandApproval", "{\"decision\":\"denied\"}"),
+        ("v1patch", "applyPatchApproval", "{\"decision\":\"denied\"}"),
     ] {
         let (_, r, exe) = run(&format!("t6-{n}"), &format!("> {{\"id\":900,\"method\":\"{m}\",\"params\":{{}}}}\n"));
         assert_eq!(r, Err(Error::ToolsNotIsolated), "{m}");
