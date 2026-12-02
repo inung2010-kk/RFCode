@@ -14,6 +14,7 @@ import Testing
             + SettingsTab.allCases.map(\.descriptionKey)
             + ["Sessions", "Settings…", "Open Settings (⌘,)"]
             + ["Session", "No Sessions", "Open a Folder to Start", "RF Code works inside a folder you trust."]
+            + ShellStrings.keys
         #expect(Set(keys).subtracting(strings.keys).isEmpty, "missing: \(Set(keys).subtracting(strings.keys))")
     }
 }
