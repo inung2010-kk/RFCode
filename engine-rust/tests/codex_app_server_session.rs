@@ -7,6 +7,7 @@ use common::mock_codex::{file, leaks, parent_env, setup, Tok, TOKEN};
 use rf_engine::provider::codex_app_server::{AppServer, Error};
 use rf_engine::provider::Delta;
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 const HELLO: &str = "on initialize\n> {\"id\":{ID},\"result\":{}}\n\
     on thread/start\n> {\"id\":{ID},\"result\":{\"thread\":{\"id\":\"th_1\"}}}\n\
@@ -16,6 +17,7 @@ const HELLO: &str = "on initialize\n> {\"id\":{ID},\"result\":{}}\n\
 fn run(name: &str, script: &str) -> (Vec<String>, Result<(), Error>, PathBuf) {
     let (exe, pin, home) = setup(name, &format!("{HELLO}{script}"));
     let mut s = AppServer::start(&exe, &pin, &home, &Tok, parent_env()).unwrap();
+    s.set_turn_idle_timeout(Duration::from_secs(5)); // a missed stop fails, not hangs (GUARD3 L5)
     let th = s.thread_start("gpt-test", &home).unwrap();
     assert_eq!(th, "th_1");
     let mut text = Vec::new();
@@ -25,6 +27,10 @@ fn run(name: &str, script: &str) -> (Vec<String>, Result<(), Error>, PathBuf) {
     });
     s.shutdown();
     (text, r, exe)
+}
+
+fn item(method: &str, item: &str) -> String {
+    format!("> {{\"method\":\"item/{method}\",\"params\":{{\"item\":{item}}}}}\n")
 }
 
 fn end(status: &str, err: &str) -> String {
@@ -66,11 +72,16 @@ fn only_completed_is_success() {
 /// T6: a built-in tool item stops the turn; approval requests are declined and stop it too.
 #[test]
 fn t6_builtin_tools_are_declined_and_stop_the_session() {
-    for t in ["commandExecution", "collabAgentToolCall", "subAgentActivity", "imageView", "futureTool", ""] {
-        let item = format!("> {{\"method\":\"item/started\",\"params\":{{\"item\":{{\"type\":\"{t}\"}}}}}}\n");
-        let (_, r, exe) = run(&format!("t6-item-{t}"), &item);
-        assert_eq!(r, Err(Error::ToolsNotIsolated), "{t}");
-        assert!(file(&exe, "in").contains("\"method\":\"turn/interrupt\""), "{t}");
+    let types = ["commandExecution", "collabAgentToolCall", "subAgentActivity", "imageView", "imageGeneration"];
+    let mut items: Vec<String> =
+        types.iter().chain(&["futureTool", ""]).map(|t| format!("{{\"type\":\"{t}\"}}")).collect();
+    let dynamic = ["", ",\"namespace\":null", ",\"namespace\":\"RFCODE\"", ",\"namespace\":\"other\""];
+    items.extend(dynamic.map(|n| format!("{{\"type\":\"dynamicToolCall\"{n}}}")));
+    // GUARD3 L-C: `item/completed` alone must stop the turn as well as `item/started`.
+    for (i, (method, it)) in items.iter().flat_map(|it| [("started", it), ("completed", it)]).enumerate() {
+        let (_, r, exe) = run(&format!("t6-item-{i}"), &item(method, it));
+        assert_eq!(r, Err(Error::ToolsNotIsolated), "{method} {it}");
+        assert!(file(&exe, "in").contains("\"method\":\"turn/interrupt\""), "{method} {it}");
     }
     for (n, m, want) in [
         ("cmd", "item/commandExecution/requestApproval", "{\"decision\":\"decline\"}"),
@@ -78,6 +89,7 @@ fn t6_builtin_tools_are_declined_and_stop_the_session() {
         ("perm", "item/permissions/requestApproval", "{\"permissions\":{}}"),
         ("v1exec", "execCommandApproval", "{\"decision\":\"denied\"}"),
         ("v1patch", "applyPatchApproval", "{\"decision\":\"denied\"}"),
+        ("case", "item/future/requestAPPROVAL", "{\"decision\":\"denied\"}"), // GUARD3 L-E
     ] {
         let (_, r, exe) = run(&format!("t6-{n}"), &format!("> {{\"id\":900,\"method\":\"{m}\",\"params\":{{}}}}\n"));
         assert_eq!(r, Err(Error::ToolsNotIsolated), "{m}");
@@ -114,4 +126,46 @@ fn t10_child_text_never_reaches_an_error() {
     assert_eq!(e, Error::Turn("unknown"));
     assert_eq!(leaks(&format!("{e:?} {}", e.code())), 0);
     assert_eq!(leaks(&file(&exe, "in")), 0);
+}
+
+/// `dynamicToolCall` in the `rfcode` namespace passes; the turn ends normally.
+#[test]
+fn t6_rfcode_dynamic_tool_items_pass() {
+    let it = "{\"type\":\"dynamicToolCall\",\"namespace\":\"rfcode\"}";
+    let s = format!("{}{}{}", item("started", it), item("completed", it), end("completed", ""));
+    assert_eq!(run("t6-rfcode", &s).1, Ok(()));
+}
+
+/// GUARD3 L-D: a forbidden item before the turn (while waiting on `thread/start`, or inside its
+/// result) ends the session too.
+#[test]
+fn t6_items_outside_a_turn_are_checked() {
+    let early = "on initialize\n> {\"id\":{ID},\"result\":{}}\non thread/start\n\
+        > {\"method\":\"item/started\",\"params\":{\"item\":{\"type\":\"commandExecution\"}}}\n\
+        > {\"id\":{ID},\"result\":{\"thread\":{\"id\":\"th_1\"}}}\n";
+    let stored = "on initialize\n> {\"id\":{ID},\"result\":{}}\non thread/start\n\
+        > {\"id\":{ID},\"result\":{\"thread\":{\"id\":\"th_1\",\"turns\":[{\"items\":[{\"type\":\"imageView\"}]}]}}}\n";
+    for (name, script) in [("early", early), ("stored", stored)] {
+        let (exe, pin, home) = setup(&format!("t6-pre-{name}"), script);
+        let mut s = AppServer::start(&exe, &pin, &home, &Tok, parent_env()).unwrap();
+        assert_eq!(s.thread_start("gpt-test", &home), Err(Error::ToolsNotIsolated), "{name}");
+        assert_eq!(s.turn("th_1", "hi", &mut |_| {}), Err(Error::Unavailable), "{name}: still usable");
+        s.shutdown();
+    }
+}
+
+/// GUARD3 L5: a child that goes silent mid-turn ends the turn after the idle timeout.
+#[test]
+fn a_silent_turn_times_out() {
+    let (exe, pin, home) = setup("idle", &format!("{HELLO}hang\n"));
+    let mut s = AppServer::start(&exe, &pin, &home, &Tok, parent_env()).unwrap();
+    let th = s.thread_start("gpt-test", &home).unwrap();
+    s.set_turn_idle_timeout(Duration::from_millis(500));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let t = Instant::now();
+    // On a thread, so a missing timeout fails here instead of hanging the run.
+    std::thread::spawn(move || tx.send((s.turn(&th, "hi", &mut |_| {}), s)).unwrap());
+    let (r, s) = rx.recv_timeout(Duration::from_secs(5)).expect("turn did not time out");
+    assert_eq!(r, Err(Error::Unavailable), "{:?}", t.elapsed());
+    s.shutdown();
 }
