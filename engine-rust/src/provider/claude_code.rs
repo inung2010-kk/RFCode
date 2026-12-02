@@ -1,5 +1,9 @@
 //! Claude Code provider (ADR-0002): drives the user's own installed `claude`. Nothing is bundled.
 
+#[cfg(unix)]
+pub mod bridge;
+#[cfg(unix)]
+pub mod child;
 pub mod detect;
 #[cfg(unix)]
 pub mod process;
