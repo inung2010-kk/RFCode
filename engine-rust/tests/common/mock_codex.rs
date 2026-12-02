@@ -1,0 +1,97 @@
+//! A mock `codex-app-server` for ADR-0003 tests: a tiny binary compiled here. It never runs the real
+//! Codex or calls OpenAI. `<exe>.script` drives it: `on <method>` (or `on reply` for our answers)
+//! starts a block, `> <json>` writes a line with `{ID}` set to the incoming id, `hang` sleeps 30 s,
+//! `kid` starts a grandchild `sleep 300` and writes its pid to `<exe>.kid`. Argv and env go to
+//! `<exe>.env`, every line we write to `<exe>.in`.
+#![allow(dead_code)]
+
+use sha2::{Digest, Sha256};
+use std::ffi::OsString;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+const MOCK: &str = r#"
+use std::io::{BufRead, Write};
+fn main() {
+    let me = std::env::current_exe().unwrap();
+    let p = |e: &str| format!("{}.{e}", me.display());
+    let mut log = String::new();
+    for a in std::env::args().skip(1) { log += &format!("arg {a}\n"); }
+    for (k, v) in std::env::vars() { log += &format!("env {k}={v}\n"); }
+    std::fs::write(p("env"), log).unwrap();
+    let script = std::fs::read_to_string(p("script")).unwrap_or_default();
+    let mut seen = std::fs::File::create(p("in")).unwrap();
+    let mut out = std::io::stdout();
+    for line in std::io::stdin().lock().lines() {
+        let line = line.unwrap();
+        writeln!(seen, "{line}").unwrap();
+        let id: String = line.split("\"id\":").nth(1).unwrap_or("").chars().take_while(|c| c.is_ascii_digit()).collect();
+        let mut on = false;
+        for s in script.lines() {
+            if let Some(m) = s.strip_prefix("on ") {
+                on = if m == "reply" { !line.contains("\"method\"") } else { line.contains(&format!("\"method\":\"{m}\"")) };
+            } else if on && s == "kid" {
+                let k = std::process::Command::new("/bin/sleep").arg("300").stdout(std::process::Stdio::null()).spawn().unwrap();
+                std::fs::write(p("kid"), k.id().to_string()).unwrap();
+            } else if on && s == "hang" {
+                std::thread::sleep(std::time::Duration::from_secs(30));
+            } else if let (true, Some(j)) = (on, s.strip_prefix("> ")) {
+                writeln!(out, "{}", j.replace("{ID}", &id)).unwrap();
+                out.flush().unwrap();
+            }
+        }
+    }
+}
+"#;
+
+/// Synthetic only. T10 counts its `rfct_` prefix everywhere it must not be.
+pub const TOKEN: &str = "rfct_synthetic_access_token_0123456789";
+
+pub struct Tok;
+impl rf_engine::provider::codex_app_server::AccessToken for Tok {
+    fn expose(&self) -> &str {
+        TOKEN
+    }
+}
+
+fn mock_bin() -> &'static Path {
+    static BIN: OnceLock<PathBuf> = OnceLock::new();
+    BIN.get_or_init(|| {
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("mock-codex-src");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("mock.rs"), MOCK).unwrap();
+        let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".into());
+        let ok = std::process::Command::new(rustc).args(["-O", "-o", "mock", "mock.rs"]).current_dir(&dir).status();
+        assert!(ok.unwrap().success());
+        dir.join("mock")
+    })
+}
+
+/// A fresh mock with `script`: (exe, its pinned hash, a `CODEX_HOME`).
+pub fn setup(name: &str, script: &str) -> (PathBuf, [u8; 32], PathBuf) {
+    let d = fs::canonicalize(env!("CARGO_TARGET_TMPDIR")).unwrap().join(format!("cx-{name}"));
+    let _ = fs::remove_dir_all(&d);
+    fs::create_dir_all(d.join("home")).unwrap();
+    let exe = d.join("codex-app-server");
+    fs::copy(mock_bin(), &exe).unwrap();
+    fs::write(format!("{}.script", exe.display()), script).unwrap();
+    (exe.clone(), Sha256::digest(fs::read(&exe).unwrap()).into(), d.join("home"))
+}
+
+/// A parent env full of things the child must not get.
+pub fn parent_env() -> Vec<(OsString, OsString)> {
+    [("HOME", "/h"), ("PATH", "/usr/bin:/bin"), ("LANG", "a\nb"), ("RUST_LOG", "trace"), ("RUST_BACKTRACE", "1")]
+        .into_iter()
+        .chain([("CODEX_DEBUG", "1"), ("OPENAI_API_KEY", "sk-x"), ("ANTHROPIC_API_KEY", "x"), ("DYLD_X", "1")])
+        .map(|(k, v)| (k.into(), v.into()))
+        .collect()
+}
+
+pub fn file(exe: &Path, ext: &str) -> String {
+    fs::read_to_string(format!("{}.{ext}", exe.display())).unwrap_or_default()
+}
+/// How many times the token prefix shows up in `s`.
+pub fn leaks(s: &str) -> usize {
+    s.matches("rfct_").count()
+}

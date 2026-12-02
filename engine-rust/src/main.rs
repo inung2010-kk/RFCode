@@ -8,6 +8,17 @@ fn diag(msg: &str) {
 }
 
 fn main() {
+    // `claude` starts the engine again as its hook and permission bridge (ADR-0002 §4).
+    #[cfg(unix)]
+    {
+        use rf_engine::provider::claude_code::child;
+        let (stdin, stdout) = (std::io::stdin, std::io::stdout);
+        match std::env::args().nth(1).as_deref() {
+            Some("bridge-hook") => std::process::exit(child::hook_main(stdin().lock(), stdout(), std::io::stderr())),
+            Some("bridge-mcp") => std::process::exit(child::mcp_main(stdin().lock(), stdout().lock())),
+            _ => {}
+        }
+    }
     let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_time().build() else {
         diag("runtime start failed");
         std::process::exit(rf_engine::EXIT_PEER);

@@ -136,7 +136,12 @@ SwiftUI 앱 ──stdio JSON-RPC(ACP + _rfcode/chatgpt/*)── rf-engine (Rust)
 - RF Code 밖에서 실행되는 도구가 없어야 한다. Codex의 승인 요청만 믿고 내장 셸을 켜 두면, `on-request` 정책에서 샌드박스 안 명령은 묻지 않고 실행된다(공식 approval 설명). 그래서 내장 실행 도구를 끄고 RF Code 도구를 `dynamicTools`로 준다. BYOK 공급자와 같은 도구 실행 경로(RF Code 도구 + 승인 UI + shell-guard)다.
 - `dynamicTools`(`thread/start`, 실험 API): 도구 정의는 기존 RF Code 도구 스키마에서 만든다. 이름은 Codex 예약 이름공간을 피해 `rfcode` 이름공간에 둔다. 호출은 `item/tool/call` 서버 요청으로 오고, 엔진은 이를 기존 도구 실행기(승인 UI → shell-guard → 실행)로 보낸 뒤 결과를 응답한다. 승인 거절은 `success:false`와 고정 문구로 돌려준다.
 - 이중 장치: 혹시 내장 실행이 남아 `item/commandExecution/requestApproval`·`item/fileChange/requestApproval`·`item/permissions/requestApproval`이 오면 항상 `decline`(권한은 빈 부분집합)으로 답하고 `tools_not_isolated` 진단을 1회 남긴다. 사용자에게 승인 창을 띄워 Codex 내장 실행을 허용하는 경로는 만들지 않는다. `acceptForSession`·`acceptWithExecpolicyAmendment`는 어떤 경우에도 보내지 않는다.
-- 시작 검사: `thread/start` 응답·첫 `item/started`에서 `commandExecution`·`fileChange`·`mcpToolCall`·`webSearch`·`collabToolCall` 항목이 보이면 턴을 중단하고 `tools_not_isolated`. 모의 app-server로 시험(T6), 실제 동작은 실계정 E2E에서만 닫힌다.
+- 항목 검사(허용 목록, fail-closed): `thread/start` 응답과 **모든** `item/started`·`item/completed`의 `type`이 아래 허용 목록 밖이면 턴을 중단하고 `tools_not_isolated`. 금지 목록은 쓰지 않는다(버전을 올리며 생긴 새 항목도 막기 위해). 이름은 고정 버전 v0.172.0 소스(`codex-rs/app-server-protocol/src/protocol/v2/item.rs`의 `ThreadItemPayload`, `#[serde(tag = "type", rename_all = "camelCase")]`) 기준이다. 공개 문서 페이지의 `collabToolCall`은 실제 값 `collabAgentToolCall`과 다르므로 문서가 아니라 고정 소스를 따른다(GUARD3 #44 M2).
+  - 허용: `userMessage`, `agentMessage`, `reasoning`, `plan`, `contextCompaction`, `hookPrompt`, 그리고 `namespace`가 `rfcode`인 `dynamicToolCall`.
+  - 그 밖은 모두 거절. 참고로 v0.172.0에서 거절되는 항목: `commandExecution`, `fileChange`, `mcpToolCall`, `webSearch`, `collabAgentToolCall`, `subAgentActivity`, `imageView`(로컬 파일 읽기), `imageGeneration`, `sleep`, `enteredReviewMode`, `exitedReviewMode`, `functionCallOutput`, `rfcode` 외 이름공간의 `dynamicToolCall`.
+  - `functionCallOutput`이 `rfcode` 도구 결과를 나르는 데 쓰이는지 [확인 필요, T6·T12]. 쓰인다면 `namespace == "rfcode"`인 경우만 허용 목록에 더한다(ADR 수정 PR로).
+  - 허용 목록은 엔진 상수 하나에 두고, codex 버전을 올릴 때(§8.2) 새 버전의 `ThreadItemPayload`와 대조한다.
+  - 모의 app-server로 시험(T6), 실제 동작은 실계정 E2E에서만 닫힌다.
 
 ### 6.2 받아들이는 서버 요청
 
@@ -201,7 +206,7 @@ SwiftUI 앱 ──stdio JSON-RPC(ACP + _rfcode/chatgpt/*)── rf-engine (Rust)
 | T3 | `dynamic_agent_client`를 발급 ID로 저장하지 않음, 발급 ID 없는 콜백은 미완료 | 모의 서버 | FORGE |
 | T4 | ID 토큰: 잘못된 서명·iss·aud·exp·nonce·`alg:none`·HS256 거절 | 합성 JWKS | FORGE |
 | T5 | 갱신 경합: 두 엔진 프로세스가 동시에 갱신해도 refresh 요청 1회, 회전 토큰 재사용 0회. 추가: 키체인 쓰기 실패 주입(다른 프로세스가 옛 토큰으로 요청 0회), 응답 직후 프로세스 kill(`in_flight` 잔존 → 재로그인, 재사용 0회), 갱신 중 signOut(로그아웃 뒤 키체인 레코드 0건) | 모의 서버가 `refresh_token_reused` 감시, 키체인 계층 실패 주입 | FORGE |
-| T6 | 내장 도구 항목·승인 요청이 오면 decline·중단 | 모의 app-server | FORGE2 |
+| T6 | 내장 도구 항목·승인 요청이 오면 decline·중단. 항목은 `collabAgentToolCall`·`subAgentActivity`·`imageView`·`imageGeneration`·알 수 없는 타입(예: `futureTool`)·`rfcode` 외 이름공간 `dynamicToolCall`이 모두 `tools_not_isolated`, 허용 목록 항목은 통과 | 모의 app-server | FORGE2 |
 | T7 | 패치 도구 끄기·`history.persistence` 키 이름이 v0.172.0에서 유효, 모르는 `-c` 키가 오류인지 무시인지 | 소스 태그 대조, 로그인 없이 `initialize`까지만 | FORGE2 |
 | T8 | 갱신 후 재시작 + `thread/resume`이 같은 스레드를 이어 감 | 모의 app-server | FORGE2 |
 | T9 | `earliest_refresh_at`과 만료 사이 경계 | 모의 서버 | FORGE |
