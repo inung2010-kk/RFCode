@@ -1,8 +1,9 @@
 //! Codex app-server, step 1b (ADR-0003 §5.2, §5.3, §6): handshake, `thread/start`, one turn at a
 //! time with agent text as `Delta::Text`, and fixed answers to server requests.
 //!
-//! Built-in tools are off by config. If any item outside `ALLOWED_ITEMS` shows up anyway, or Codex
-//! asks to run a command, change a file or widen permissions, we decline and end the session (§6.1, T6). `rfcode` dynamic tools and
+//! Built-in tools are off by config. If any item outside `ALLOWED_ITEMS` (or a `dynamicToolCall`
+//! outside the `rfcode` namespace) shows up anyway, at any point, or Codex asks to run a command,
+//! change a file or widen permissions, we decline and end the session (§6.1, T6). `rfcode` tools and
 //! the approval UI round trip come later; until then every `item/tool/call` fails.
 
 use super::{Error, Proc};
@@ -14,10 +15,23 @@ use std::time::{Duration, Instant};
 
 /// Wait for a reply to `initialize` and `thread/start`.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+/// Default for how long a turn may go without any message from the child (GUARD3 L5).
+pub const TURN_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 /// The only item types a turn may carry (§6.1, GUARD3 M2: allow, not deny, so a new built-in tool in
-/// a later Codex is stopped too). `dynamicToolCall` joins once `rfcode` tools are registered.
+/// a later Codex is stopped too), plus `dynamicToolCall` whose `namespace` is exactly `rfcode`.
 pub const ALLOWED_ITEMS: &[&str] =
     &["userMessage", "agentMessage", "reasoning", "plan", "contextCompaction", "hookPrompt"];
+
+/// §6.1 check for one item.
+fn allowed(item: &Value) -> bool {
+    let t = &item["type"];
+    ALLOWED_ITEMS.iter().any(|a| t == *a) || (t == "dynamicToolCall" && item["namespace"] == "rfcode")
+}
+
+/// An `item/started` or `item/completed` notification carrying an item that is not allowed.
+fn forbidden(m: &Value) -> bool {
+    matches!(m["method"].as_str(), Some("item/started" | "item/completed")) && !allowed(&m["params"]["item"])
+}
 
 /// `error.codexErrorInfo` (a string, or an object keyed by the variant) to a §7 code.
 fn turn_code(err: &Value) -> &'static str {
@@ -35,6 +49,7 @@ pub struct AppServer {
     proc: Proc,
     next_id: u64,
     broken: bool,
+    turn_idle: Duration,
 }
 
 impl AppServer {
@@ -47,7 +62,7 @@ impl AppServer {
         parent_env: impl IntoIterator<Item = (OsString, OsString)>,
     ) -> Result<Self, Error> {
         let proc = Proc::spawn(exe, pinned, codex_home, token, parent_env)?;
-        let mut s = Self { proc, next_id: 1, broken: false };
+        let mut s = Self { proc, next_id: 1, broken: false, turn_idle: TURN_IDLE_TIMEOUT };
         let info = json!({"name": "RF Code", "title": "RF Code", "version": env!("CARGO_PKG_VERSION")});
         s.request("initialize", json!({"clientInfo": info, "capabilities": {"experimentalApi": true}}))?;
         s.send(&json!({"method": "initialized"}))?;
@@ -58,21 +73,32 @@ impl AppServer {
     pub fn thread_start(&mut self, model: &str, cwd: &Path) -> Result<String, Error> {
         let cwd = cwd.to_str().ok_or(Error::Unavailable)?;
         let r = self.request("thread/start", json!({"model": model, "cwd": cwd, "ephemeral": false}))?;
+        // §6.1 also covers items the thread already carries (GUARD3 L-D).
+        let turns = r["thread"]["turns"].as_array().map(Vec::as_slice).unwrap_or_default();
+        if turns.iter().flat_map(|t| t["items"].as_array().into_iter().flatten()).any(|i| !allowed(i)) {
+            return Err(self.fail(Error::ToolsNotIsolated));
+        }
         match r["thread"]["id"].as_str() {
             Some(id) if !id.is_empty() && id.len() <= 256 => Ok(id.to_owned()),
             _ => Err(self.fail(Error::Unavailable)),
         }
     }
 
+    /// Sets how long `turn` waits for any message before it gives up (default `TURN_IDLE_TIMEOUT`).
+    pub fn set_turn_idle_timeout(&mut self, d: Duration) {
+        self.turn_idle = d;
+    }
+
     /// One `turn/start` (§5.3): agent text goes to `on` as `Delta::Text`. `Ok` only for status
-    /// `completed`. After `ToolsNotIsolated` or `Unavailable` the server is no longer usable.
+    /// `completed`. No message for the idle timeout is `Unavailable`. After `ToolsNotIsolated` or
+    /// `Unavailable` the server is no longer usable.
     pub fn turn(&mut self, thread_id: &str, text: &str, on: &mut dyn FnMut(Delta)) -> Result<(), Error> {
         let id = self.begin()?;
         let input = json!([{"type": "text", "text": text}]);
         self.send(&json!({"id": id, "method": "turn/start", "params": {"threadId": thread_id, "input": input}}))?;
         let mut turn_id = None;
         loop {
-            let m = self.recv(None)?;
+            let m = self.recv(Some(self.turn_idle))?;
             let p = &m["params"];
             match m["method"].as_str() {
                 None if m["id"] == id => match m.get("result") {
@@ -84,7 +110,7 @@ impl AppServer {
                         on(Delta::Text(d.to_owned()));
                     }
                 }
-                Some("item/started" | "item/completed") if !ALLOWED_ITEMS.iter().any(|t| p["item"]["type"] == *t) => {
+                _ if forbidden(&m) => {
                     if let Some(t) = &turn_id {
                         let params = json!({"threadId": thread_id, "turnId": t});
                         let _ = self.send(&json!({"id": id + 1, "method": "turn/interrupt", "params": params}));
@@ -125,8 +151,9 @@ impl AppServer {
             "item/tool/requestUserInput" | "mcpServer/elicitation/request" => {
                 (json!({"result": {"action": "cancel"}}), false)
             }
-            // Legacy v1 approvals (`execCommandApproval`, `applyPatchApproval`) and any new one (GUARD3 L6).
-            m if m.ends_with("Approval") => (json!({"result": {"decision": "denied"}}), true),
+            // Legacy v1 approvals (`execCommandApproval`, `applyPatchApproval`) and any new one, in any
+            // letter case (GUARD3 L6, L-E).
+            m if m.to_ascii_lowercase().contains("approval") => (json!({"result": {"decision": "denied"}}), true),
             _ => (json!({"error": {"code": -32601, "message": "Method not found"}}), false),
         };
         reply["id"] = id.clone();
@@ -145,6 +172,9 @@ impl AppServer {
             let m = self.recv(Some(deadline.saturating_duration_since(Instant::now())))?;
             if m.get("method").is_none() && m["id"] == id {
                 return m.get("result").cloned().ok_or_else(|| self.fail(Error::Unavailable));
+            }
+            if forbidden(&m) {
+                return Err(self.fail(Error::ToolsNotIsolated));
             }
             self.answer(&m)?;
         }

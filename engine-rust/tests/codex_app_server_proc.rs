@@ -72,10 +72,12 @@ fn bad_lines_and_exit_end_the_stream() {
     assert_eq!(p.send(&json!({})), Err(Error::Unavailable), "stdin closed");
 }
 
-/// GUARD3 M1: whether the leader exits on stdin EOF or hangs, its grandchild does not outlive stop.
+/// GUARD3 M1, L-A: whether the leader exits on stdin EOF or hangs, and even if the grandchild
+/// ignores SIGTERM (so the last group SIGKILL is needed), nothing outlives stop.
 #[test]
 fn stop_ends_the_whole_group() {
-    for (name, script) in [("eof", "on ping\nkid\n"), ("hang", "on ping\nkid\nhang\n")] {
+    let cases = [("eof", "on ping\nkid\n"), ("hang", "on ping\nkid\nhang\n"), ("hard", "on ping\nkidhard\n")];
+    for (name, script) in cases {
         let (exe, pin, home) = setup(&format!("group-{name}"), script);
         let mut p = spawn(&exe, &pin, &home).unwrap();
         p.send(&json!({"method": "ping"})).unwrap();
@@ -87,7 +89,8 @@ fn stop_ends_the_whole_group() {
         drop(p);
         assert!(t.elapsed() < Duration::from_secs(15), "{name}: {:?}", t.elapsed());
         std::thread::sleep(Duration::from_millis(300)); // launchd reaps the orphan
-        let alive = std::process::Command::new("/bin/kill").args(["-0", &file(&exe, "kid")]).status().unwrap();
+        let mut kill0 = std::process::Command::new("/bin/kill");
+        let alive = kill0.args(["-0", &file(&exe, "kid")]).stderr(std::process::Stdio::null()).status().unwrap();
         assert!(!alive.success(), "{name}: grandchild alive after stop");
     }
 }
