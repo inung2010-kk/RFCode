@@ -105,14 +105,18 @@ claude -p --input-format stream-json --output-format stream-json --verbose
   1. 대상 키: `file_path`(Write·Edit·MultiEdit), `notebook_path`(NotebookEdit). 없거나 문자열이 아니거나 절대 경로가 아니면 deny.
   2. 경로 성분에 `..`이 있거나 NUL·제어 문자가 있으면 deny.
   3. 링크 해석(GUARD3 #55 M2). 성분의 "있음"은 링크를 따라가지 않는 `lstat`(Rust `symlink_metadata`)으로만 판정한다(`exists`·`metadata`·`canonicalize` 실패를 "없음"으로 쓰지 않는다. 끊어진 링크가 "없음"으로 보여 밖으로 쓰이기 때문).
-     - 파일 시스템 루트(`/`)부터 입력 경로의 성분을 하나씩 걷는다. 성분이 심볼릭 링크면 대상을 읽어 이어 붙이고 처음부터 다시 걷는다(링크 40회 넘으면 deny). 링크 대상이 없으면(끊어짐) 그 대상 경로로 계속 걷는다. 즉 쓰기가 실제로 갈 경로를 계산한다.
+     - 파일 시스템 루트(`/`)부터 입력 경로의 성분을 하나씩 걷는다. 성분이 심볼릭 링크면 대상을 읽어(`readlink`) 이어 붙이고 처음부터 다시 걷는다. 대상이 상대 경로면 **링크가 있는 폴더** 기준, 절대 경로면 루트 기준이다. 이어 붙인 뒤 생기는 `..`·`.`은 문자열로 접지 않고 그 단계에서 `lstat`으로 다시 걷는다(`link -> sublink/..`처럼 `sublink`가 링크면 문자열로 접은 경로와 실제 경로가 다르다. 입력 경로의 `..`은 2번에서 이미 deny, GUARD3 #55 L4)(링크 40회 넘으면 deny). 링크 대상이 없으면(끊어짐) 그 대상 경로로 계속 걷는다. 즉 쓰기가 실제로 갈 경로를 계산한다.
      - 걷기가 끝난 경로가 세션 작업 폴더(시작 때 `realpath`) **아래**가 아니면 deny. 비교는 성분 단위로 바이트가 같아야 한다. 대소문자만 다른 경로(`/p/WORK` 대 `/p/work`)는 밖으로 보고 deny한다(오탐이지만 안전 쪽이고, 대소문자를 구분하는 볼륨에서는 실제로 다른 폴더라서 무시하면 안 된다). 보호 이름(4번)은 반대로 대소문자를 무시해 더 넓게 막는다.
      - 대상(마지막 성분)이 `lstat`으로 일반 파일이고 링크 수(`nlink`)가 2 이상이면 deny(하드 링크로 밖 파일을 고치는 경로). 대상이 폴더·소켓·FIFO·장치면 deny.
      - `lstat`이 `ENOENT` 외의 오류(권한, `ENOTDIR`, `ELOOP`)면 deny.
-  4. 보호 이름(GUARD3 #55 M1). 3번 결과 경로의 작업 폴더 아래 부분에서, **깊이와 상관없이 어느 성분이든** 아래와 맞으면 deny. 비교는 성분마다 ASCII 대소문자를 무시한다(macOS 기본 APFS는 대소문자를 구분하지 않는데 `realpath`는 입력 대소문자를 그대로 돌려주므로 `.CLAUDE/settings.json`이 `.claude/settings.json`과 같은 파일이다). 유니코드 정규화(NFC/NFD) 차이도 같은 이름으로 본다(성분을 NFC로 바꾼 뒤 비교) [확인 필요: 비ASCII 보호 이름은 없으므로 ASCII 비교로 충분, T5b에서 확인].
-     - 성분 `.claude` → 그 아래 전부(설정에 allow 규칙·훅을 넣는 경로)
-     - 마지막 성분 `.mcp.json`
-     - 성분 `.git` 다음 `hooks` → 그 아래 전부, 성분 `.git` 다음 마지막 성분 `config` (하위 폴더의 저장소·서브모듈 `sub/.git/hooks`·`sub/.git/config` 포함)
+  4. 보호 이름(GUARD3 #55 M1·M3). 3번 결과 경로의 작업 폴더 아래 부분에서, **깊이와 상관없이 어느 성분이든** 아래 이름과 맞으면 deny. macOS 기본 APFS는 이름을 **유니코드** 대소문자 접기로 비교하고 `realpath`는 입력 글자를 그대로 돌려주므로, `.CLAUDE`뿐 아니라 `.git/hoo\u212As`(KELVIN SIGN)·`.mcp.j\u017fon`(long s)도 보호 파일과 같은 파일이다. 의존성 없이 다음 규칙으로 맞춘다.
+     - ASCII 글자는 대소문자를 무시하고 비교한다.
+     - ASCII가 아닌 글자 하나는 **ASCII 영문자(a–z) 1~3개 아무것과도 맞는 자리**로 본다(유니코드 full case folding의 최대 확장이 3글자. 예: `\u212A`→`k`, `\u017f`→`s`, `\ufb01`→`fi`이라 `con\ufb01g`도 `config`로 본다). 이 규칙으로 보호 이름과 맞을 수 있으면 deny한다. 보호 이름의 `.`은 비ASCII 자리와 맞지 않으므로 한글 같은 일반 비ASCII 이름은 `.git` 바로 아래(`hooks`·`config` 자리)에서만 막히는 오탐이 생기고, 안전 쪽이라 수용한다.
+     - 유니코드 정규화(NFC/NFD) 차이도 위 자리 규칙이 덮는다(결합 문자도 ASCII가 아닌 글자로 센다).
+     - 보호 이름:
+       - 성분 `.claude` → 그 아래 전부(설정에 allow 규칙·훅을 넣는 경로)
+       - 마지막 성분 `.mcp.json`
+       - 성분 `.git` 다음 `hooks` → 그 아래 전부, 성분 `.git` 다음 마지막 성분 `config` (하위 폴더의 저장소·서브모듈 `sub/.git/hooks`·`sub/.git/config` 포함)
      - `CLAUDE.md` 같은 일반 문서는 막지 않는다. 이 목록은 Claude Code 권한과 git이 즉시 실행하는 경로만 다룬다(완전하지 않음, §12).
   5. 검사와 실제 쓰기 사이의 경쟁(TOCTOU)은 남는다(§12). 같은 턴의 다른 도구가 링크를 바꾸는 경우뿐이고, 그 도구도 이 검사를 거친다.
 - 작업 폴더 **안** 쓰기는 사용자 allow 규칙(예: `Edit(**)`)이 있으면 사람에게 묻지 않고 실행될 수 있다. 사용자가 자기 Claude Code에 직접 둔 규칙이므로 수용한다(§12). 엔진은 `tool_use`를 도구 카드로 모두 표시하므로 "모든 쓰기를 보여 준다"는 지키고, "모든 쓰기를 묻는다"는 약속하지 않는다.
@@ -216,7 +220,7 @@ claude -p --input-format stream-json --output-format stream-json --verbose
 | T3 | argv가 §3.1과 정확히 같음, 금지 플래그 0건 | 픽스처가 argv 기록 | FORGE |
 | T4 | 녹화 스트림 재생: 텍스트·도구·재시도·결과·모르는 type | 합성 녹화 파일 | FORGE |
 | T5 | 우리 훅 deny 우선순위, 관리형 설정이 훅을 끄는 경우 | 공식 문서 대조(없으면 미확인 유지), 대조 장부는 픽스처 | ARCH·FORGE |
-| T5b | 쓰기 경로 검사(§4.2): 밖 절대경로·`..`·상대경로·심볼릭 링크 탈출·하드 링크·`.claude/`·`.mcp.json`·`.git/hooks` → deny, 안쪽 일반 파일 → 결정 없음. #55 추가: `.CLAUDE/settings.json`·`.Git/hooks/pre-commit`·`sub/.git/config`·`sub/.claude/settings.json` → deny, 끊어진 링크 대상(대상이 밖) → deny, 상위 폴더 성분이 끊어진 링크(대상이 밖) → deny, 끊어진 링크 대상이 안쪽 → 결정 없음, 링크 순환 → deny | 임시 작업 폴더 픽스처(대소문자 구분 안 하는 기본 볼륨에서) | FORGE |
+| T5b | 쓰기 경로 검사(§4.2): 밖 절대경로·`..`·상대경로·심볼릭 링크 탈출·하드 링크·`.claude/`·`.mcp.json`·`.git/hooks` → deny, 안쪽 일반 파일 → 결정 없음. #55 추가: `.CLAUDE/settings.json`·`.Git/hooks/pre-commit`·`sub/.git/config`·`sub/.claude/settings.json` → deny, #55 M3: `.git/hoo\u212As/pre-commit`·`.git/hook\u017f/x`·`.mcp.j\u017fon`·`.git/con\ufb01g` → deny, `보고서.md`·`설정/config.txt` 같은 일반 비ASCII 이름 → 결정 없음, `.git/설정` → deny(수용한 오탐), L4: 상대 링크 대상(`a -> ../b`)·`link -> sublink/..`(sublink가 밖을 가리키는 링크) 기준 폴더 확인, 끊어진 링크 대상(대상이 밖) → deny, 상위 폴더 성분이 끊어진 링크(대상이 밖) → deny, 끊어진 링크 대상이 안쪽 → 결정 없음, 링크 순환 → deny | 임시 작업 폴더 픽스처(대소문자 구분 안 하는 기본 볼륨에서) | FORGE |
 | T7b | 결속(§4.5): 재기록 deny, 지문 불일치 `tool_result` → `guard_bypassed`, 같은 id 두 번째 `tool_result` → `guard_bypassed`, 짝 없는 approve·`mcp__rfcode__*` approve → 사람에게 묻지 않고 deny, 장부 상한, shell-guard 보조 규칙 | 픽스처가 키를 가진 가짜 클라이언트로 소켓에 직접 접속 | FORGE |
 | T6 | 승인 왕복: 허용·거절·시간 초과·앱 끊김, `updatedPermissions` 0건 | 픽스처가 `bridge-mcp`를 실제로 띄움 | FORGE |
 | T7 | `guard_bypassed`: 훅 기록 없는 `tool_result` → 취소 | 픽스처 | FORGE |
