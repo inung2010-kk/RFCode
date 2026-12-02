@@ -1,7 +1,8 @@
 //! A mock `codex-app-server` for ADR-0003 tests: a tiny binary compiled here. It never runs the real
 //! Codex or calls OpenAI. `<exe>.script` drives it: `on <method>` (or `on reply` for our answers)
-//! starts a block, `> <json>` writes a line with `{ID}` set to the incoming id, `hang` sleeps 30 s.
-//! It records argv and env in `<exe>.env` and every line we write in `<exe>.in`.
+//! starts a block, `> <json>` writes a line with `{ID}` set to the incoming id, `hang` sleeps 30 s,
+//! `kid` starts a grandchild `sleep 300` and writes its pid to `<exe>.kid`. Argv and env go to
+//! `<exe>.env`, every line we write to `<exe>.in`.
 #![allow(dead_code)]
 
 use sha2::{Digest, Sha256};
@@ -30,6 +31,9 @@ fn main() {
         for s in script.lines() {
             if let Some(m) = s.strip_prefix("on ") {
                 on = if m == "reply" { !line.contains("\"method\"") } else { line.contains(&format!("\"method\":\"{m}\"")) };
+            } else if on && s == "kid" {
+                let k = std::process::Command::new("/bin/sleep").arg("300").stdout(std::process::Stdio::null()).spawn().unwrap();
+                std::fs::write(p("kid"), k.id().to_string()).unwrap();
             } else if on && s == "hang" {
                 std::thread::sleep(std::time::Duration::from_secs(30));
             } else if let (true, Some(j)) = (on, s.strip_prefix("> ")) {
@@ -87,7 +91,6 @@ pub fn parent_env() -> Vec<(OsString, OsString)> {
 pub fn file(exe: &Path, ext: &str) -> String {
     fs::read_to_string(format!("{}.{ext}", exe.display())).unwrap_or_default()
 }
-
 /// How many times the token prefix shows up in `s`.
 pub fn leaks(s: &str) -> usize {
     s.matches("rfct_").count()

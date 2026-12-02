@@ -24,22 +24,18 @@ fn t10_token_only_in_env_and_no_log_variables() {
     let env = file(&exe, "env");
     let mut got: Vec<&str> = env.lines().filter(|l| !l.starts_with("env __CF")).collect();
     got.sort();
-    let mut want: Vec<String> = vec!["arg --listen".into(), "arg stdio://".into()];
-    for c in CONFIG {
-        want.extend(["arg -c".to_owned(), format!("arg {c}")]);
-    }
+    let args = ["--listen", "stdio://"].into_iter().chain(CONFIG.iter().flat_map(|c| ["-c", *c]));
+    let mut want: Vec<String> = args.map(|a| format!("arg {a}")).collect();
     want.extend([format!("env ACCESS_TOKEN={TOKEN}"), format!("env CODEX_HOME={}", home.display())]);
-    want.extend(["env HOME=/h".to_owned(), "env PATH=/usr/bin:/bin".to_owned()]);
+    want.extend(["env HOME=/h", "env PATH=/usr/bin:/bin"].map(String::from));
     want.sort();
     assert_eq!(got, want);
     assert_eq!(leaks(&env), 1, "env only");
     assert_eq!(leaks(&file(&exe, "in")), 0, "nothing we wrote");
-    for e in std::fs::read_dir(&home).unwrap() {
-        assert_eq!(leaks(&String::from_utf8_lossy(&std::fs::read(e.unwrap().path()).unwrap_or_default())), 0);
-    }
-    for e in [Error::Unavailable, Error::ToolsNotIsolated, Error::Cancelled, Error::Turn("unknown")] {
-        assert_eq!(leaks(&format!("{e:?} {}", e.code())), 0);
-    }
+    let home_files = std::fs::read_dir(&home).unwrap().flatten().map(|e| std::fs::read(e.path()).unwrap_or_default());
+    assert!(home_files.map(|f| leaks(&String::from_utf8_lossy(&f))).all(|n| n == 0));
+    let errs = [Error::Unavailable, Error::ToolsNotIsolated, Error::Cancelled, Error::Turn("unknown")];
+    assert!(errs.iter().all(|e| leaks(&format!("{e:?} {}", e.code())) == 0));
 }
 
 #[test]
@@ -56,7 +52,8 @@ fn the_file_check_comes_before_any_start() {
     std::fs::set_permissions(&open, std::os::unix::fs::PermissionsExt::from_mode(0o777)).unwrap();
     assert!(matches!(spawn(&open, &pin, &home), Err(Error::Unavailable)));
     assert!(matches!(spawn(&exe.with_file_name("none"), &pin, &home), Err(Error::Unavailable)));
-    assert!(!Path::new(&format!("{}.env", exe.display())).exists(), "nothing was started");
+    let dir = std::fs::read_dir(exe.parent().unwrap()).unwrap();
+    assert!(dir.flatten().all(|e| !e.path().to_string_lossy().ends_with(".env")), "nothing was started");
 }
 
 #[test]
@@ -75,13 +72,22 @@ fn bad_lines_and_exit_end_the_stream() {
     assert_eq!(p.send(&json!({})), Err(Error::Unavailable), "stdin closed");
 }
 
+/// GUARD3 M1: whether the leader exits on stdin EOF or hangs, its grandchild does not outlive stop.
 #[test]
-fn a_hung_child_is_stopped_by_signal() {
-    let (exe, pin, home) = setup("hang", "on ping\nhang\n");
-    let mut p = spawn(&exe, &pin, &home).unwrap();
-    p.send(&json!({"method": "ping"})).unwrap();
-    std::thread::sleep(Duration::from_millis(200));
-    let t = Instant::now();
-    drop(p);
-    assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+fn stop_ends_the_whole_group() {
+    for (name, script) in [("eof", "on ping\nkid\n"), ("hang", "on ping\nkid\nhang\n")] {
+        let (exe, pin, home) = setup(&format!("group-{name}"), script);
+        let mut p = spawn(&exe, &pin, &home).unwrap();
+        p.send(&json!({"method": "ping"})).unwrap();
+        let t = Instant::now();
+        while file(&exe, "kid").is_empty() {
+            assert!(t.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        drop(p);
+        assert!(t.elapsed() < Duration::from_secs(15), "{name}: {:?}", t.elapsed());
+        std::thread::sleep(Duration::from_millis(300)); // launchd reaps the orphan
+        let alive = std::process::Command::new("/bin/kill").args(["-0", &file(&exe, "kid")]).status().unwrap();
+        assert!(!alive.success(), "{name}: grandchild alive after stop");
+    }
 }
