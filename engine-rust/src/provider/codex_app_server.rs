@@ -1,6 +1,9 @@
-//! Codex app-server, step 1a (ADR-0003 §5.1): check and start the bundled `codex-app-server`, move
-//! NDJSON objects in and out. The token reaches the child only as `ACCESS_TOKEN` in its env: never
-//! argv, a line we write, or an error. Refresh, restart and `thread/resume` (§5.4, T8) come later.
+//! Codex app-server (ADR-0003 §5.1): check and start the bundled `codex-app-server`, move NDJSON
+//! objects in and out; turns are in `session`. The token reaches the child only as `ACCESS_TOKEN` in
+//! its env: never argv, a line we write, or an error. Refresh, restart and `thread/resume` (§5.4, T8) come later.
+
+mod session;
+pub use session::{AppServer, ALLOWED_ITEMS, REQUEST_TIMEOUT};
 
 use crate::auth::chatgpt::Secret;
 use serde_json::Value;
