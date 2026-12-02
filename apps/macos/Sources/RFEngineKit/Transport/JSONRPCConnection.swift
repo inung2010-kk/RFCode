@@ -69,9 +69,10 @@ package actor JSONRPCConnection {
     private var pending: [Int: (continuation: CheckedContinuation<Data, Error>, timer: Task<Void, Never>?)] = [:]
 
     /// `abandonResults`: raw JSON result sent for a responder dropped unanswered.
+    /// `maxQueuedWriteBytes`: unsent-bytes cap (tests use a small one, so reaching it costs no seconds of encoding).
     package init(readFD: Int32, writeFD: Int32, generation: Int, abandonResults: [IncomingMethod: Data] = [:],
-                 reader: PipeReader? = nil) {
-        writer = LineWriter(fd: writeFD)
+                 reader: PipeReader? = nil, maxQueuedWriteBytes: Int = Limits.maxQueuedWriteBytes) {
+        writer = LineWriter(fd: writeFD, maxQueuedBytes: maxQueuedWriteBytes)
         self.generation = generation
         self.abandonResults = abandonResults
         self.reader = reader ?? PipeReader(fd: readFD)

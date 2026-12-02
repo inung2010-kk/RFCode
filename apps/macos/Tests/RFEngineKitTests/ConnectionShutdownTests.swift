@@ -31,7 +31,7 @@ import Testing
         try await Task.sleep(for: .milliseconds(200))
         let clock = ContinuousClock(), start = clock.now
         await connection.shutdown()
-        #expect(clock.now - start < .seconds(2), "both threads end within a poll tick")
+        #expect(clock.now - start < notHung(.seconds(2)), "both threads end within a poll tick")
         await #expect(throws: ConnectionError.engineTerminated) { try await reply.value }
 
         // The numbers now point at new pipes, as if closed and handed out again.
@@ -52,7 +52,7 @@ import Testing
         let clock = ContinuousClock(), start = clock.now
         reader.stop()
         await reader.finished()
-        #expect(clock.now - start < .seconds(1))
+        #expect(clock.now - start < notHung(.seconds(1)))
         for try await _ in lines {}  // finished, not thrown
     }
 

@@ -18,6 +18,7 @@ import Testing
                "This folder has settings that can run programs. RF Code won’t start in it until you trust it.",
                "can run commands", "settings", "Show in Finder", "Don’t Trust", "Trust and Open",
                "Always on. This can’t be turned off."]
+            + ShellStrings.keys
         #expect(Set(keys).subtracting(strings.keys).isEmpty, "missing: \(Set(keys).subtracting(strings.keys))")
     }
 }
