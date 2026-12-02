@@ -3,7 +3,7 @@
 //! its env: never argv, a line we write, or an error. Refresh, restart and `thread/resume` (§5.4, T8) come later.
 
 mod session;
-pub use session::{AppServer, ALLOWED_ITEMS, REQUEST_TIMEOUT};
+pub use session::{AppServer, ALLOWED_ITEMS, REQUEST_TIMEOUT, TURN_IDLE_TIMEOUT};
 
 use crate::auth::chatgpt::Secret;
 use serde_json::Value;

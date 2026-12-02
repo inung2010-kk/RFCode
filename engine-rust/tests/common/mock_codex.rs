@@ -1,7 +1,7 @@
 //! A mock `codex-app-server` for ADR-0003 tests: a tiny binary compiled here. It never runs the real
 //! Codex or calls OpenAI. `<exe>.script` drives it: `on <method>` (or `on reply` for our answers)
 //! starts a block, `> <json>` writes a line with `{ID}` set to the incoming id, `hang` sleeps 30 s,
-//! `kid` starts a grandchild `sleep 300` and writes its pid to `<exe>.kid`. Argv and env go to
+//! `kid` starts a grandchild `sleep 300` (`kidhard`: one that ignores SIGTERM) and writes its pid to `<exe>.kid`. Argv and env go to
 //! `<exe>.env`, every line we write to `<exe>.in`.
 #![allow(dead_code)]
 
@@ -31,8 +31,10 @@ fn main() {
         for s in script.lines() {
             if let Some(m) = s.strip_prefix("on ") {
                 on = if m == "reply" { !line.contains("\"method\"") } else { line.contains(&format!("\"method\":\"{m}\"")) };
-            } else if on && s == "kid" {
-                let k = std::process::Command::new("/bin/sleep").arg("300").stdout(std::process::Stdio::null()).spawn().unwrap();
+            } else if on && (s == "kid" || s == "kidhard") {
+                let trap = if s == "kidhard" { "trap '' TERM; " } else { "" };
+                let sh = format!("{trap}exec /bin/sleep 300");
+                let k = std::process::Command::new("/bin/sh").args(["-c", &sh]).stdout(std::process::Stdio::null()).spawn().unwrap();
                 std::fs::write(p("kid"), k.id().to_string()).unwrap();
             } else if on && s == "hang" {
                 std::thread::sleep(std::time::Duration::from_secs(30));
