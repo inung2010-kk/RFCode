@@ -5,10 +5,11 @@
 
 mod fake_claude;
 
-use fake_claude::{child_env, command, dir};
+use fake_claude::{child_env, command, dir, hook_req, raw};
 use rf_engine::provider::claude_code::bridge::{hex, new_key, Approver, Ask, Bridge, APPROVE_TIMEOUT, DENIED};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
+use std::path::PathBuf;
 use std::process::{Child, ChildStdout, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -17,6 +18,8 @@ struct Mcp {
     child: Child,
     out: BufReader<ChildStdout>,
     next: u64,
+    sock: PathBuf,
+    key: String,
 }
 
 impl Mcp {
@@ -31,7 +34,7 @@ impl Mcp {
             .spawn()
             .unwrap();
         let out = BufReader::new(child.stdout.take().unwrap());
-        Self { child, out, next: 1 }
+        Self { child, out, next: 1, sock: b.socket(), key: hex(key) }
     }
 
     fn call(&mut self, method: &str, params: Value) -> Value {
@@ -46,9 +49,19 @@ impl Mcp {
         v
     }
 
-    /// The decision object, parsed from the tool result's text.
+    /// The way Claude Code does it: our hook sees the call, then the prompt tool asks about it.
     fn approve(&mut self, tool: &str, input: Value) -> Value {
-        let args = json!({"tool_name": tool, "input": input, "tool_use_id": "toolu_1"});
+        let id = format!("toolu_{}", self.next);
+        raw(&self.sock, &self.key, hook_req(&id, tool, &input));
+        self.ask(tool, input, Some(&id))
+    }
+
+    /// The decision object, parsed from the tool result's text.
+    fn ask(&mut self, tool: &str, input: Value, id: Option<&str>) -> Value {
+        let mut args = json!({"tool_name": tool, "input": input});
+        if let Some(id) = id {
+            args["tool_use_id"] = id.into();
+        }
         let r = self.call("tools/call", json!({"name": "approve", "arguments": args}));
         let text = r["result"]["content"][0]["text"].as_str().unwrap();
         assert!(!text.contains("updatedPermissions"), "{text}");
@@ -149,4 +162,21 @@ fn timeout_app_gone_wrong_key_and_no_bridge_are_refusals() {
     let mut m = Mcp::start(&b, &key);
     drop(b);
     assert_eq!(m.approve("Bash", input), deny());
+}
+
+#[test]
+fn the_id_from_claude_code_picks_one_of_two_same_calls() {
+    let key = new_key().unwrap();
+    let (yes, seen) = approver(Some(Some(true)));
+    let b = Bridge::start(&dir("twin"), key, yes, APPROVE_TIMEOUT).unwrap();
+    let mut m = Mcp::start(&b, &key);
+    let w = json!({"file_path": "a.txt", "content": "x"});
+    for id in ["toolu_p", "toolu_q"] {
+        raw(&m.sock, &m.key, hook_req(id, "Write", &w));
+    }
+    assert_eq!(m.ask("Write", w.clone(), None), deny(), "two match without an id");
+    assert_eq!(m.ask("Write", w.clone(), Some("toolu_q"))["behavior"], "allow");
+    assert_eq!(m.ask("Write", w.clone(), Some("toolu_q")), deny(), "asked once");
+    assert_eq!(m.ask("Write", w, None)["behavior"], "allow", "one left");
+    assert_eq!(seen.lock().unwrap().len(), 2);
 }
