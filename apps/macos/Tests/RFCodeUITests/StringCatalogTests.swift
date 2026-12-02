@@ -14,6 +14,10 @@ import Testing
             + SettingsTab.allCases.map(\.descriptionKey)
             + ["Sessions", "Settings…", "Open Settings (⌘,)"]
             + ["Session", "No Sessions", "Open a Folder to Start", "RF Code works inside a folder you trust."]
+            + ["Do you trust the files in “%@”?", "Connection settings in this folder are always ignored.",
+               "This folder has settings that can run programs. RF Code won’t start in it until you trust it.",
+               "can run commands", "settings", "Show in Finder", "Don’t Trust", "Trust and Open",
+               "Always on. This can’t be turned off."]
         #expect(Set(keys).subtracting(strings.keys).isEmpty, "missing: \(Set(keys).subtracting(strings.keys))")
     }
 }

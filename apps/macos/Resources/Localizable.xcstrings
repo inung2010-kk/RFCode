@@ -2,8 +2,12 @@
   "sourceLanguage": "en",
   "strings": {
     "About": {},
+    "Always on. This can’t be turned off.": {},
     "App preferences will be available in a future update.": {},
     "Connection": {},
+    "Connection settings in this folder are always ignored.": {},
+    "Do you trust the files in “%@”?": {},
+    "Don’t Trust": {},
     "Folder access controls will appear here when workspaces are available.": {},
     "General": {},
     "Model selection will be available after connecting a provider.": {},
@@ -20,7 +24,12 @@
     "Session": {},
     "Sessions": {},
     "Settings…": {},
-    "Stop Response": {}
+    "Show in Finder": {},
+    "Stop Response": {},
+    "This folder has settings that can run programs. RF Code won’t start in it until you trust it.": {},
+    "Trust and Open": {},
+    "can run commands": {},
+    "settings": {}
   },
   "version": "1.0"
 }
