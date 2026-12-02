@@ -47,3 +47,53 @@ pub fn hook_main(stdin: impl Read, mut stdout: impl Write, mut stderr: impl Writ
         }
     }
 }
+
+/// `rf-engine bridge-mcp`: a stdio MCP server with one tool, `approve` (§4.3). Its answer is only
+/// ever `allow` with the input it was given, or `deny`: never `updatedPermissions`.
+pub fn mcp_main(mut stdin: impl BufRead, mut stdout: impl Write) -> i32 {
+    loop {
+        let mut line = Vec::new();
+        match (&mut stdin).take(MAX_REQUEST_BYTES as u64 + 1).read_until(b'\n', &mut line) {
+            Ok(0) => return 0,
+            Ok(_) if line.len() <= MAX_REQUEST_BYTES => {}
+            _ => return BLOCK,
+        }
+        let Ok(msg) = serde_json::from_slice::<Value>(&line) else { continue };
+        let Some(id) = msg.get("id").filter(|i| i.is_number() || i.is_string()) else { continue };
+        let reply = match msg["method"].as_str().unwrap_or("") {
+            "initialize" => Ok(json!({
+                "protocolVersion": msg["params"]["protocolVersion"].as_str().unwrap_or("2025-06-18"),
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "rfcode", "version": env!("CARGO_PKG_VERSION")},
+            })),
+            "ping" => Ok(json!({})),
+            "tools/list" => Ok(json!({"tools": [{
+                "name": "approve",
+                "description": "Asks the person in RF Code whether this tool call may run.",
+                "inputSchema": {"type": "object", "required": ["tool_name", "input"], "properties": {
+                    "tool_name": {"type": "string"}, "input": {"type": "object"}, "tool_use_id": {"type": "string"},
+                }},
+            }]})),
+            "tools/call" if msg["params"]["name"] == "approve" => Ok(approve(&msg["params"]["arguments"])),
+            _ => Err(json!({"code": -32601, "message": "not found"})),
+        };
+        let out = match reply {
+            Ok(r) => json!({"jsonrpc": "2.0", "id": id, "result": r}),
+            Err(e) => json!({"jsonrpc": "2.0", "id": id, "error": e}),
+        };
+        if writeln!(stdout, "{out}").and_then(|()| stdout.flush()).is_err() {
+            return BLOCK;
+        }
+    }
+}
+
+fn approve(args: &Value) -> Value {
+    let input = &args["input"];
+    let req = json!({"kind": "approve", "tool_name": args["tool_name"], "tool_input": input});
+    let allowed = ask(req).is_some_and(|r| r["behavior"] == "allow");
+    let decision = match allowed {
+        true => json!({"behavior": "allow", "updatedInput": input}),
+        false => json!({"behavior": "deny", "message": super::bridge::DENIED}),
+    };
+    json!({"content": [{"type": "text", "text": decision.to_string()}]})
+}

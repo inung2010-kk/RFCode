@@ -12,9 +12,11 @@ fn main() {
     #[cfg(unix)]
     {
         use rf_engine::provider::claude_code::child;
-        if std::env::args().nth(1).as_deref() == Some("bridge-hook") {
-            let stdin = std::io::stdin().lock();
-            std::process::exit(child::hook_main(stdin, std::io::stdout(), std::io::stderr()));
+        let (stdin, stdout) = (std::io::stdin, std::io::stdout);
+        match std::env::args().nth(1).as_deref() {
+            Some("bridge-hook") => std::process::exit(child::hook_main(stdin().lock(), stdout(), std::io::stderr())),
+            Some("bridge-mcp") => std::process::exit(child::mcp_main(stdin().lock(), stdout().lock())),
+            _ => {}
         }
     }
     let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_time().build() else {
