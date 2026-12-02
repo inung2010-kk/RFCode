@@ -104,8 +104,16 @@ claude -p --input-format stream-json --output-format stream-json --verbose
 - 쓰기 경로 검사(개정 B, GUARD3 #52 L2. 사용자 allow 규칙이 있어도 훅이 먼저 돈다, §4.1):
   1. 대상 키: `file_path`(Write·Edit·MultiEdit), `notebook_path`(NotebookEdit). 없거나 문자열이 아니거나 절대 경로가 아니면 deny.
   2. 경로 성분에 `..`이 있거나 NUL·제어 문자가 있으면 deny.
-  3. 존재하는 가장 깊은 상위 폴더를 `realpath`로 풀고 나머지 성분을 붙인다. 결과가 세션 작업 폴더(시작 때 `realpath`한 값) **아래**가 아니면 deny. 대상이 이미 있고 심볼릭 링크면 끝까지 풀어서 같은 검사, 일반 파일인데 링크 수가 2 이상이면 deny(하드 링크로 밖의 파일을 고치는 경로).
-  4. 작업 폴더 안이라도 권한·실행을 바꾸는 파일은 deny: `.claude/` 아래 전부(설정에 allow 규칙·훅을 넣는 경로), `.mcp.json`, `.git/hooks/` 아래와 `.git/config`(다음 git 명령 때 코드가 실행됨). `CLAUDE.md` 같은 일반 문서는 막지 않는다.
+  3. 링크 해석(GUARD3 #55 M2). 성분의 "있음"은 링크를 따라가지 않는 `lstat`(Rust `symlink_metadata`)으로만 판정한다(`exists`·`metadata`·`canonicalize` 실패를 "없음"으로 쓰지 않는다. 끊어진 링크가 "없음"으로 보여 밖으로 쓰이기 때문).
+     - 파일 시스템 루트(`/`)부터 입력 경로의 성분을 하나씩 걷는다. 성분이 심볼릭 링크면 대상을 읽어 이어 붙이고 처음부터 다시 걷는다(링크 40회 넘으면 deny). 링크 대상이 없으면(끊어짐) 그 대상 경로로 계속 걷는다. 즉 쓰기가 실제로 갈 경로를 계산한다.
+     - 걷기가 끝난 경로가 세션 작업 폴더(시작 때 `realpath`) **아래**가 아니면 deny. 비교는 성분 단위로 바이트가 같아야 한다. 대소문자만 다른 경로(`/p/WORK` 대 `/p/work`)는 밖으로 보고 deny한다(오탐이지만 안전 쪽이고, 대소문자를 구분하는 볼륨에서는 실제로 다른 폴더라서 무시하면 안 된다). 보호 이름(4번)은 반대로 대소문자를 무시해 더 넓게 막는다.
+     - 대상(마지막 성분)이 `lstat`으로 일반 파일이고 링크 수(`nlink`)가 2 이상이면 deny(하드 링크로 밖 파일을 고치는 경로). 대상이 폴더·소켓·FIFO·장치면 deny.
+     - `lstat`이 `ENOENT` 외의 오류(권한, `ENOTDIR`, `ELOOP`)면 deny.
+  4. 보호 이름(GUARD3 #55 M1). 3번 결과 경로의 작업 폴더 아래 부분에서, **깊이와 상관없이 어느 성분이든** 아래와 맞으면 deny. 비교는 성분마다 ASCII 대소문자를 무시한다(macOS 기본 APFS는 대소문자를 구분하지 않는데 `realpath`는 입력 대소문자를 그대로 돌려주므로 `.CLAUDE/settings.json`이 `.claude/settings.json`과 같은 파일이다). 유니코드 정규화(NFC/NFD) 차이도 같은 이름으로 본다(성분을 NFC로 바꾼 뒤 비교) [확인 필요: 비ASCII 보호 이름은 없으므로 ASCII 비교로 충분, T5b에서 확인].
+     - 성분 `.claude` → 그 아래 전부(설정에 allow 규칙·훅을 넣는 경로)
+     - 마지막 성분 `.mcp.json`
+     - 성분 `.git` 다음 `hooks` → 그 아래 전부, 성분 `.git` 다음 마지막 성분 `config` (하위 폴더의 저장소·서브모듈 `sub/.git/hooks`·`sub/.git/config` 포함)
+     - `CLAUDE.md` 같은 일반 문서는 막지 않는다. 이 목록은 Claude Code 권한과 git이 즉시 실행하는 경로만 다룬다(완전하지 않음, §12).
   5. 검사와 실제 쓰기 사이의 경쟁(TOCTOU)은 남는다(§12). 같은 턴의 다른 도구가 링크를 바꾸는 경우뿐이고, 그 도구도 이 검사를 거친다.
 - 작업 폴더 **안** 쓰기는 사용자 allow 규칙(예: `Edit(**)`)이 있으면 사람에게 묻지 않고 실행될 수 있다. 사용자가 자기 Claude Code에 직접 둔 규칙이므로 수용한다(§12). 엔진은 `tool_use`를 도구 카드로 모두 표시하므로 "모든 쓰기를 보여 준다"는 지키고, "모든 쓰기를 묻는다"는 약속하지 않는다.
 - 사용자 자신의 훅은 그대로 돈다(설정을 건드리지 않음). 우리 deny가 다른 훅의 allow보다 우선하는지 [확인 필요, T5].
@@ -123,14 +131,14 @@ claude -p --input-format stream-json --output-format stream-json --verbose
 
 - 관리형 설정(`allowManagedHooksOnly` 등)이 우리 훅을 막을 수 있다 [확인 필요, T5]. 엔진은 `assistant`의 각 `tool_use.id`에 대해 훅 브리지 호출을 받았는지 장부로 대조한다. `tool_result`가 왔는데 훅 기록이 없으면 `guard_bypassed`: 즉시 취소(§10), 이 세션에서 공급자 정지, 사용자에게 알림.
 - 이 대조는 탐지다(그 1건은 이미 실행됐을 수 있다). 예방은 §4.2 `onFailure:"block"`이 맡는다. 잔여 위험은 §12.
-- 장부 소비(개정 B, GUARD3 #52 L3): 장부 항목은 `tool_result`를 대조한 뒤 지운다. 같은 `tool_use_id`의 `tool_result`가 두 번 오면 두 번째는 기록 없음이므로 `guard_bypassed`. 장부 상한 4096건, 넘으면 `claude_code_failed`로 세션 종료(정상 턴에서는 대기 중 호출이 수십 건을 넘지 않음 [추정]).
+- 장부 소비(개정 B, GUARD3 #52 L3): 장부 항목은 `tool_result`를 대조한 뒤 지운다. 같은 `tool_use_id`의 `tool_result`가 두 번 오면 두 번째는 기록 없음이므로 `guard_bypassed`. 장부 상한 4096건. 상한에 닿으면 새 훅 요청은 장부에 적지 않고 deny한다(fail-closed, 세션은 유지. GUARD3 #55 L3). 턴이 끝나면(`result`) 남은 hooked·asked 항목은 지운다(중단된 턴·위조 기록이 쌓이지 않음). 그 뒤 같은 id의 `tool_result`가 오면 `guard_bypassed`. 정상 턴의 대기 중 호출은 수십 건을 넘지 않음 [추정].
 
 ### 4.5 브리지 결속 (개정 B, GUARD3 #52 L1)
 
 - 전제: 결속 값(`RF_BRIDGE_KEY`)은 **같은 사용자 권한의 프로세스에게 비밀이 아니다.** `claude`의 env는 Bash 도구의 자식에게 상속되고, env에서 빼서 `--mcp-config`·`--settings`에 넣어도 `ps`로 argv가 보이며, 0700 폴더의 파일도 같은 사용자는 읽는다. 따라서 "키를 숨긴다"가 아니라 "키를 가져도 할 수 있는 일이 없다"로 설계한다.
 - 소켓 상대 pid 확인(`LOCAL_PEERPID`/`getpeereid`)은 채택하지 않는다: (1) 허용된 Bash 명령도 `claude`의 자손이라 "claude 그룹 안의 프로세스"로 구분되지 않고, (2) 그 명령이 `rf-engine bridge-hook`을 직접 실행하면 실행 파일 경로 검사도 통과하며, (3) 엔진은 `unsafe_code = "forbid"`라 새 의존성이 필요하다. 진단 로그용으로도 넣지 않는다.
 - 결속 규칙(엔진, 브리지 서버 쪽):
-  1. 훅 요청: `tool_use_id`가 `toolu_`로 시작하고 영숫자·`_`만, 길이 상한 그대로. 장부에 `{tool_use_id → (tool_name, 입력 지문, 상태=hooked)}`로 기록. 같은 id가 다시 오면 기존 항목을 바꾸지 않고 deny(재기록 금지). 입력 지문 = 정규화 JSON(키 정렬)의 SHA-256.
+  1. 훅 요청: `tool_use_id`가 `toolu_`로 시작하고 영숫자·`_`만, 길이 상한 그대로. 장부에 `{tool_use_id → (tool_name, 입력 지문, 상태=hooked)}`로 기록. 같은 id가 다시 오면 기존 항목을 바꾸지 않고 deny(재기록 금지). 입력 지문 = 정규화 JSON의 SHA-256. 정규화: 객체 키를 바이트 순으로 정렬, 공백 없음, 문자열은 받은 그대로(유니코드 정규화 안 함), 숫자는 `serde_json::Value`가 다시 쓰는 표현 그대로(GUARD3 #55 L1). 같은 호출의 훅 입력과 `tool_use.input`이 이 규칙으로 일치하는지는 T13이며, 다르면 정상 호출이 `guard_bypassed`로 끝나는 오탐(안전 쪽)이다.
   2. `tool_result` 대조(§4.4): id가 장부에 있고 **스트림 `tool_use`의 이름·입력 지문과 장부 값이 같아야** 통과. 다르면 `guard_bypassed`. 위조자가 키로 장부에 먼저 써도, 실제 호출과 내용이 다르면 탐지되고, 같으면 실제 호출이 훅을 거친 것과 동등하다.
   3. 승인 요청: `tool_use_id`가 오면 그 id의 장부 항목(상태 hooked)과 이름·지문이 같아야 한다. id가 오지 않으면(실제 모양 T13) 같은 이름·지문의 hooked 항목이 정확히 1건일 때만. 짝이 맞으면 상태를 asked로 바꿔 한 번만 묻는다. 그 밖은 deny. 가짜 승인 질문은 실제로 대기 중인 같은 호출과 똑같은 내용일 때만 뜨므로 사람에게 새 정보가 아니다.
 - 보조(심층 방어, 완전하지 않음을 명시): shell-guard가 `RF_BRIDGE_` 문자열, 인자 없는 `env`·`printenv`·`export -p`·`set`·`declare -p`, `/bin/ps`·`ps`의 `e`/`-E` 옵션, 세션 소켓 폴더 경로를 담은 명령을 거절한다. 목적은 키가 모델 대화(곧 서버 기록)에 찍히는 일을 줄이는 것이고, 경계는 위 결속 규칙이다.
@@ -208,7 +216,7 @@ claude -p --input-format stream-json --output-format stream-json --verbose
 | T3 | argv가 §3.1과 정확히 같음, 금지 플래그 0건 | 픽스처가 argv 기록 | FORGE |
 | T4 | 녹화 스트림 재생: 텍스트·도구·재시도·결과·모르는 type | 합성 녹화 파일 | FORGE |
 | T5 | 우리 훅 deny 우선순위, 관리형 설정이 훅을 끄는 경우 | 공식 문서 대조(없으면 미확인 유지), 대조 장부는 픽스처 | ARCH·FORGE |
-| T5b | 쓰기 경로 검사(§4.2): 밖 절대경로·`..`·상대경로·심볼릭 링크 탈출·하드 링크·`.claude/`·`.mcp.json`·`.git/hooks` → deny, 안쪽 일반 파일 → 결정 없음 | 임시 작업 폴더 픽스처 | FORGE |
+| T5b | 쓰기 경로 검사(§4.2): 밖 절대경로·`..`·상대경로·심볼릭 링크 탈출·하드 링크·`.claude/`·`.mcp.json`·`.git/hooks` → deny, 안쪽 일반 파일 → 결정 없음. #55 추가: `.CLAUDE/settings.json`·`.Git/hooks/pre-commit`·`sub/.git/config`·`sub/.claude/settings.json` → deny, 끊어진 링크 대상(대상이 밖) → deny, 상위 폴더 성분이 끊어진 링크(대상이 밖) → deny, 끊어진 링크 대상이 안쪽 → 결정 없음, 링크 순환 → deny | 임시 작업 폴더 픽스처(대소문자 구분 안 하는 기본 볼륨에서) | FORGE |
 | T7b | 결속(§4.5): 재기록 deny, 지문 불일치 `tool_result` → `guard_bypassed`, 같은 id 두 번째 `tool_result` → `guard_bypassed`, 짝 없는 approve·`mcp__rfcode__*` approve → 사람에게 묻지 않고 deny, 장부 상한, shell-guard 보조 규칙 | 픽스처가 키를 가진 가짜 클라이언트로 소켓에 직접 접속 | FORGE |
 | T6 | 승인 왕복: 허용·거절·시간 초과·앱 끊김, `updatedPermissions` 0건 | 픽스처가 `bridge-mcp`를 실제로 띄움 | FORGE |
 | T7 | `guard_bypassed`: 훅 기록 없는 `tool_result` → 취소 | 픽스처 | FORGE |
@@ -217,14 +225,14 @@ claude -p --input-format stream-json --output-format stream-json --verbose
 | T10 | SIGINT → 종료 계단, 손자 프로세스 0, 소켓 정리 | 픽스처가 손자를 띄움 | FORGE |
 | T11 | Windows 경로·취소 | 빌드만, 문서 대조 | FORGE·ARCH |
 | T12 | VerifyBundle: Helpers에 `claude*`·`node_modules` 있으면 실패 | 변조 번들 | SWIFT·BUILD |
-| T13 | 실제 Claude Code와의 왕복(훅·prompt tool·init 실제 모양). 개정 B 추가: 모델 도구 목록에 `mcp__rfcode__approve`가 보이는지·모델이 직접 부르면 훅·브리지가 deny하는지, prompt tool 입력에 `tool_use_id`가 있는지, `tool_use` 출력이 훅보다 먼저 오는지, MCP 시간 초과·오류·서버 종료 때 deny로 끝나는지, 서브에이전트 호출에도 훅이 도는지 | 실계정 E2E만, 출시 전 CEO 결정 | — |
+| T13 | 실제 Claude Code와의 왕복(훅·prompt tool·init 실제 모양). 개정 B 추가: 모델 도구 목록에 `mcp__rfcode__approve`가 보이는지·모델이 직접 부르면 훅·브리지가 deny하는지, prompt tool 입력에 `tool_use_id`가 있는지, `tool_use` 출력이 훅보다 먼저 오는지, MCP 시간 초과·오류·서버 종료 때 deny로 끝나는지, 서브에이전트 호출에도 훅이 도는지, #55 L1: 같은 호출의 훅 `tool_input`과 스트림 `tool_use.input` 지문 일치(사용자 훅이 `updatedInput`을 돌려주는 경우 포함) | 실계정 E2E만, 출시 전 CEO 결정 | — |
 
 ## 12. 남은 위험
 
 - T13 전까지 stream-json·MCP 승인 응답 모양은 공식 문서 기준이다. 최소 버전·모르는 type 버림·시작 검사로 줄인다.
 - 관리형 설정이 우리 훅을 막는 환경에서는 §4.4가 탐지만 한다. 그 환경에서도 승인 필요 호출은 prompt tool을 거치고, 사용자 allow 규칙에 걸린 호출만 shell-guard를 건너뛸 수 있다(첫 1건).
 - 사용자 Claude Code의 자체 설정(allow 규칙, 자동 업데이트, 모델)은 RF Code가 통제하지 않는다. 의도된 범위다(개정 3).
-- 개정 B 수용 위험: (1) 작업 폴더 안 쓰기는 사용자 allow 규칙이 있으면 묻지 않고 실행된다(표시는 됨). (2) 경로 검사의 TOCTOU. (3) 결속 값은 같은 사용자 프로세스가 읽을 수 있다. 할 수 있는 일은 실제 호출과 똑같은 장부 기록·승인 질문뿐이다. (4) Bash 명령이 작업 폴더 밖에 쓰는 것은 shell-guard 범위이며 이 개정에서 바뀌지 않는다.
+- 개정 B 수용 위험: (1) 작업 폴더 안 쓰기는 사용자 allow 규칙이 있으면 묻지 않고 실행된다(표시는 됨). §4.2 보호 목록은 Claude Code 권한 파일과 git 즉시 실행 경로만 다룬다. 다음 명령 때 실행되는 다른 파일(`core.hooksPath`가 가리키는 폴더, `.husky/`, `.envrc`, `.vscode/tasks.json` 등)은 막지 않는다(GUARD3 #55 L2). (2) 경로 검사의 TOCTOU. (3) 결속 값은 같은 사용자 프로세스가 읽을 수 있다. 할 수 있는 일은 실제 호출과 똑같은 장부 기록·승인 질문뿐이다. (4) Bash 명령이 작업 폴더 밖에 쓰는 것은 shell-guard 범위이며 이 개정에서 바뀌지 않는다.
 - 약관: 사용자 본인 계정으로 로그인된 Claude Code를 제3자 GUI가 구동하는 것의 지위는 [확인 필요]. 출시 게이트, 변호사 확인 권고. 확인 전 홍보에 "Claude 구독 사용" 문구 금지.
 
 ## 13. 작업 분담 (각 PR 400줄 이하)
