@@ -13,10 +13,11 @@ final class FakeEngine: Sendable {
     let toApp = Pipe(), fromApp = Pipe()
     let connection: JSONRPCConnection
 
-    init(generation: Int = 1, abandon: [IncomingMethod: Data] = [:]) async {
+    init(generation: Int = 1, abandon: [IncomingMethod: Data] = [:],
+         writeCap: Int = Limits.maxQueuedWriteBytes) async {
         connection = JSONRPCConnection(readFD: toApp.fileHandleForReading.fileDescriptor,
                                        writeFD: fromApp.fileHandleForWriting.fileDescriptor,
-                                       generation: generation, abandonResults: abandon)
+                                       generation: generation, abandonResults: abandon, maxQueuedWriteBytes: writeCap)
         await connection.start()
         retainedLock.withLock { retainedEngines.append(self) }
     }
@@ -56,6 +57,15 @@ final class FakeEngine: Sendable {
 }
 
 func settle() async throws { try await Task.sleep(for: .milliseconds(50)) }
+
+/// Upper bound for "this finishes, it does not hang" checks. The bug each guards against is a hang (a
+/// blocked actor or thread never returns), so any finite bound catches it. With
+/// LIBDISPATCH_COOPERATIVE_POOL_STRICT=1 the whole parallel run shares one pool thread, and the other
+/// tests' ordinary work (encoding, string building) adds seconds of queueing that says nothing about
+/// the code under test (GUARD #41 MEDIUM-1), so the bound widens there; normal runs keep the tight one.
+func notHung(_ normal: Duration) -> Duration {
+    ProcessInfo.processInfo.environment["LIBDISPATCH_COOPERATIVE_POOL_STRICT"] == "1" ? .seconds(15) : normal
+}
 
 @Suite(.timeLimit(.minutes(1)))  // a hung read fails the test instead of the CI job
 struct JSONRPCConnectionTests {
@@ -214,7 +224,7 @@ struct JSONRPCConnectionTests {
         await #expect(throws: ConnectionError.timeout) {
             try await engine.connection.request(.listPresets, ["p": Self.big], timeout: .milliseconds(200))
         }
-        #expect(clock.now - start < .seconds(2))
+        #expect(clock.now - start < notHung(.seconds(2)))
         #expect(await engine.connection.closedBy == nil)  // actor answers while the writer is stuck
     }
 
@@ -252,8 +262,12 @@ struct JSONRPCConnectionTests {
     }
 
     @Test func unsentBytesOverTheCapCloseTheConnection() async throws {
-        let engine = await FakeEngine()  // never reads
-        let chunk = String(repeating: "c", count: Limits.maxLineBytes * 9 / 10)
+        // Small cap, same ratio as the real one (3 x 0.45 cap > cap). With the real 16 MB cap, building and
+        // encoding 3 x 7 MB took 1-2 s of one pool thread: under LIBDISPATCH_COOPERATIVE_POOL_STRICT=1 that
+        // starved engineNotReadingStillTimesOut's 2 s bound (GUARD #41 MEDIUM-1; the cap logic is size-free).
+        let cap = 256 << 10
+        let engine = await FakeEngine(writeCap: cap)  // never reads
+        let chunk = String(repeating: "c", count: cap * 9 / 20)
         let replies = (0..<3).map { _ in Task { try await engine.connection.request(.prompt, ["p": chunk]) } }
         _ = Task { try await Task.sleep(for: .seconds(5)); replies.forEach { $0.cancel() } }  // no cap -> fails
         for reply in replies { await #expect(throws: ConnectionError.backlogFull) { try await reply.value } }
