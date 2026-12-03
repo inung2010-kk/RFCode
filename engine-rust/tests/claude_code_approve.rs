@@ -3,12 +3,14 @@
 //! permission prompt tool is called. Allow, deny, timeout, app gone, shell-guard first.
 #![cfg(unix)]
 
+#[allow(dead_code)]
 mod fake_claude;
 
 use fake_claude::{child_env, command, dir};
 use rf_engine::provider::claude_code::bridge::{hex, new_key, Approver, Ask, Bridge, APPROVE_TIMEOUT, DENIED};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
+use std::path::Path;
 use std::process::{Child, ChildStdout, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -82,7 +84,7 @@ fn deny() -> Value {
 #[test]
 fn mcp_offers_exactly_one_tool() {
     let key = new_key().unwrap();
-    let b = Bridge::start(&dir("list"), key, approver(Some(Some(true))).0, APPROVE_TIMEOUT).unwrap();
+    let b = Bridge::start(&dir("list"), Path::new("/tmp"), key, approver(Some(Some(true))).0, APPROVE_TIMEOUT).unwrap();
     let mut m = Mcp::start(&b, &key);
     let init = m.call("initialize", json!({"protocolVersion": "2025-06-18", "capabilities": {}}));
     assert_eq!(init["result"]["serverInfo"]["name"], "rfcode");
@@ -102,15 +104,15 @@ fn mcp_offers_exactly_one_tool() {
 #[test]
 fn allow_and_deny_from_the_person() {
     let key = new_key().unwrap();
-    let input = json!({"file_path": "a.txt", "content": "가나다"});
+    let input = json!({"file_path": "/tmp/rfb-a.txt", "content": "가나다"});
     let (yes, seen) = approver(Some(Some(true)));
-    let b = Bridge::start(&dir("yes"), key, yes, APPROVE_TIMEOUT).unwrap();
+    let b = Bridge::start(&dir("yes"), Path::new("/tmp"), key, yes, APPROVE_TIMEOUT).unwrap();
     let mut m = Mcp::start(&b, &key);
     let got = m.approve("Write", input.clone());
     assert_eq!(got, json!({"behavior": "allow", "updatedInput": input}));
     assert_eq!(*seen.lock().unwrap(), [("Write".to_owned(), input.clone())]);
     let (no, _) = approver(Some(Some(false)));
-    let b = Bridge::start(&dir("no"), key, no, APPROVE_TIMEOUT).unwrap();
+    let b = Bridge::start(&dir("no"), Path::new("/tmp"), key, no, APPROVE_TIMEOUT).unwrap();
     assert_eq!(Mcp::start(&b, &key).approve("Write", input), deny());
 }
 
@@ -118,7 +120,7 @@ fn allow_and_deny_from_the_person() {
 fn shell_guard_runs_again_before_the_person_is_asked() {
     let key = new_key().unwrap();
     let (yes, seen) = approver(Some(Some(true)));
-    let b = Bridge::start(&dir("guard"), key, yes, APPROVE_TIMEOUT).unwrap();
+    let b = Bridge::start(&dir("guard"), Path::new("/tmp"), key, yes, APPROVE_TIMEOUT).unwrap();
     let mut m = Mcp::start(&b, &key);
     assert_eq!(m.approve("Bash", json!({"command": "x=$(id)"})), deny());
     assert_eq!(m.approve("PowerShell", json!({"command": "dir"})), deny());
@@ -132,18 +134,18 @@ fn timeout_app_gone_wrong_key_and_no_bridge_are_refusals() {
     let key = new_key().unwrap();
     let input = json!({"command": "ls"});
     let (silent, _) = approver(None);
-    let b = Bridge::start(&dir("slow"), key, silent, Duration::from_millis(300)).unwrap();
+    let b = Bridge::start(&dir("slow"), Path::new("/tmp"), key, silent, Duration::from_millis(300)).unwrap();
     let t = Instant::now();
     assert_eq!(Mcp::start(&b, &key).approve("Bash", input.clone()), deny());
     assert!(t.elapsed() >= Duration::from_millis(300));
     let (gone, seen) = approver(Some(None));
-    let b = Bridge::start(&dir("gone"), key, gone, APPROVE_TIMEOUT).unwrap();
+    let b = Bridge::start(&dir("gone"), Path::new("/tmp"), key, gone, APPROVE_TIMEOUT).unwrap();
     assert_eq!(Mcp::start(&b, &key).approve("Bash", input.clone()), deny());
     assert_eq!(seen.lock().unwrap().len(), 1);
     let mut wrong = key;
     wrong[0] ^= 1;
     let (yes, seen) = approver(Some(Some(true)));
-    let b = Bridge::start(&dir("key"), key, yes, APPROVE_TIMEOUT).unwrap();
+    let b = Bridge::start(&dir("key"), Path::new("/tmp"), key, yes, APPROVE_TIMEOUT).unwrap();
     assert_eq!(Mcp::start(&b, &wrong).approve("Bash", input.clone()), deny());
     assert!(seen.lock().unwrap().is_empty());
     let mut m = Mcp::start(&b, &key);
