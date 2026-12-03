@@ -11,7 +11,7 @@ public enum SettingsTab: String, CaseIterable, Identifiable, Sendable {
 
     public var descriptionKey: String {
         switch self {
-        case .connection: "Provider connections will be available in a future update."
+        case .connection: "Choose how RF Code reaches a model. You can change this anytime."
         case .models: "Model selection will be available after connecting a provider."
         case .permissions: "Folder access controls will appear here when workspaces are available."
         case .general: "App preferences will be available in a future update."
@@ -39,19 +39,29 @@ public struct SettingsView: View {
     public var body: some View {
         TabView(selection: $selection) {
             ForEach(SettingsTab.allCases) { tab in
-                ContentUnavailableView {
-                    Label(LocalizedStringKey(tab.titleKey), systemImage: tab.systemImage)
-                } description: {
-                    Text(LocalizedStringKey(tab.descriptionKey))
+                Group {
+                    if tab == .connection {
+                        ConnectionSettingsView()
+                    } else {
+                        placeholder(for: tab)
+                    }
                 }
-                    .tabItem { Label(LocalizedStringKey(tab.titleKey), systemImage: tab.systemImage) }
-                    .tag(tab)
+                .tabItem { Label(LocalizedStringKey(tab.titleKey), systemImage: tab.systemImage) }
+                .tag(tab)
             }
         }
-        .frame(width: 520, height: 360)
+        .frame(width: 680, height: 560)
         .onAppear { Self.logger.info("Settings appeared") }
         .onChange(of: selection) { _, tab in
             Self.logger.info("Selected settings tab: \(tab.rawValue, privacy: .public)")
+        }
+    }
+
+    private func placeholder(for tab: SettingsTab) -> some View {
+        ContentUnavailableView {
+            Label(LocalizedStringKey(tab.titleKey), systemImage: tab.systemImage)
+        } description: {
+            Text(LocalizedStringKey(tab.descriptionKey))
         }
     }
 }

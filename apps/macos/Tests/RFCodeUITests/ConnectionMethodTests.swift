@@ -25,6 +25,13 @@ import Testing
         #expect(OnboardingSheet.primaryAction(for: .claudeCode) == .continueDisabled)
     }
 
+    /// The placeholder sentence is gone from Settings and the catalog.
+    @Test func settingsNoLongerSaysFutureUpdate() throws {
+        #expect(SettingsTab.connection.descriptionKey == "Choose how RF Code reaches a model. You can change this anytime.")
+        let catalog = try String(contentsOf: Self.resources.appendingPathComponent("Localizable.xcstrings"), encoding: .utf8)
+        #expect(!catalog.contains("Provider connections will be available in a future update."))
+    }
+
     /// Both Blossom marks ship as the original SVGs (light uses White on black, dark uses Black on white).
     @Test func blossomMarksArePresent() throws {
         for variant in ["Black", "White"] {
