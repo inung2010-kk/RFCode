@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::mock_codex::{file, leaks, parent_env, setup, Tok, TOKEN};
+use common::mock_codex::{file, leaks, parent_env, setup, KidGuard, Tok, TOKEN};
 use rf_engine::provider::codex_app_server::{Error, Proc, CONFIG};
 use serde_json::json;
 use std::path::Path;
@@ -79,6 +79,7 @@ fn stop_ends_the_whole_group() {
     let cases = [("eof", "on ping\nkid\n"), ("hang", "on ping\nkid\nhang\n"), ("hard", "on ping\nkidhard\n")];
     for (name, script) in cases {
         let (exe, pin, home) = setup(&format!("group-{name}"), script);
+        let _guard = KidGuard(exe.clone());
         let mut p = spawn(&exe, &pin, &home).unwrap();
         p.send(&json!({"method": "ping"})).unwrap();
         let t = Instant::now();

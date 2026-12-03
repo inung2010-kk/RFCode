@@ -169,3 +169,60 @@ fn a_silent_turn_times_out() {
     assert_eq!(r, Err(Error::Unavailable), "{:?}", t.elapsed());
     s.shutdown();
 }
+
+/// GUARD3 1c L1: unknown notifications do not reset the idle limit; item deltas do.
+#[test]
+fn only_progress_resets_the_turn_idle_limit() {
+    let noise = "> {\"method\":\"something/else\",\"params\":{}}\nnap\n".repeat(6);
+    let delta = "> {\"method\":\"item/agentMessage/delta\",\"params\":{\"delta\":\"x\"}}\nnap\n".repeat(6);
+    for (name, script, want) in
+        [("noise", format!("{noise}hang\n"), Err(Error::Unavailable)), ("delta", delta + &end("completed", ""), Ok(()))]
+    {
+        let (exe, pin, home) = setup(&format!("idle-{name}"), &format!("{HELLO}{script}"));
+        let mut s = AppServer::start(&exe, &pin, &home, &Tok, parent_env()).unwrap();
+        let th = s.thread_start("gpt-test", &home).unwrap();
+        s.set_turn_idle_timeout(Duration::from_millis(700));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let t = Instant::now();
+        std::thread::spawn(move || tx.send((s.turn(&th, "hi", &mut |_| {}), s)).unwrap());
+        let (r, s) = rx.recv_timeout(Duration::from_secs(10)).expect("turn did not end");
+        assert_eq!(r, want, "{name}");
+        if name == "noise" {
+            assert!(t.elapsed() < Duration::from_millis(1500), "noise kept the turn alive: {:?}", t.elapsed());
+        }
+        s.shutdown();
+    }
+}
+
+/// GUARD3 1c L2: a `thread/start` result of the wrong shape is `BadReply` and ends the session;
+/// missing or null `turns` and `items` are fine.
+#[test]
+fn thread_start_reply_shape_is_checked() {
+    let bad = [
+        "{}",
+        "{\"thread\":\"th_1\"}",
+        "{\"thread\":{\"id\":\"\"}}",
+        "{\"thread\":{\"id\":7}}",
+        "{\"thread\":{\"id\":\"th_1\",\"turns\":{}}}",
+        "{\"thread\":{\"id\":\"th_1\",\"turns\":[\"t\"]}}",
+        "{\"thread\":{\"id\":\"th_1\",\"turns\":[{\"items\":\"i\"}]}}",
+        "{\"thread\":{\"id\":\"th_1\",\"turns\":[{\"items\":[3]}]}}",
+    ];
+    let good = ["{\"thread\":{\"id\":\"th_1\",\"turns\":null}}", "{\"thread\":{\"id\":\"th_1\",\"turns\":[{}]}}"];
+    for (i, (r, ok)) in bad.iter().map(|r| (r, false)).chain(good.iter().map(|r| (r, true))).enumerate() {
+        let script = format!(
+            "on initialize\n> {{\"id\":{{ID}},\"result\":{{}}}}\non thread/start\n> {{\"id\":{{ID}},\"result\":{r}}}\n"
+        );
+        let (exe, pin, home) = setup(&format!("shape-{i}"), &script);
+        let mut s = AppServer::start(&exe, &pin, &home, &Tok, parent_env()).unwrap();
+        let got = s.thread_start("gpt-test", &home);
+        if ok {
+            assert_eq!(got, Ok("th_1".to_owned()), "{r}");
+        } else {
+            assert_eq!(got, Err(Error::BadReply("thread/start")), "{r}");
+            assert_eq!(Error::BadReply("thread/start").code(), "codex_unavailable");
+            assert_eq!(s.turn("th_1", "hi", &mut |_| {}), Err(Error::Unavailable), "{r}: still usable");
+        }
+        s.shutdown();
+    }
+}
