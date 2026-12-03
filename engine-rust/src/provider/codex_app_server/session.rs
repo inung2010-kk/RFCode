@@ -15,7 +15,9 @@ use std::time::{Duration, Instant};
 
 /// Wait for a reply to `initialize` and `thread/start`.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
-/// Default for how long a turn may go without any message from the child (GUARD3 L5).
+/// Default for how long a turn may go without progress from the child (GUARD3 L5): the `turn/start`
+/// reply or an `item/*` notification (deltas, item start and end). Other messages do not count, so
+/// a child sending only unknown notifications still times out (GUARD3 1c L1).
 pub const TURN_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 /// The only item types a turn may carry (§6.1, GUARD3 M2: allow, not deny, so a new built-in tool in
 /// a later Codex is stopped too), plus `dynamicToolCall` whose `namespace` is exactly `rfcode`.
@@ -26,6 +28,30 @@ pub const ALLOWED_ITEMS: &[&str] =
 fn allowed(item: &Value) -> bool {
     let t = &item["type"];
     ALLOWED_ITEMS.iter().any(|a| t == *a) || (t == "dynamicToolCall" && item["namespace"] == "rfcode")
+}
+
+/// The items of a `thread/start` result, or `None` if it is not `{thread: {id, turns?: [{items?: [{..}]}]}}`
+/// with a 1..=256 byte id. Missing or null `turns`/`items` are empty; anything else is a bad shape.
+fn list(v: &Value) -> Option<&[Value]> {
+    if v.is_null() {
+        Some(&[])
+    } else {
+        v.as_array().map(Vec::as_slice)
+    }
+}
+
+fn thread_items(r: &Value) -> Option<Vec<&Value>> {
+    let th = r.get("thread").filter(|t| t.is_object())?;
+    th["id"].as_str().filter(|id| (1..=256).contains(&id.len()))?;
+    let mut items = Vec::new();
+    for t in list(&th["turns"])? {
+        t.as_object()?;
+        for i in list(&t["items"])? {
+            i.as_object()?;
+            items.push(i);
+        }
+    }
+    Some(items)
 }
 
 /// An `item/started` or `item/completed` notification carrying an item that is not allowed.
@@ -73,15 +99,12 @@ impl AppServer {
     pub fn thread_start(&mut self, model: &str, cwd: &Path) -> Result<String, Error> {
         let cwd = cwd.to_str().ok_or(Error::Unavailable)?;
         let r = self.request("thread/start", json!({"model": model, "cwd": cwd, "ephemeral": false}))?;
+        let Some(items) = thread_items(&r) else { return Err(self.fail(Error::BadReply("thread/start"))) };
         // §6.1 also covers items the thread already carries (GUARD3 L-D).
-        let turns = r["thread"]["turns"].as_array().map(Vec::as_slice).unwrap_or_default();
-        if turns.iter().flat_map(|t| t["items"].as_array().into_iter().flatten()).any(|i| !allowed(i)) {
+        if items.iter().any(|i| !allowed(i)) {
             return Err(self.fail(Error::ToolsNotIsolated));
         }
-        match r["thread"]["id"].as_str() {
-            Some(id) if !id.is_empty() && id.len() <= 256 => Ok(id.to_owned()),
-            _ => Err(self.fail(Error::Unavailable)),
-        }
+        Ok(r["thread"]["id"].as_str().unwrap_or_default().to_owned())
     }
 
     /// Sets how long `turn` waits for any message before it gives up (default `TURN_IDLE_TIMEOUT`).
@@ -97,9 +120,14 @@ impl AppServer {
         let input = json!([{"type": "text", "text": text}]);
         self.send(&json!({"id": id, "method": "turn/start", "params": {"threadId": thread_id, "input": input}}))?;
         let mut turn_id = None;
+        let mut deadline = Instant::now() + self.turn_idle;
         loop {
-            let m = self.recv(Some(self.turn_idle))?;
+            let m = self.recv(Some(deadline.saturating_duration_since(Instant::now())))?;
             let p = &m["params"];
+            let item_note = m.get("id").is_none() && m["method"].as_str().is_some_and(|s| s.starts_with("item/"));
+            if item_note || (m.get("method").is_none() && m["id"] == id) {
+                deadline = Instant::now() + self.turn_idle;
+            }
             match m["method"].as_str() {
                 None if m["id"] == id => match m.get("result") {
                     Some(r) => turn_id = r["turn"]["id"].as_str().map(str::to_owned),

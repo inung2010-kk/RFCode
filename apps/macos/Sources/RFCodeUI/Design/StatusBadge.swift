@@ -20,15 +20,16 @@ public enum StatusTone: Sendable, CaseIterable {
 }
 
 /// The 6 pt status dot. Decorative: the text next to it carries the meaning for VoiceOver.
+/// Only ok, warn and error have a dot. Idle and "No connection" draw nothing and keep no space for it
+/// (SPEC-r2 §2, confirmed 12-02 after GUARD #49), so the text starts at the leading edge.
 public struct StatusDot: View {
-    private let tone: StatusTone?
+    private let tone: StatusTone
 
-    /// `nil` is idle: the dot keeps its space in the ink-3 color so rows stay aligned.
-    public init(_ tone: StatusTone?) { self.tone = tone }
+    public init(_ tone: StatusTone) { self.tone = tone }
 
     public var body: some View {
         Circle()
-            .fill(tone?.color ?? RFTokens.ink3)
+            .fill(tone.color)
             .frame(width: RFTokens.Metric.statusDot, height: RFTokens.Metric.statusDot)
             .accessibilityHidden(true)
     }
@@ -46,7 +47,7 @@ public struct StatusBadge: View {
 
     public var body: some View {
         HStack(spacing: 6) {
-            if tone != nil { StatusDot(tone) }
+            if let tone { StatusDot(tone) }
             Text(title)
                 .font(.caption)
                 .foregroundStyle(RFTokens.ink2)

@@ -61,6 +61,9 @@ pub enum Error {
     /// A built-in tool item or approval request arrived (§6.1); the session is over.
     ToolsNotIsolated,
     Cancelled, // the turn ended `interrupted`
+    /// A reply to the named request did not have the shape we check against (GUARD3 1c L2). Reported
+    /// as `codex_unavailable`; the variant says which reply to compare on a Codex update (§8.2).
+    BadReply(&'static str),
     /// The turn ended `failed`: one of the §7 codes, or `unknown`.
     Turn(&'static str),
 }
@@ -68,7 +71,7 @@ pub enum Error {
 impl Error {
     pub fn code(self) -> &'static str {
         match self {
-            Self::Unavailable => "codex_unavailable",
+            Self::Unavailable | Self::BadReply(_) => "codex_unavailable",
             Self::ToolsNotIsolated => "tools_not_isolated",
             Self::Cancelled => "cancelled",
             Self::Turn(c) => c,

@@ -16,12 +16,12 @@ struct ShellSidebar: View {
             VStack(alignment: .leading, spacing: 2) {
                 Divider()
                 HStack(spacing: 8) {
-                    StatusDot(connection.tone)
+                    if let tone = connection.tone { StatusDot(tone) }
                     connection.title.lineLimit(1)
                     Spacer(minLength: 8)
                     Text(connection.detail)
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(RFTokens.ink2)
                         .lineLimit(1)
                 }
                 .padding(.horizontal, 10)
@@ -57,7 +57,7 @@ struct ShellMiddleColumn: View {
                     Text("Sessions, files, and changes appear here.")
                 }
                 .font(.callout)
-                .foregroundStyle(RFTokens.ink3)
+                .foregroundStyle(RFTokens.ink2)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 .padding(.top, 48)
@@ -116,13 +116,14 @@ struct ShellWorkArea: View {
 }
 
 /// 24 pt bar under the work area: connection dot and name, current model ("—" when none).
+/// Text is ink-2 (7.39:1 light, 8.25:1 dark on `work`); ink-3 stays for placeholders only (SPEC-r2 §2).
 struct ShellStatusBar: View {
     let connection: ConnectionSummary
 
     var body: some View {
         HStack(spacing: 12) {
             HStack(spacing: 6) {
-                StatusDot(connection.tone)
+                if let tone = connection.tone { StatusDot(tone) }
                 connection.title
             }
             .accessibilityElement(children: .combine)
@@ -131,7 +132,7 @@ struct ShellStatusBar: View {
             Spacer(minLength: 0)
         }
         .font(.caption)
-        .foregroundStyle(RFTokens.ink3)
+        .foregroundStyle(RFTokens.ink2)
         .lineLimit(1)
         .padding(.horizontal, 14)
         .frame(height: RFTokens.Metric.statusBarHeight)
@@ -150,6 +151,9 @@ struct CommandButton: View {
     private let command: AppCommand
     private let prominent: Bool
 
+    /// The menu item's shortcut, shown inside the button.
+    var shortcutText: String { command.shortcut.description }
+
     init(_ command: AppCommand, prominent: Bool = false) {
         self.command = command
         self.prominent = prominent
@@ -159,7 +163,7 @@ struct CommandButton: View {
         let button = Button {} label: {
             HStack(spacing: 6) {
                 Text(LocalizedStringKey(command.titleKey))
-                Text(verbatim: command.shortcut.description).opacity(0.7)
+                Text(verbatim: shortcutText).opacity(0.7)
             }
         }
         .disabled(!command.isEnabled)

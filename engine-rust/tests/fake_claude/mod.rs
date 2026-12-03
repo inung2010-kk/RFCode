@@ -2,8 +2,10 @@
 //! real `process::argv` and giving them the real `process::env`.
 
 use rf_engine::provider::claude_code::process::{argv, env, Session};
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::ffi::OsString;
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -31,4 +33,20 @@ pub fn command(which: &str) -> (String, Vec<String>) {
 
 pub fn child_env(sock: &Path, key: &str) -> Vec<(OsString, OsString)> {
     env([("PATH".into(), "/usr/bin:/bin".into())], sock, key)
+}
+
+/// A fake client holding the key, talking to the socket directly (T7b): one request, one reply.
+/// `Null` when there is no socket.
+pub fn raw(sock: &Path, key: &str, mut req: Value) -> Value {
+    req["key"] = key.into();
+    let Ok(mut c) = UnixStream::connect(sock) else { return Value::Null };
+    writeln!(c, "{req}").unwrap();
+    let mut line = String::new();
+    BufReader::new(c).read_line(&mut line).unwrap();
+    serde_json::from_str(&line).unwrap()
+}
+
+/// What our PreToolUse hook sends for one call.
+pub fn hook_req(id: &str, tool: &str, input: &Value) -> Value {
+    json!({"kind": "hook", "tool_name": tool, "tool_input": input, "tool_use_id": id})
 }
