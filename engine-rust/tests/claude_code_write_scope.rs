@@ -163,4 +163,8 @@ fn the_hook_uses_it_for_write_tools_only() {
         let r = fake_claude::raw(&b.socket(), &hex(&key), req);
         assert_eq!(r["deny"].is_string(), denied, "{tool}");
     }
+    // NotebookEdit takes `notebook_path` (#63 L1).
+    let nb = json!({ "notebook_path": out.join("secret.txt").to_str().unwrap() });
+    let r = fake_claude::raw(&b.socket(), &hex(&key), fake_claude::hook_req("toolu_nb", "NotebookEdit", &nb));
+    assert!(r["deny"].is_string(), "NotebookEdit: {r}");
 }
