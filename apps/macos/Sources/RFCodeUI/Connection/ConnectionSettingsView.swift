@@ -5,7 +5,7 @@ import SwiftUI
 /// key and ChatGPT sign-in are wired when the engine side lands, until then their buttons are disabled.
 struct ConnectionSettingsView: View {
     /// String Catalog keys used only here, so the catalog test covers them.
-    static let catalogKeys = [
+    nonisolated static let catalogKeys = [
         "Connection Method", "Choose how RF Code reaches a model. You can change this anytime.",
         "API Key Connection", "Base URL", "Model", "Stored in your Keychain after you save.",
         "Check the connection to choose a model.", "Save", "Saving a key needs the RF Code engine, which isn’t running yet.",
