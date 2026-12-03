@@ -7,6 +7,7 @@
 use serde_json::Value;
 use std::collections::VecDeque;
 use std::ffi::OsString;
+use std::fs::Metadata;
 use std::io::ErrorKind;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
@@ -40,25 +41,23 @@ pub fn refusal(root: &Path, tool: &str, input: &Value) -> Option<String> {
 }
 
 /// The path a write to `p` would reach, or `None` if it is not a plain, singly linked file (or not
-/// there yet) or `lstat` fails other than with "not found".
+/// there yet) or `lstat` fails other than with "not found". `cur` never holds a link.
 fn walk(p: &Path) -> Option<PathBuf> {
     let mut todo: VecDeque<OsString> = parts(p);
     let mut cur = PathBuf::from("/");
     let mut links = 0;
-    let mut last: Option<std::fs::Metadata> = None;
     while let Some(part) = todo.pop_front() {
         if part == ".." {
             // `cur` holds no links, so its parent is the real parent; the kernel wants a folder here.
-            if last.as_ref().is_some_and(|m| !m.is_dir()) {
+            if !lstat(&cur)?.is_none_or(|m| m.is_dir()) {
                 return None;
             }
             cur.pop();
-            last = std::fs::symlink_metadata(&cur).ok();
             continue;
         }
         let next = cur.join(&part);
-        match std::fs::symlink_metadata(&next) {
-            Ok(m) if m.file_type().is_symlink() => {
+        match lstat(&next)? {
+            Some(m) if m.file_type().is_symlink() => {
                 links += 1;
                 let target = std::fs::read_link(&next).ok().filter(|_| links <= MAX_LINKS)?;
                 if target.is_absolute() {
@@ -67,22 +66,22 @@ fn walk(p: &Path) -> Option<PathBuf> {
                 for t in parts(&target).into_iter().rev() {
                     todo.push_front(t);
                 }
-                last = None;
             }
-            Ok(m) => {
-                cur = next;
-                last = Some(m);
-            }
-            Err(e) if e.kind() == ErrorKind::NotFound => {
-                cur = next;
-                last = None;
-            }
-            Err(_) => return None,
+            _ => cur = next,
         }
     }
-    match last {
+    match lstat(&cur)? {
         Some(m) if !m.file_type().is_file() || m.nlink() > 1 => None,
         _ => Some(cur),
+    }
+}
+
+/// `Some(None)` when not there; `None` on any other error.
+fn lstat(p: &Path) -> Option<Option<Metadata>> {
+    match std::fs::symlink_metadata(p) {
+        Ok(m) => Some(Some(m)),
+        Err(e) if e.kind() == ErrorKind::NotFound => Some(None),
+        Err(_) => None,
     }
 }
 
