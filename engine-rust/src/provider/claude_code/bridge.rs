@@ -6,7 +6,7 @@
 //! The key is not a secret from the user's own processes; holding it lets one write only what the
 //! real call would have written anyway.
 
-use super::Code;
+use super::{write_scope, Code};
 use crate::tools::guard::shell::shell_refusal;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -60,6 +60,7 @@ struct Shared {
     key: [u8; 32],
     approver: Approver,
     approve_timeout: Duration,
+    root: PathBuf,
     ledger: Mutex<HashMap<String, Entry>>,
     stop: AtomicBool,
 }
@@ -82,14 +83,22 @@ pub fn hex(b: &[u8]) -> String {
 }
 
 impl Bridge {
-    /// `dir` must not exist; it is made 0700 and holds `b.sock`, made 0600.
-    pub fn start(dir: &Path, key: [u8; 32], approver: Approver, approve_timeout: Duration) -> Result<Self, Code> {
+    /// `dir` must not exist; it is made 0700 and holds `b.sock`, made 0600. `root` is the session
+    /// folder, `realpath`ed once now; writes must stay under it (§4.2).
+    pub fn start(
+        dir: &Path,
+        root: &Path,
+        key: [u8; 32],
+        approver: Approver,
+        approve_timeout: Duration,
+    ) -> Result<Self, Code> {
+        let root = fs::canonicalize(root).map_err(|_| Code::Failed)?;
         DirBuilder::new().mode(0o700).create(dir).map_err(|_| Code::Failed)?;
         let sock = dir.join("b.sock");
         let listener = UnixListener::bind(&sock).map_err(|_| Code::Failed)?;
         fs::set_permissions(&sock, Permissions::from_mode(0o600)).map_err(|_| Code::Failed)?;
         let ledger = Mutex::new(HashMap::new());
-        let shared = Arc::new(Shared { key, approver, approve_timeout, ledger, stop: AtomicBool::new(false) });
+        let shared = Arc::new(Shared { key, approver, approve_timeout, root, ledger, stop: AtomicBool::new(false) });
         let s = shared.clone();
         std::thread::spawn(move || {
             for conn in listener.incoming() {
@@ -163,7 +172,7 @@ fn answer(s: &Shared, line: &[u8]) -> Option<Value> {
     }
     let tool = v["tool_name"].as_str().filter(|t| plain_id(t))?;
     let input = v.get("tool_input").filter(|i| i.is_object())?;
-    let refusal = guard(tool, input);
+    let refusal = guard(&s.root, tool, input);
     let deny = |why: &str| json!({ "deny": why });
     match v["kind"].as_str()? {
         "hook" => {
@@ -198,13 +207,14 @@ fn answer(s: &Shared, line: &[u8]) -> Option<Value> {
 }
 
 /// shell-guard (§4.2). `Some(reason)` refuses; the reason is our own sentence, for the model.
-fn guard(tool: &str, input: &Value) -> Option<String> {
+fn guard(root: &Path, tool: &str, input: &Value) -> Option<String> {
     match tool {
         "Bash" => match input["command"].as_str() {
             Some(c) => shell_refusal(c),
             None => Some("there is no command".into()),
         },
         "PowerShell" => Some("PowerShell is not available in RF Code".into()),
+        "Write" | "Edit" | "MultiEdit" | "NotebookEdit" => write_scope::refusal(root, tool, input),
         t if t.starts_with(OWN_TOOLS) => Some("this tool is for RF Code itself".into()),
         _ => None,
     }

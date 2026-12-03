@@ -9,6 +9,7 @@ use fake_claude::{dir, hook_req, raw};
 use rf_engine::provider::claude_code::bridge::{digest, hex, new_key, Approver, Bridge, MAX_LEDGER};
 use rf_engine::provider::claude_code::Code;
 use serde_json::{json, Value};
+use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -22,7 +23,7 @@ fn yes(name: &str) -> (Bridge, String, Arc<AtomicUsize>) {
         c.fetch_add(1, Ordering::SeqCst);
         let _ = a.reply.send(true);
     });
-    (Bridge::start(&dir(name), key, f, Duration::from_secs(5)).unwrap(), hex(&key), n)
+    (Bridge::start(&dir(name), Path::new("/tmp"), key, f, Duration::from_secs(5)).unwrap(), hex(&key), n)
 }
 
 fn approve(b: &Bridge, key: &str, id: Option<&str>, tool: &str, input: &Value) -> String {
@@ -64,12 +65,12 @@ fn digest_sorts_keys_and_keeps_strings_as_received() {
 #[test]
 fn approval_needs_a_waiting_hooked_call_and_is_asked_once() {
     let (b, k, asked) = yes("pair");
-    let w = json!({"file_path": "a.txt", "content": "x"});
+    let w = json!({"file_path": "/tmp/rfb-a.txt", "content": "x"});
     assert_eq!(approve(&b, &k, Some("toolu_none"), "Write", &w), "deny");
     assert_eq!(approve(&b, &k, None, "Write", &w), "deny");
     assert_eq!(asked.load(Ordering::SeqCst), 0, "no pair, no question");
     raw(&b.socket(), &k, hook_req("toolu_w1", "Write", &w));
-    assert_eq!(approve(&b, &k, Some("toolu_w1"), "Write", &json!({"file_path": "b.txt"})), "deny");
+    assert_eq!(approve(&b, &k, Some("toolu_w1"), "Write", &json!({"file_path": "/tmp/rfb-b.txt"})), "deny");
     assert_eq!(approve(&b, &k, Some("toolu_w1"), "Edit", &w), "deny");
     assert_eq!(approve(&b, &k, Some("bad id"), "Write", &w), "none", "empty reply: the child denies");
     assert_eq!(asked.load(Ordering::SeqCst), 0);

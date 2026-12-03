@@ -1,6 +1,6 @@
 //! A mock `codex-app-server` for ADR-0003 tests: a tiny binary compiled here. It never runs the real
 //! Codex or calls OpenAI. `<exe>.script` drives it: `on <method>` (or `on reply` for our answers)
-//! starts a block, `> <json>` writes a line with `{ID}` set to the incoming id, `hang` sleeps 30 s,
+//! starts a block, `> <json>` writes a line with `{ID}` set to the incoming id, `hang` sleeps 30 s, `nap` 0.3 s,
 //! `kid` starts a grandchild `sleep 300` (`kidhard`: one that ignores SIGTERM) and writes its pid to `<exe>.kid`. Argv and env go to
 //! `<exe>.env`, every line we write to `<exe>.in`.
 #![allow(dead_code)]
@@ -36,6 +36,8 @@ fn main() {
                 let sh = format!("{trap}exec /bin/sleep 300");
                 let k = std::process::Command::new("/bin/sh").args(["-c", &sh]).stdout(std::process::Stdio::null()).spawn().unwrap();
                 std::fs::write(p("kid"), k.id().to_string()).unwrap();
+            } else if on && s == "nap" {
+                std::thread::sleep(std::time::Duration::from_millis(300));
             } else if on && s == "hang" {
                 std::thread::sleep(std::time::Duration::from_secs(30));
             } else if let (true, Some(j)) = (on, s.strip_prefix("> ")) {
@@ -96,4 +98,16 @@ pub fn file(exe: &Path, ext: &str) -> String {
 /// How many times the token prefix shows up in `s`.
 pub fn leaks(s: &str) -> usize {
     s.matches("rfct_").count()
+}
+
+/// Kills the grandchild in `<exe>.kid` if the test panics, so a failing run leaves no `sleep 300`
+/// behind (GUARD3 1c L3). Only on panic: after a pass the pid is gone and could be reused.
+pub struct KidGuard(pub PathBuf);
+
+impl Drop for KidGuard {
+    fn drop(&mut self) {
+        if let (true, Ok(pid)) = (std::thread::panicking(), file(&self.0, "kid").trim().parse::<u32>()) {
+            let _ = std::process::Command::new("/bin/kill").args(["-KILL", &pid.to_string()]).status();
+        }
+    }
 }

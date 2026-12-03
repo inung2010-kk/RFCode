@@ -55,6 +55,8 @@ printf 'APPL????' > "$APP/Contents/PkgInfo"
 # String Catalog -> <lang>.lproj in the main bundle (no SwiftPM resource bundle: its accessor falls
 # back to the .build path and a bundle at the .app root breaks signing). Keys only for now.
 xcrun xcstringstool compile Resources/Localizable.xcstrings --output-directory "$APP/Contents/Resources"
+# Approved OpenAI Blossom marks for "Continue with ChatGPT", copied unmodified (SPEC-r2 §2).
+cp Resources/Brand/OAI_OpenAI-Blossom_Black.svg Resources/Brand/OAI_OpenAI-Blossom_White.svg "$APP/Contents/Resources/"
 
 # presets.json + SHA-256 check: added when the engine ships presets (method to be fixed with FORGE).
 

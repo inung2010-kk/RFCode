@@ -16,7 +16,8 @@ import Testing
             + ["Session", "No Sessions", "Open a Folder to Start", "RF Code works inside a folder you trust."]
             + ["RF Code’s engine stopped unexpectedly.", "Your sessions are saved. Restart the engine to continue.",
                "Report Issue…", "Restart Engine", "Restarting the engine…", "Unavailable until the engine restarts."]
-            + ShellStrings.keys
+            + ShellStrings.keys + ConnectionStrings.keys
+            + ConnectionSettingsView.catalogKeys
         #expect(Set(keys).subtracting(strings.keys).isEmpty, "missing: \(Set(keys).subtracting(strings.keys))")
     }
 }
