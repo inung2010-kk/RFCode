@@ -1,9 +1,11 @@
 //! ADR-0002 T4 (recorded stream replay), §3.4 start checks and the stream side of T8. The
 //! recording below is synthetic (shapes from the headless docs); no real Claude Code was run.
 
-use rf_engine::provider::claude_code::stream::{Decoder, Event as Ev, MAX_CARD_BYTES, MAX_LINE_BYTES};
+use rf_engine::provider::claude_code::stream::{Decoder, Event as Ev, Ledger, MAX_CARD_BYTES, MAX_LINE_BYTES};
 use rf_engine::provider::claude_code::Code;
 use rf_engine::provider::Delta;
+use serde_json::Value;
+use std::sync::Arc;
 
 const SID: &str = "6f1c2a7e-3b4d-4e5f-8a9b-0c1d2e3f4a5b";
 
@@ -13,8 +15,18 @@ fn init(mode: &str, status: &str) -> String {
     )
 }
 
+/// Every call was seen by our hook; `claude_code_ledger.rs` tests the check itself.
+struct Seen;
+
+impl Ledger for Seen {
+    fn check_result(&self, _: &str, _: &str, _: &Value) -> Result<(), Code> {
+        Ok(())
+    }
+    fn end_turn(&self) {}
+}
+
 fn run(lines: &[&str]) -> Result<Vec<Ev>, Code> {
-    let mut d = Decoder::new(SID);
+    let mut d = Decoder::new(SID, Arc::new(Seen));
     let mut out = Vec::new();
     for l in lines {
         out.extend(d.line(l.as_bytes())?);
@@ -35,7 +47,7 @@ fn replay_text_tools_retry_result_and_unknown_types() {
         r#"{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hel"}},"parent_tool_use_id":null}"#,
         r#"{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"lo"}}}"#,
         r#"{"type":"stream_event","event":{"type":"message_stop"}}"#,
-        r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Hello"},{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"ls"}}]}}"#,
+        r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Hello"},{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"ls"}},{"type":"tool_use","id":"toolu_2","name":"Read","input":{}}]}}"#,
         r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_1","content":[{"type":"text","text":"a"},{"type":"text","text":"b"}]}]}}"#,
         r#"{"type":"stream_event","parent_tool_use_id":"toolu_9","event":{"delta":{"type":"text_delta","text":"sub"}}}"#,
         r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_2","content":"no","is_error":true}]}}"#,
@@ -50,6 +62,7 @@ fn replay_text_tools_retry_result_and_unknown_types() {
         text("Hel"),
         text("lo"),
         Ev::Tool { id: "toolu_1".into(), name: "Bash".into(), input: r#"{"command":"ls"}"#.into() },
+        Ev::Tool { id: "toolu_2".into(), name: "Read".into(), input: "{}".into() },
         Ev::ToolResult { id: "toolu_1".into(), is_error: false, text: "a\nb".into() },
         Ev::ToolResult { id: "toolu_2".into(), is_error: true, text: "no".into() },
         Ev::Retry { attempt: 2, code: Some(Code::RateLimit) },
@@ -145,7 +158,8 @@ fn limits_and_bad_lines() {
     let tr = format!(
         r#"{{"type":"user","message":{{"content":[{{"type":"tool_result","tool_use_id":"t","content":"{big}"}}]}}}}"#
     );
-    let Ev::ToolResult { text, .. } = &run(&[&ok, &tr]).unwrap()[1] else { panic!() };
+    let use_t = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t","name":"Bash","input":{}}]}}"#;
+    let Ev::ToolResult { text, .. } = &run(&[&ok, use_t, &tr]).unwrap()[2] else { panic!() };
     assert!(text.len() <= MAX_CARD_BYTES && text.len() > MAX_CARD_BYTES - 3 && text.chars().all(|c| c == '가'));
     let tool = |id: &str, name: &str| {
         format!(
@@ -163,7 +177,7 @@ fn limits_and_bad_lines() {
     for bad in ["", "not json", "[]", r#"{"subtype":"init"}"#, bad_text] {
         assert_eq!(run(&[&ok, bad]).unwrap_err(), Code::Failed, "{bad}");
     }
-    let mut d = Decoder::new(SID);
+    let mut d = Decoder::new(SID, Arc::new(Seen));
     d.line(ok.as_bytes()).unwrap();
     let long = format!(r#"{{"type":"x","p":"{}"}}"#, "a".repeat(MAX_LINE_BYTES));
     assert_eq!(d.line(long.as_bytes()).unwrap_err(), Code::Failed);
