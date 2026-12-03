@@ -18,10 +18,12 @@ import Testing
         #expect(ConnectionSummary.stopped(name: "Sample").model == nil)
     }
 
-    /// Empty-state buttons mirror the menu: same command, same shortcut, same enabled state.
-    @Test func emptyStateButtonsUseMenuShortcuts() {
-        #expect(AppCommand.newSession.shortcut.description == "⌘N")
-        #expect(AppCommand.openFolder.shortcut.description == "⌘O")
+    /// Empty-state buttons show the menu command's own shortcut (GUARD #49 LOW-4: checks the button,
+    /// not only `AppCommand`). Shared actions are checked when S6/S7 enable the commands.
+    @Test @MainActor func emptyStateButtonsShowTheMenuShortcut() {
+        #expect(CommandButton(.newSession).shortcutText == "⌘N")
+        #expect(CommandButton(.openFolder, prominent: true).shortcutText == "⌘O")
+        #expect(CommandButton(.newSession).shortcutText == AppCommand.newSession.shortcut.description)
     }
 
     @Test func shellFitsTheMinimumWindowWidth() {
