@@ -56,10 +56,10 @@ fn deny_reason(out: &str) -> String {
 fn hook_says_deny_or_nothing_and_writes_the_ledger() {
     let d = dir("hook");
     let key = new_key().unwrap();
-    let b = Bridge::start(&d, key, no_ask(), APPROVE_TIMEOUT).unwrap();
+    let b = Bridge::start(&d, Path::new("/tmp"), key, no_ask(), APPROVE_TIMEOUT).unwrap();
     let e = child_env(&b.socket(), &hex(&key));
     assert_eq!(hook(&e, &pre("toolu_t1", "Bash", json!({"command": "ls -la"}))), (0, String::new()));
-    assert_eq!(hook(&e, &pre("toolu_t2", "Read", json!({"file_path": "a.txt"}))), (0, String::new()));
+    assert_eq!(hook(&e, &pre("toolu_t2", "Read", json!({"file_path": "/tmp/rfb-a.txt"}))), (0, String::new()));
     let (code, out) = hook(&e, &pre("toolu_t3", "Bash", json!({"command": "x=$(id)"})));
     assert_eq!(code, 0);
     assert!(deny_reason(&out).starts_with("an assignment in it runs a command"), "{out}");
@@ -70,7 +70,7 @@ fn hook_says_deny_or_nothing_and_writes_the_ledger() {
     // §4.4: every hooked call passes once, refused ones included; anything else is a bypass.
     let calls = [
         ("toolu_t1", "Bash", json!({"command": "ls -la"})),
-        ("toolu_t2", "Read", json!({"file_path": "a.txt"})),
+        ("toolu_t2", "Read", json!({"file_path": "/tmp/rfb-a.txt"})),
         ("toolu_t3", "Bash", json!({"command": "x=$(id)"})),
         ("toolu_t4", "Bash", json!({})),
         ("toolu_t5", "PowerShell", json!({"command": "dir"})),
@@ -87,7 +87,7 @@ fn hook_says_deny_or_nothing_and_writes_the_ledger() {
 fn any_doubt_blocks_with_exit_2_and_leaves_no_ledger_entry() {
     let d = dir("block");
     let key = new_key().unwrap();
-    let b = Bridge::start(&d, key, no_ask(), APPROVE_TIMEOUT).unwrap();
+    let b = Bridge::start(&d, Path::new("/tmp"), key, no_ask(), APPROVE_TIMEOUT).unwrap();
     let ok = pre("toolu_x", "Bash", json!({"command": "ls"}));
     let mut wrong = key;
     wrong[31] ^= 1;
@@ -122,11 +122,11 @@ fn any_doubt_blocks_with_exit_2_and_leaves_no_ledger_entry() {
 #[test]
 fn socket_is_private_and_removed_with_the_bridge() {
     let d = dir("perm");
-    let b = Bridge::start(&d, new_key().unwrap(), no_ask(), APPROVE_TIMEOUT).unwrap();
+    let b = Bridge::start(&d, Path::new("/tmp"), new_key().unwrap(), no_ask(), APPROVE_TIMEOUT).unwrap();
     let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
     assert_eq!((mode(&d), mode(&b.socket())), (0o700, 0o600));
     assert_eq!(
-        Bridge::start(&d, new_key().unwrap(), no_ask(), APPROVE_TIMEOUT).err(),
+        Bridge::start(&d, Path::new("/tmp"), new_key().unwrap(), no_ask(), APPROVE_TIMEOUT).err(),
         Some(Code::Failed),
         "folder exists"
     );

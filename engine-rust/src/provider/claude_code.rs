@@ -8,6 +8,8 @@ pub mod detect;
 #[cfg(unix)]
 pub mod process;
 pub mod stream;
+#[cfg(unix)]
+pub mod write_scope;
 
 /// §7 error codes the app shows its own text for. Never carries a path or the CLI's words.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
