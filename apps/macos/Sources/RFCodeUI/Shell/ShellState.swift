@@ -8,12 +8,14 @@ public enum ConnectionSummary: Equatable, Sendable {
     case connected(name: String, model: String?)
     case restarting(name: String)
     case stopped(name: String)
+    /// The engine reports the connection in error (ADR 0005 §2.4); `code` is its §3 code.
+    case failed(name: String, code: String)
 
     /// Sidebar footer and status bar title.
     var title: Text {
         switch self {
         case .none: Text("No connection")
-        case .connected(let name, _), .restarting(let name), .stopped(let name): Text(verbatim: name)
+        case .connected(let name, _), .restarting(let name), .stopped(let name), .failed(let name, _): Text(verbatim: name)
         }
     }
 
@@ -24,6 +26,7 @@ public enum ConnectionSummary: Equatable, Sendable {
         case .connected: "Connected"
         case .restarting: "Restarting"
         case .stopped: "Engine stopped"
+        case .failed: "Connection error"
         }
     }
 
@@ -33,7 +36,7 @@ public enum ConnectionSummary: Equatable, Sendable {
         case .none: nil
         case .connected: .ok
         case .restarting: .warn
-        case .stopped: .error
+        case .stopped, .failed: .error
         }
     }
 
@@ -46,7 +49,7 @@ public enum ConnectionSummary: Equatable, Sendable {
 /// String Catalog keys the shell uses, so the catalog test covers them.
 enum ShellStrings {
     static let keys = [
-        "No connection", "Not connected", "Connected", "Restarting", "Engine stopped",
+        "No connection", "Not connected", "Connected", "Restarting", "Engine stopped", "Connection error",
         "Projects", "No projects yet", "No project open.", "Sessions, files, and changes appear here.",
         "No Session Selected", "Start a new session, or pick one from the list.", "No model", "Status",
     ]

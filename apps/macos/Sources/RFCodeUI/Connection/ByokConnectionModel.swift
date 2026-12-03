@@ -1,0 +1,114 @@
+import Foundation
+import Observation
+import RFEngineKit
+
+/// Settings > Connection > API Key, over ADR 0005 (`_rf/setConnection` then `_rf/connectKey`).
+/// Without an engine (`client == nil`, today's app) every field is disabled: nothing typed here could
+/// go anywhere (GUARD #62 LOW-1). The key goes through `KeyEntryModel`, so the field is empty before
+/// the request leaves and the app never keeps it (ADR 0005 §4.1, C3).
+@MainActor @Observable
+package final class ByokConnectionModel {
+    package enum URLIssue: Equatable { case invalid, insecure }
+    package enum Failure: Equatable {
+        /// The engine answered the request with a JSON-RPC error (e.g. `connection_locked`), or it timed out.
+        case requestFailed
+    }
+
+    package var baseURL = ""
+    package var model = ""
+    package let key: KeyEntryModel
+    package private(set) var status: ConnectionStatus?
+    package private(set) var failure: Failure?
+    package private(set) var isBusy = false
+    @ObservationIgnored private let client: (any ConnectionClient)?
+    @ObservationIgnored private var label = "API Key"
+
+    package init(client: (any ConnectionClient)? = nil) {
+        self.client = client
+        let box = StatusBox()
+        key = KeyEntryModel { secret in
+            guard let client else { throw ConnectionError.engineTerminated }
+            let status = try await client.connectKey(secret)
+            await box.deliver(status)
+            return status.keyHint ?? ""
+        }
+        box.model = self
+    }
+
+    package var canEdit: Bool { client != nil && !isBusy }
+
+    /// http is allowed (local servers) but warned about; anything else that isn't http(s) is refused.
+    package var urlIssue: URLIssue? {
+        let text = baseURL.trimmingCharacters(in: .whitespaces)
+        guard !text.isEmpty else { return nil }
+        guard let url = URL(string: text), let scheme = url.scheme?.lowercased(), url.host() != nil else { return .invalid }
+        switch scheme {
+        case "https": return nil
+        case "http": return .insecure
+        default: return .invalid
+        }
+    }
+
+    package var canSave: Bool {
+        canEdit && !baseURL.isEmpty && urlIssue != .invalid && !model.trimmingCharacters(in: .whitespaces).isEmpty
+            && !key.field.isEmpty
+    }
+
+    /// What the shell shows (ADR 0005 §2.4 mapping).
+    package var summary: ConnectionSummary {
+        guard let status, status.kind == "byok" else { return .none }
+        switch status.state {
+        case .none: return .none
+        case .ready: return .connected(name: label, model: status.model)
+        case .error: return .failed(name: label, code: status.code ?? "")
+        }
+    }
+
+    /// Engine start or Settings opening: take the engine's current state (resets `seq`, §2.2).
+    package func refresh() async {
+        guard let client else { return }
+        do {
+            let list = try await client.listConnections()
+            if let row = list.kinds.first(where: { $0.kind == "byok" }) { label = row.label }
+            status = nil
+            apply(list.active)
+        } catch {
+            failure = .requestFailed
+        }
+    }
+
+    /// Choose BYOK with this endpoint and model, then send the key once. A failed `setConnection` sends no key.
+    package func save() async {
+        guard canSave, let client else { return }
+        isBusy = true
+        failure = nil
+        defer { isBusy = false }
+        do {
+            apply(try await client.setByok(baseURL: baseURL.trimmingCharacters(in: .whitespaces),
+                                           model: model.trimmingCharacters(in: .whitespaces)))
+        } catch {
+            key.field = ""
+            failure = .requestFailed
+            return
+        }
+        await key.submit()
+        if key.state == .failed { failure = .requestFailed }
+    }
+
+    package func disconnect() async {
+        guard let client else { return }
+        do { apply(try await client.disconnect(kind: "byok")) } catch { failure = .requestFailed }
+    }
+
+    /// Drops anything not newer than what was last applied (requests and, later, `_rf/connection`).
+    package func apply(_ new: ConnectionStatus) {
+        if let status, new.seq <= status.seq { return }
+        status = new
+    }
+}
+
+/// Lets the key sender reach the model without capturing `self` before init ends.
+@MainActor private final class StatusBox {
+    weak var model: ByokConnectionModel?
+    func deliver(_ status: ConnectionStatus) { model?.apply(status) }
+}
