@@ -1,6 +1,6 @@
 # ADR 0005: 연결 방식 3종 — 앱↔엔진 계약, 비밀 전달, 출시 차단 잠금
 
-- 상태: 제안(ARCH, 2026-12-03). GUARD3 검토 전.
+- 상태: 제안(ARCH, 2026-12-03). 개정 1: GUARD3 #59(6167295549) M1·L1~L5 반영.
 - 기준: main(#55 병합 뒤). ADR 0001 §5(엔진이 키체인 소유), ADR 0002(claude_code), ADR 0003(codex_app_server), RF-ENGINE-ARCH v1.5 §2.2·§3.6(BYOK, `_rf/*` 이름)을 하나의 계약으로 묶는다. 앞 문서와 다르면 이 문서가 연결 계약에 한해 우선한다(§8에 바뀐 점).
 - 범위: 연결 고르기·상태·끊기 메시지, 비밀의 저장·전달 경로, 출시 차단 조건이 닫히기 전 잠금. 화면 문구·배치는 PIXEL, 화면은 SWIFT(R-D3), 엔진 구현은 FORGE2(연결 계층)·FORGE(claude_code 잠금 해제 조건).
 - 소비자: `apps/macos/Sources/RFEngineKit/Transport/OutgoingMethod.swift`에 이미 있는 이름(`_rf/listConnections`, `_rf/setConnection`, `_rf/connectKey`, `_rf/disconnect`, `_rf/login`)을 그대로 쓰고, 알림 1개(`_rf/connection`)만 더한다.
@@ -43,7 +43,7 @@
 
 ### 2.2 엔진 → UI (알림)
 
-- `_rf/connection` = `Status`. 상태가 바뀔 때마다(고르기, 키 저장, 로그인 끝, 토큰 갱신 실패, 탐지 실패, 끊기). 요청 결과와 같은 값이면 보내지 않아도 된다. 순서: 같은 `kind`에 대해 마지막에 온 값이 맞다(`seq` 증가 정수로 판정).
+- `_rf/connection` = `Status`. 상태가 바뀔 때마다(고르기, 키 저장, 로그인 끝, 토큰 갱신 실패, 탐지 실패, 끊기). 요청 결과와 같은 값이면 보내지 않아도 된다. 순서: `seq`는 엔진 프로세스 전체에서 증가하고(요청 결과의 `Status`도 같은 수열), 앱은 마지막으로 받은 `seq` 이하의 `Status`는 종류와 무관하게 버린다. 엔진이 다시 시작하면 `listConnections` 결과로 초기화한다(#59 L4).
 - 기존 `_rf/error`는 **턴 오류**(공급자 429 등)만 나른다. 연결 상태 오류는 `_rf/connection`으로 간다.
 
 ### 2.3 타입
@@ -91,21 +91,21 @@ claude_code: ADR 0002 §7의 `claude_code_*` 그대로.
 ### 4.1 앱 쪽 규칙
 
 - `secret`은 `Redacted<String>`(main `Redacted.swift`)으로만 만든다. 화면 상태(`@State`)는 전송 직후 `""`로 비운다. 앱은 키체인·UserDefaults·파일에 비밀을 쓰지 않고 읽기 API도 없다.
-- 프로토콜 로그·진단: `JSONRPCConnection`이 요청을 기록할 때 `_rf/connectKey`의 params는 기록하지 않는다(메서드 이름만) [SWIFT: 현재 로그 경로 확인].
+- 프로토콜 로그·진단: main `JSONRPCConnection`에는 프로토콜 로그가 없다. 나중에 추가할 때 `_rf/connectKey`의 params는 기록하지 않는다(메서드 이름만, #59 L5).
 - 엔진 실행 argv와 env에 비밀을 넣지 않는다(엔진 실행은 지금처럼 고정 인자).
 
 ### 4.2 엔진 쪽 규칙
 
 - 비밀 타입은 `zeroize` + `Debug`/`Display`=`<redacted>`(ADR 0001 §5, main `auth/chatgpt.rs`의 `expose()` 패턴). `serde`로 다시 직렬화하지 않는다(`Serialize` 구현 금지).
 - 자식 프로세스: `env_clear()` 뒤 허용 목록 + 비밀 env 1개(main `codex_app_server.rs` 130행 방식). argv에는 넣지 않는다. 자식 stderr는 읽고 버린다(길이만 진단).
-- `_rf/connectKey` 처리: 파싱 직후 비밀 타입으로 옮기고 원본 `serde_json::Value`를 지운다. 키체인 쓰기 실패면 `storage_failed`이고 메모리에만 두지 않는다(재시작 뒤 조용히 사라지는 키 없음).
+- `_rf/connectKey` 처리: 파싱 직후 비밀 타입으로 옮기고, stdin 줄 버퍼와 꺼낸 `String`을 `zeroize`한다. serde 내부 복사본이 메모리에 남을 수 있음은 §7 수용 위험(#59 L2). 파싱·검증 오류는 코드(`invalid_params`)만 돌려주고 serde 오류 문구를 응답·stderr에 넣지 않는다(serde 문구는 `unknown variant`·`unknown field` 자리에 입력 값을 담음, #59 L3). 키체인 쓰기 실패면 `storage_failed`이고 메모리에만 두지 않는다(재시작 뒤 조용히 사라지는 키 없음).
 - 응답·알림·`_rf/error`·stderr 진단에 비밀·키체인 항목 이름·토큰 일부를 넣지 않는다(`keyHint`만 예외).
 
 ### 4.3 시험 (FORGE2·SWIFT, 합성 값만)
 
 | ID | 내용 | 담당 |
 |---|---|---|
-| C1 | 합성 키 `sk-test-…`로 `connectKey` → 엔진 stderr·프로토콜 로그·사용자 데이터 폴더 전체·응답에서 키 문자열 0건, `keyHint`만 일치 | FORGE2 |
+| C1 | 합성 키 `sk-test-…`로 `connectKey` → 엔진 stderr·프로토콜 로그·사용자 데이터 폴더 전체·응답에서 키 문자열 0건, `keyHint`만 일치. 잘못된 형태(합성 키를 `kind` 값·필드 이름·숫자 자리에 넣기)도 응답·stderr에 키 0건 | FORGE2 |
 | C2 | 가짜 codex 자식: argv에 토큰 0건, env에 `ACCESS_TOKEN` 1건, 허용 목록 밖 env 0건 | FORGE2 |
 | C3 | 앱: `connectKey` 뒤 `SecureField` 바인딩 값 `""`, `Redacted` 출력 `<redacted>`, 프로토콜 로그에 params 없음 | SWIFT |
 | C4 | 키체인 쓰기 실패 주입 → `error/storage_failed`, 다음 실행 `none` | FORGE2 |
@@ -114,8 +114,12 @@ claude_code: ADR 0002 §7의 `claude_code_*` 그대로.
 
 ### 5.1 규칙
 
-- 엔진에 종류별 잠금 표 `const LOCKS: &[(kind, gate_id)]`를 둔다. 표에 남은 종류는 `listConnections`에서 `available:false, locked:"release_gate"`, `setConnection`·`login`은 `error/connection_locked`로 거절하고 아무 것도 실행·저장하지 않는다(claude 탐지, OAuth 루프백 포함).
-- 표는 **빌드 시점 상수**다. 설정 파일·env·JSON-RPC로 바꿀 수 없다. 개발 시험용 해제는 `cfg(debug_assertions)` 빌드에서만 env `RF_ENGINE_DEV_UNLOCK=<kind>`를 읽는다. release 빌드에는 이 문자열이 없다(BUILD 검사: `strings`로 0건).
+- 엔진에 종류별 잠금 표 `const LOCKS: &[(kind, gate_id)]`를 둔다. 표에 남은 종류는 `listConnections`에서 `available:false, locked:"release_gate"`로 보인다.
+- **잠금 검사는 한 지점에서 한다**(GUARD3 #59 M1): 종류의 provider·계정 저장소를 만들거나 여는 함수 하나(`open_kind(kind)`)만 그 종류의 객체를 돌려주고, 이 함수가 먼저 `LOCKS`를 본다. 다른 코드는 provider·저장소를 직접 만들지 않는다(구현은 생성자를 모듈 밖에 공개하지 않아 강제).
+- 그래서 메서드 이름과 상관없이 잠긴 종류에 닿는 모든 요청 — `setConnection`, `login`, `_rf/chatgpt/*`(원격 폐기를 부르는 `signOut` 포함), 앞으로 생길 메서드 — 은 아무 것도 실행·저장·네트워크 호출하지 않고 `connection_locked`로 거절한다(claude 탐지, OAuth 루프백 포함).
+- 시작 때 저장된 활성 연결을 복원할 때도 `open_kind`를 거친다. 잠긴 종류면 `none`으로 시작하고 저장된 활성 값은 지우지 않는다(잠금이 풀린 빌드에서 다시 복원).
+- `session/prompt`는 턴마다 활성 연결을 `open_kind` 결과로만 쓴다. 활성이 잠긴 종류면(복원 실수·버그) 모델을 부르지 않고 `_rf/error {code:"connection_locked"}`.
+- 표는 **빌드 시점 상수**다. 설정 파일·env·JSON-RPC로 바꿀 수 없다. 개발 시험용 해제는 기본 꺼진 cargo feature `dev-unlock`과 `cfg(debug_assertions)`가 **둘 다** 켜진 빌드에서만 env `RF_ENGINE_DEV_UNLOCK=<kind>`를 읽는다(`debug_assertions`는 release 프로필에서도 켤 수 있어서 둘로 묶는다, #59 L1). release 빌드에는 이 문자열이 없다(BUILD 검사: `strings`로 0건, 빌드 명령에 `dev-unlock` feature와 `CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS` 없음).
 - 앱은 잠긴 행을 회색으로 보여 주고(R-D4 잠금 행 스타일 재사용) 고를 수 없게 한다. 문구는 "곧 제공"류가 아니라 PIXEL이 정한다. 앱이 행을 숨길지 보일지는 PIXEL·NOVA 결정이고, 어느 쪽이든 엔진 거절은 그대로다.
 - 터미널 모드(E17)도 같은 엔진 코드를 타므로 같은 잠금이 걸린다.
 
@@ -139,7 +143,9 @@ claude_code: ADR 0002 §7의 `claude_code_*` 그대로.
 
 | ID | 내용 | 담당 |
 |---|---|---|
-| L1 | release 프로필 빌드: `listConnections`에서 claude_code·codex가 `locked:"release_gate"`, `setConnection` → `connection_locked`, 가짜 `claude`·가짜 codex 실행 0회, 루프백 포트 열림 0회 | FORGE2 |
+| L1 | release 프로필 빌드: `listConnections`에서 claude_code·codex가 `locked:"release_gate"`, `setConnection`·`login` → `connection_locked`, `_rf/chatgpt/accounts/signOut`·`setActive` → `connection_locked`·네트워크 0회, 가짜 `claude`·가짜 codex 실행 0회, 루프백 포트 열림 0회 | FORGE2 |
+| L1b | 복원: 데이터 폴더에 활성 연결 `claude_code`를 저장해 둔 채 release 엔진 시작 → `listConnections.active.state = none`, 가짜 `claude` 실행 0회, 저장 값은 그대로 | FORGE2 |
+| L1c | 턴: 시험 전용 주입으로 활성 연결을 잠긴 종류로 둔 채 `session/prompt` → `_rf/error connection_locked`, 모델·자식 호출 0회 | FORGE2 |
 | L2 | release 바이너리 문자열에 `RF_ENGINE_DEV_UNLOCK` 0건 | BUILD |
 | L3 | debug 빌드 + env 해제 → 그 종류만 열림(다른 종류는 잠김) | FORGE2 |
 | L4 | 앱: 잠긴 행 선택 불가, 엔진이 `connection_locked`를 돌려줘도 상태 `none` 유지 | SWIFT(가짜 엔진) |
@@ -148,7 +154,7 @@ claude_code: ADR 0002 §7의 `claude_code_*` 그대로.
 
 | 순서 | 담당 | 내용 | 의존 |
 |---|---|---|---|
-| E-C1 | FORGE2 | 연결 계층: `Status`·`Kind`·`seq`, `listConnections`/`setConnection`/`disconnect`, `LOCKS`, `_rf/connection` 알림, L1·L3 | 없음 |
+| E-C1 | FORGE2 | 연결 계층: `Status`·`Kind`·`seq`, `listConnections`/`setConnection`/`disconnect`, `LOCKS`·`open_kind` 단일 검사(§5.1), 시작 복원, `_rf/connection` 알림, L1·L1b·L1c·L3 | 없음 |
 | E-C2 | FORGE2 | BYOK: `connectKey`·키체인·origin(E13), C1·C4 | E-C1 |
 | E-C3 | FORGE2 | codex·claude_code를 연결 계층에 붙임(잠긴 채로), C2 | E-C1, ADR 0002·0003 구현 |
 | A-C1 | SWIFT | R-D3 화면 3행 + `ConnectionSummary` 매핑 + 잠긴 행, 가짜 엔진으로 C3·L4 | 이 ADR 병합(엔진 대기 불필요) |
@@ -160,7 +166,8 @@ claude_code: ADR 0002 §7의 `claude_code_*` 그대로.
 
 - 같은 사용자의 다른 프로세스는 자식 env를 읽을 수 있다(ADR 0003 §5.1에서 수용). 키체인도 같은 사용자 위협 모델이다.
 - `_rf/connectKey`가 stdin 파이프를 지나는 동안 같은 사용자 프로세스가 엿볼 수 있는지는 파이프 권한상 불가로 본다 [확인 필요: 디버거 붙이기는 hardened runtime으로 막힘, BUILD 확인].
-- debug 해제 env가 release에 섞이는 실수는 L2로만 막는다.
+- debug 해제 env가 release에 섞이는 실수는 feature·`debug_assertions` 이중 조건과 L2로 막는다.
+- `_rf/connectKey`의 키는 serde 파싱 중간 복사본이 drop 뒤에도 메모리에 남을 수 있다(0으로 덮이지 않음). 같은 사용자 위협 모델 안이라 수용한다(#59 L2).
 - ad-hoc 서명 개발 빌드의 키체인 접근 창(ADR 0001 §5)은 그대로다.
 
 ## 8. 앞 문서와 바뀐 점
