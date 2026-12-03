@@ -1,14 +1,19 @@
+import RFEngineKit
 import SwiftUI
 
 /// Settings > Connection (connection-methods mock): the three methods on top, the chosen method's
-/// section below. Replaces the "future update" placeholder. No real provider is called here: saving a
-/// key and ChatGPT sign-in are wired when the engine side lands, until then their buttons are disabled.
+/// section below. The API key section talks to the engine through `connectionClient` (ADR 0005); with no
+/// engine it stays disabled. ChatGPT sign-in is wired with the Codex connection.
 struct ConnectionSettingsView: View {
     /// String Catalog keys used only here, so the catalog test covers them.
     nonisolated static let catalogKeys = [
         "Connection Method", "Choose how RF Code reaches a model. You can change this anytime.",
-        "API Key Connection", "Base URL", "Model", "Stored in your Keychain after you save.",
-        "Check the connection to choose a model.", "Save", "Saving a key needs the RF Code engine, which isn’t running yet.",
+        "API Key Connection", "Base URL", "Model", "Save", "Disconnect",
+        "Saving a key needs the RF Code engine, which isn’t running yet.",
+        "Plain http sends your key unencrypted. Use https unless this is a local server.",
+        "Enter a full http or https URL.", "Couldn’t connect. Check the details and try again.",
+        "Connected. The key ends in %@.", "Sent only within this Mac.", "Send your key over plain http?",
+        "Send over http", "The key and your prompts travel unencrypted to this address. Anyone on the network path can read them.", "Connected.", "The engine reports a connection error (%@).",
         "Your prompts and files go to this endpoint. Its retention policy applies.", "Use your ChatGPT plan",
         "Sign in to use Codex models with the limits of your ChatGPT plan. Your RF Code license is separate.",
         "Sign-in opens in your default browser.", "ChatGPT sign-in arrives with the Codex connection.",
@@ -16,7 +21,7 @@ struct ConnectionSettingsView: View {
     ]
 
     @AppStorage(ConnectionMethod.storageKey) private var methodRaw = ""
-    @State private var baseURL = ""
+    @Environment(\.connectionClient) private var client
 
     private var method: ConnectionMethod? { ConnectionMethod.stored(methodRaw) }
 
@@ -36,7 +41,7 @@ struct ConnectionSettingsView: View {
                 Text("Choose how RF Code reaches a model. You can change this anytime.")
             }
             switch method {
-            case .apiKey: apiKeySection
+            case .apiKey: ByokSection(client: client)
             case .chatGPT:
                 chatGPTSection
                 toolLockSection
@@ -44,33 +49,6 @@ struct ConnectionSettingsView: View {
             }
         }
         .formStyle(.grouped)
-    }
-
-    private var apiKeySection: some View {
-        Section {
-            TextField("Base URL", text: $baseURL, prompt: Text(verbatim: "https://api.example.com/v1"))
-            // Holds nothing until saving is wired through KeyEntryModel (no key is kept in this view).
-            SecureField("API Key", text: .constant(""), prompt: Text(verbatim: "sk-…"))
-                .disabled(true)
-            Picker("Model", selection: .constant("")) {
-                Text("Check the connection to choose a model.").tag("")
-            }
-            .disabled(true)
-            HStack {
-                Text("Saving a key needs the RF Code engine, which isn’t running yet.")
-                    .font(.caption).foregroundStyle(RFTokens.ink2)
-                Spacer()
-                Button("Save") {}.disabled(true)
-            }
-        } header: {
-            Text("API Key Connection")
-        } footer: {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Stored in your Keychain after you save.")
-                Text("Your prompts and files go to this endpoint. Its retention policy applies.")
-            }
-            .font(.caption).foregroundStyle(RFTokens.ink2)
-        }
     }
 
     private var chatGPTSection: some View {
@@ -102,6 +80,76 @@ struct ConnectionSettingsView: View {
                 Text("Tool requests ask in RF Code")
                 Text("Commands and file changes wait for your approval here.")
             }
+        }
+    }
+}
+
+extension EnvironmentValues {
+    /// The running engine's connection requests; nil until the app starts the engine (S2b).
+    @Entry var connectionClient: (any ConnectionClient)? = nil
+}
+
+/// API key form (connection-methods mock). Nothing here holds the key: it lives in `KeyEntryModel` only
+/// until Save, which empties the field before the request leaves.
+private struct ByokSection: View {
+    @State private var model: ByokConnectionModel
+    @State private var confirmingHTTP = false
+
+    init(client: (any ConnectionClient)?) { _model = State(initialValue: ByokConnectionModel(client: client)) }
+
+    var body: some View {
+        @Bindable var model = model
+        @Bindable var key = model.key
+        Section {
+            TextField("Base URL", text: $model.baseURL, prompt: Text(verbatim: "https://api.example.com/v1"))
+            if model.isLoopbackHTTP {
+                Text("Sent only within this Mac.").font(.caption).foregroundStyle(RFTokens.ink2)
+            } else if let issue = model.urlIssue {
+                Text(issue == .insecure ? "Plain http sends your key unencrypted. Use https unless this is a local server."
+                                        : "Enter a full http or https URL.")
+                    .font(.caption).foregroundStyle(issue == .insecure ? StatusTone.warn.color : StatusTone.error.color)
+            }
+            SecureField("API Key", text: $key.field, prompt: Text(verbatim: "sk-…"))
+            TextField("Model", text: $model.model)
+            HStack {
+                statusLine.font(.caption).foregroundStyle(RFTokens.ink2)
+                Spacer()
+                if model.summary != .none {
+                    Button("Disconnect") { Task { await model.disconnect() } }.disabled(!model.canEdit)
+                }
+                Button("Save") {
+                    if model.needsInsecureConfirmation { confirmingHTTP = true } else { Task { await model.save() } }
+                }
+                .disabled(!model.canSave)
+            }
+        } header: {
+            Text("API Key Connection")
+        } footer: {
+            Text("Your prompts and files go to this endpoint. Its retention policy applies.")
+                .font(.caption).foregroundStyle(RFTokens.ink2)
+        }
+        .disabled(!model.canEdit)
+        .confirmationDialog("Send your key over plain http?", isPresented: $confirmingHTTP) {
+            Button("Cancel", role: .cancel) {}.keyboardShortcut(.defaultAction)
+            Button("Send over http", role: .destructive) {
+                model.confirmInsecure()
+                Task { await model.save() }
+            }
+        } message: {
+            Text("The key and your prompts travel unencrypted to this address. Anyone on the network path can read them.")
+        }
+        .task { await model.refresh() }
+    }
+
+    private var statusLine: Text {
+        if !model.hasEngine { return Text("Saving a key needs the RF Code engine, which isn’t running yet.") }
+        if model.failure != nil { return Text("Couldn’t connect. Check the details and try again.") }
+        switch model.summary {
+        case .connected:
+            if let hint = model.status?.keyHint, !hint.isEmpty { return Text("Connected. The key ends in \(hint).") }
+            return Text("Connected.")
+        case .failed(_, let code): return Text("The engine reports a connection error (\(code)).")
+        default: return Text(verbatim: "")
         }
     }
 }
