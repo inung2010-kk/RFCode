@@ -10,6 +10,7 @@ use rf_engine::provider::claude_code::bridge::{hex, new_key, Bridge, APPROVE_TIM
 use rf_engine::provider::claude_code::stream::{Decoder, Event as Ev, Ledger, MAX_CARD_BYTES, MAX_OPEN_CALLS};
 use rf_engine::provider::claude_code::Code;
 use serde_json::{json, Value};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 const SID: &str = "6f1c2a7e-3b4d-4e5f-8a9b-0c1d2e3f4a5b";
@@ -105,7 +106,7 @@ fn results_without_their_call_are_bypasses() {
 #[test]
 fn the_real_bridge_on_the_stream() {
     let key = new_key().unwrap();
-    let b = Arc::new(Bridge::start(&dir("stream"), key, Box::new(|_| {}), APPROVE_TIMEOUT).unwrap());
+    let b = Arc::new(Bridge::start(&dir("stream"), Path::new("/tmp"), key, Box::new(|_| {}), APPROVE_TIMEOUT).unwrap());
     let hook = |id: &str, tool: &str, input: &Value| raw(&b.socket(), &hex(&key), hook_req(id, tool, input));
     let ls = json!({ "command": "ls", "description": "x" });
     let mut d = Decoder::new(SID, b.clone());
