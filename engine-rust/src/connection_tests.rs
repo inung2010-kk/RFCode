@@ -19,9 +19,9 @@ impl Opener for Counting {
     }
 }
 
-fn conns() -> (Rc<Connections>, Rc<Cell<u32>>) {
+fn conns(store: Option<PathBuf>) -> (Rc<Connections>, Rc<Cell<u32>>) {
     let n = Rc::new(Cell::new(0));
-    (Connections::new(Box::new(Counting(n.clone()))), n)
+    (Connections::new(Box::new(Counting(n.clone())), store), n)
 }
 
 fn force_active(c: &Connections, kind: Kind) {
@@ -31,7 +31,7 @@ fn force_active(c: &Connections, kind: Kind) {
 #[test]
 fn l1c_a_turn_on_a_locked_active_kind_is_refused_without_building() {
     for kind in [Kind::ClaudeCode, Kind::CodexAppServer] {
-        let (c, built) = conns();
+        let (c, built) = conns(None);
         force_active(&c, kind);
         assert_eq!(c.picker()().err(), Some(LOCKED), "{kind:?}");
         assert_eq!(built.get(), 0, "{kind:?}");
@@ -40,7 +40,7 @@ fn l1c_a_turn_on_a_locked_active_kind_is_refused_without_building() {
 
 #[test]
 fn every_locked_path_refuses_before_the_opener() {
-    let (c, built) = conns();
+    let (c, built) = conns(None);
     for k in ["claude_code", "codex_app_server"] {
         let (s, changed) = c.set(Some(json!({"kind": k, "params": {}})));
         assert_eq!((s["code"].as_str(), changed), (Some(LOCKED), false));
@@ -53,7 +53,7 @@ fn every_locked_path_refuses_before_the_opener() {
 
 #[test]
 fn an_unlocked_kind_is_built_on_set_and_on_every_turn() {
-    let (c, built) = conns();
+    let (c, built) = conns(None);
     let (s, changed) = c.set(Some(json!({"kind": "byok", "params": {"presetId": "p", "model": "m"}})));
     assert!(changed);
     assert_eq!(s, json!({"seq": 1, "kind": "byok", "state": "ready", "model": "m"}));
@@ -67,7 +67,7 @@ fn an_unlocked_kind_is_built_on_set_and_on_every_turn() {
 
 #[test]
 fn bad_params_are_refused_and_change_nothing() {
-    let (c, built) = conns();
+    let (c, built) = conns(None);
     for p in [
         json!({"kind": "byok"}),
         json!({"kind": "byok", "params": {"model": "m"}}),
@@ -82,4 +82,23 @@ fn bad_params_are_refused_and_change_nothing() {
         assert_eq!((s["code"].as_str(), changed), (Some("invalid_params"), false), "{p}");
     }
     assert_eq!(built.get(), 0);
+}
+
+#[test]
+fn l1b_restore_of_a_locked_kind_starts_none_and_keeps_the_file() {
+    let dir = std::env::temp_dir().join(format!("rf-conn-{}", std::process::id()));
+    let path = dir.join("engine/connection.json");
+    let saved = r#"{"kind":"claude_code","params":{"model":"m"}}"#;
+    write_private(&path, saved.as_bytes()).unwrap();
+    let (c, built) = conns(Some(path.clone()));
+    assert_eq!(c.status()["state"], "none");
+    assert_eq!(built.get(), 0);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), saved);
+
+    // An unlocked kind saved the same way is restored and built once.
+    write_private(&path, br#"{"kind":"byok","params":{"baseUrl":"https://x","model":"m"}}"#).unwrap();
+    let (c, built) = conns(Some(path.clone()));
+    assert_eq!(c.status()["state"], "ready");
+    assert_eq!(built.get(), 1);
+    std::fs::remove_dir_all(&dir).unwrap();
 }

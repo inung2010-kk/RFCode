@@ -3,12 +3,11 @@
 //! which is the only way to build anything for a kind. `_rf/setConnection`, `_rf/login`, `_rf/chatgpt/*`,
 //! `_rf/disconnect`, the restore at start and every `session/prompt` turn go through it.
 //! Responses carry codes only, never request text (§4.2, #59 L3).
-//! E-C1a (this): the layer and the turn path. E-C1b: the JSON-RPC methods, `_rf/connection`, the saved
-//! connection and its restore at start.
 
+use crate::io::{AsyncHandler, Engine};
 use crate::prompt::{Model, Pick};
 use serde_json::{json, Map, Value};
-use std::{cell::Cell, cell::RefCell, rc::Rc};
+use std::{cell::Cell, cell::RefCell, path::PathBuf, rc::Rc};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -53,6 +52,7 @@ pub const LOCKS: &[(Kind, &str)] =
 
 pub const LOCKED: &str = "connection_locked";
 const MAX_FIELD_BYTES: usize = 256;
+const MAX_STORE_BYTES: u64 = 16 * 1024;
 
 pub fn is_locked(kind: Kind) -> bool {
     LOCKS.iter().any(|(k, _)| *k == kind) && !dev_unlocked(kind)
@@ -100,14 +100,29 @@ struct Active {
 
 pub struct Connections {
     opener: Box<dyn Opener>,
+    store: Option<PathBuf>,
     seq: Cell<u64>,
     active: RefCell<Option<Active>>,
 }
 
+/// `~/Library/Application Support/RF Code/engine/connection.json`: kind and params only, never a secret.
+pub fn default_store() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME").filter(|h| !h.is_empty())?;
+    Some(PathBuf::from(home).join("Library/Application Support/RF Code/engine/connection.json"))
+}
+
 impl Connections {
-    /// Starts with no connection. Restoring the saved one (through `open_kind`) comes with the store (E-C1b).
-    pub fn new(opener: Box<dyn Opener>) -> Rc<Self> {
-        Rc::new(Connections { opener, seq: Cell::new(0), active: RefCell::new(None) })
+    /// Restores the saved active connection through `open_kind` (§5.1): a locked kind starts as `none`
+    /// and the saved value stays, so a build where it is unlocked restores it again.
+    pub fn new(opener: Box<dyn Opener>, store: Option<PathBuf>) -> Rc<Self> {
+        let c = Connections { opener, store, seq: Cell::new(0), active: RefCell::new(None) };
+        if let Some((kind, params)) = c.load() {
+            if let Ok(o) = c.open_kind(kind) {
+                let state = o.model(&params).map(drop);
+                *c.active.borrow_mut() = Some(Active { kind, params, state });
+            }
+        }
+        Rc::new(c)
     }
 
     /// The single lock check (ADR 0005 §5.1).
@@ -180,7 +195,10 @@ impl Connections {
         let Some(params) = check_params(kind, params) else {
             return (self.refusal(Some(kind), "invalid_params"), false);
         };
-        let state = opened.model(&params).map(drop);
+        let mut state = opened.model(&params).map(drop);
+        if state.is_ok() && !self.save(Some((kind, &params))) {
+            state = Err("storage_failed");
+        }
         (self.change(Some(Active { kind, params, state })), true)
     }
 
@@ -192,6 +210,9 @@ impl Connections {
         }
         if self.active.borrow().as_ref().map(|a| a.kind) != Some(kind) {
             return (self.status(), false);
+        }
+        if !self.save(None) {
+            return (self.refusal(Some(kind), "storage_failed"), false);
         }
         (self.change(None), true)
     }
@@ -206,6 +227,44 @@ impl Connections {
             },
         }
     }
+
+    fn load(&self) -> Option<(Kind, Map<String, Value>)> {
+        let path = self.store.as_ref()?;
+        let f = std::fs::File::open(path).ok()?;
+        let mut text = String::new();
+        std::io::Read::read_to_string(&mut std::io::Read::take(f, MAX_STORE_BYTES), &mut text).ok()?;
+        let (kind, params) = parse_set(serde_json::from_str(&text).ok())?;
+        Some((kind, check_params(kind, params)?))
+    }
+
+    /// Temp file (0600) + rename; `None` removes the file. A store-less engine (no HOME) saves nothing.
+    fn save(&self, active: Option<(Kind, &Map<String, Value>)>) -> bool {
+        let Some(path) = &self.store else { return true };
+        let Some((kind, params)) = active else {
+            return std::fs::remove_file(path)
+                .or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) })
+                .is_ok();
+        };
+        let text = json!({"kind": kind.name(), "params": params}).to_string();
+        write_private(path, text.as_bytes()).is_ok()
+    }
+}
+
+#[cfg(unix)]
+fn write_private(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    let dir = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+    let tmp = path.with_extension("tmp");
+    let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
+    f.write_all(bytes)?;
+    f.sync_all()?;
+    std::fs::rename(&tmp, path)
+}
+#[cfg(not(unix))]
+fn write_private(_: &std::path::Path, _: &[u8]) -> std::io::Result<()> {
+    Err(std::io::ErrorKind::Unsupported.into())
 }
 
 /// Exactly `{kind, params: {}}`: unknown fields or a non-object are `invalid_params`.
@@ -239,6 +298,39 @@ fn check_params(kind: Kind, params: Map<String, Value>) -> Option<Map<String, Va
         return None;
     }
     Some(params)
+}
+
+/// ADR 0005 §8: ADR 0003 §9's account methods under `_rf/chatgpt/`.
+pub const CHATGPT_METHODS: [&str; 6] = [
+    "_rf/chatgpt/accounts/list",
+    "_rf/chatgpt/login/start",
+    "_rf/chatgpt/login/cancel",
+    "_rf/chatgpt/accounts/setActive",
+    "_rf/chatgpt/accounts/rename",
+    "_rf/chatgpt/accounts/signOut",
+];
+
+/// Registers the connection methods. `_rf/connection` goes out when a request changed the Status.
+pub fn register(engine: &mut Engine, c: &Rc<Connections>) {
+    let h = |f: fn(&Connections, Option<Value>) -> (Value, bool)| -> AsyncHandler {
+        let c = c.clone();
+        Rc::new(move |p, ctx| {
+            let (v, changed) = f(&c, p);
+            Box::pin(async move {
+                if changed {
+                    let _ = ctx.notify("_rf/connection", &v).await;
+                }
+                Ok(v)
+            })
+        })
+    };
+    engine.register("_rf/listConnections", h(|c, _| (c.list(), false)));
+    engine.register("_rf/setConnection", h(Connections::set));
+    engine.register("_rf/disconnect", h(Connections::disconnect));
+    engine.register("_rf/login", h(|c, p| (c.chatgpt(only_kind(p.as_ref(), &["kind", "localId"])), false)));
+    for m in CHATGPT_METHODS {
+        engine.register(m, h(|c, _| (c.chatgpt(Some(Kind::CodexAppServer)), false)));
+    }
 }
 
 #[cfg(test)]
