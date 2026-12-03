@@ -33,6 +33,15 @@ fn item(method: &str, item: &str) -> String {
     format!("> {{\"method\":\"item/{method}\",\"params\":{{\"item\":{item}}}}}\n")
 }
 
+/// Runs `turn` on another thread and gives up after `limit`, so a missing timeout or `broken` mark
+/// fails the test instead of hanging the run (GUARD3 #60 L2).
+fn turn_within(mut s: AppServer, th: &str, limit: Duration) -> (Result<(), Error>, AppServer) {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let th = th.to_owned();
+    std::thread::spawn(move || tx.send((s.turn(&th, "hi", &mut |_| {}), s)).unwrap());
+    rx.recv_timeout(limit).expect("turn did not end in time")
+}
+
 fn end(status: &str, err: &str) -> String {
     format!("> {{\"method\":\"turn/completed\",\"params\":{{\"turn\":{{\"status\":\"{status}\"{err}}}}}}}\n")
 }
@@ -149,7 +158,8 @@ fn t6_items_outside_a_turn_are_checked() {
         let (exe, pin, home) = setup(&format!("t6-pre-{name}"), script);
         let mut s = AppServer::start(&exe, &pin, &home, &Tok, parent_env()).unwrap();
         assert_eq!(s.thread_start("gpt-test", &home), Err(Error::ToolsNotIsolated), "{name}");
-        assert_eq!(s.turn("th_1", "hi", &mut |_| {}), Err(Error::Unavailable), "{name}: still usable");
+        let (got, s) = turn_within(s, "th_1", Duration::from_secs(5));
+        assert_eq!(got, Err(Error::Unavailable), "{name}: still usable");
         s.shutdown();
     }
 }
@@ -161,11 +171,8 @@ fn a_silent_turn_times_out() {
     let mut s = AppServer::start(&exe, &pin, &home, &Tok, parent_env()).unwrap();
     let th = s.thread_start("gpt-test", &home).unwrap();
     s.set_turn_idle_timeout(Duration::from_millis(500));
-    let (tx, rx) = std::sync::mpsc::channel();
     let t = Instant::now();
-    // On a thread, so a missing timeout fails here instead of hanging the run.
-    std::thread::spawn(move || tx.send((s.turn(&th, "hi", &mut |_| {}), s)).unwrap());
-    let (r, s) = rx.recv_timeout(Duration::from_secs(5)).expect("turn did not time out");
+    let (r, s) = turn_within(s, &th, Duration::from_secs(5));
     assert_eq!(r, Err(Error::Unavailable), "{:?}", t.elapsed());
     s.shutdown();
 }
@@ -182,10 +189,8 @@ fn only_progress_resets_the_turn_idle_limit() {
         let mut s = AppServer::start(&exe, &pin, &home, &Tok, parent_env()).unwrap();
         let th = s.thread_start("gpt-test", &home).unwrap();
         s.set_turn_idle_timeout(Duration::from_millis(700));
-        let (tx, rx) = std::sync::mpsc::channel();
         let t = Instant::now();
-        std::thread::spawn(move || tx.send((s.turn(&th, "hi", &mut |_| {}), s)).unwrap());
-        let (r, s) = rx.recv_timeout(Duration::from_secs(10)).expect("turn did not end");
+        let (r, s) = turn_within(s, &th, Duration::from_secs(10));
         assert_eq!(r, want, "{name}");
         if name == "noise" {
             assert!(t.elapsed() < Duration::from_millis(1500), "noise kept the turn alive: {:?}", t.elapsed());
@@ -221,8 +226,30 @@ fn thread_start_reply_shape_is_checked() {
         } else {
             assert_eq!(got, Err(Error::BadReply("thread/start")), "{r}");
             assert_eq!(Error::BadReply("thread/start").code(), "codex_unavailable");
-            assert_eq!(s.turn("th_1", "hi", &mut |_| {}), Err(Error::Unavailable), "{r}: still usable");
+            let (got, back) = turn_within(s, "th_1", Duration::from_secs(5));
+            assert_eq!(got, Err(Error::Unavailable), "{r}: still usable");
+            s = back;
         }
         s.shutdown();
     }
+}
+
+/// GUARD3 #60 L1: the `turn/start` reply counts as progress. 0.6 s of noise, the reply, 0.6 s more
+/// noise, then `completed`: done at 1.2 s under a 1 s limit only if the reply reset it.
+#[test]
+fn the_turn_start_reply_resets_the_idle_limit() {
+    let noise = "> {\"method\":\"something/else\",\"params\":{}}\nnap\n".repeat(2);
+    let script = format!(
+        "on initialize\n> {{\"id\":{{ID}},\"result\":{{}}}}\non thread/start\n\
+         > {{\"id\":{{ID}},\"result\":{{\"thread\":{{\"id\":\"th_1\"}}}}}}\non turn/start\n{noise}\
+         > {{\"id\":{{ID}},\"result\":{{\"turn\":{{\"id\":\"tu_1\"}}}}}}\n{noise}{}",
+        end("completed", "")
+    );
+    let (exe, pin, home) = setup("idle-reply", &script);
+    let mut s = AppServer::start(&exe, &pin, &home, &Tok, parent_env()).unwrap();
+    let th = s.thread_start("gpt-test", &home).unwrap();
+    s.set_turn_idle_timeout(Duration::from_secs(1));
+    let (r, s) = turn_within(s, &th, Duration::from_secs(10));
+    assert_eq!(r, Ok(()));
+    s.shutdown();
 }
