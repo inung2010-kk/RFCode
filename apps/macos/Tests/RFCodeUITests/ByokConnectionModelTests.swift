@@ -92,6 +92,8 @@ private actor FakeConnectionEngine: ConnectionClient {
         #expect(model.key.field == "")
         #expect(model.summary == .none)
         #expect(model.failure == .requestFailed)
+        await model.disconnect()
+        #expect(model.failure == nil) // GUARD #67 LOW-3
     }
 
     /// §2.4: an error status maps to `.failed` with its code (error tone).
@@ -104,20 +106,49 @@ private actor FakeConnectionEngine: ConnectionClient {
         #expect(model.summary.tone == .error)
     }
 
-    /// §2.2: a status not newer than the last one is dropped.
+    /// §2.2: a status not newer than the last one (older or equal seq, GUARD #67 LOW-4) is dropped.
     @Test func staleStatusIsIgnored() async {
         let model = await filled(FakeConnectionEngine())
         await model.save()
         model.apply(ConnectionStatus(seq: 1, kind: nil, state: .none))
+        model.apply(ConnectionStatus(seq: model.status?.seq ?? 0, kind: nil, state: .none))
         #expect(model.summary != .none)
         await model.disconnect()
         #expect(model.summary == .none)
     }
 
+    /// GUARD #67 MEDIUM-1 (RF-ENGINE-ARCH §3.6): remote http sends nothing until confirmed; editing the URL
+    /// withdraws the confirmation; a loopback literal needs none.
+    @Test func remoteHTTPNeedsConfirmation() async {
+        let engine = FakeConnectionEngine()
+        let model = await filled(engine)
+        model.baseURL = "http://api.example.com/v1"
+        await model.save()
+        #expect(await engine.calls == ["list"])
+        model.confirmInsecure()
+        model.baseURL = "http://api.example.com/v2"
+        #expect(model.needsInsecureConfirmation)
+        model.confirmInsecure()
+        await model.save()
+        #expect(await engine.calls == ["list", "set http://api.example.com/v2 sample-model", "key"])
+
+        let local = await filled(FakeConnectionEngine())
+        local.baseURL = "http://127.0.0.1:8080/v1"
+        #expect(!local.needsInsecureConfirmation)
+    }
+
     @Test func urlChecks() {
-        let model = ByokConnectionModel()
+        let model = ByokConnectionModel(client: FakeConnectionEngine())
+        (model.baseURL, model.model, model.key.field) = ("   ", "m", fakeKey)
+        #expect(!model.canSave) // GUARD #67 LOW-2
         model.baseURL = "http://localhost:8080/v1"
         #expect(model.urlIssue == .insecure)
+        model.baseURL = "http://127.0.0.1:8080/v1"
+        #expect(model.urlIssue == nil && model.isLoopbackHTTP)
+        model.baseURL = "http://[::1]:8080/v1"
+        #expect(model.urlIssue == nil && model.isLoopbackHTTP)
+        model.baseURL = "http://127.example.com/v1"
+        #expect(model.urlIssue == .insecure && !model.isLoopbackHTTP)
         model.baseURL = "ftp://example.com"
         #expect(model.urlIssue == .invalid)
         model.baseURL = "not a url"

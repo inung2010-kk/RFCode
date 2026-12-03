@@ -12,7 +12,8 @@ struct ConnectionSettingsView: View {
         "Saving a key needs the RF Code engine, which isn’t running yet.",
         "Plain http sends your key unencrypted. Use https unless this is a local server.",
         "Enter a full http or https URL.", "Couldn’t connect. Check the details and try again.",
-        "Connected. The key ends in %@.", "Connected.", "The engine reports a connection error (%@).",
+        "Connected. The key ends in %@.", "Sent only within this Mac.", "Send your key over plain http?",
+        "Send over http", "The key and your prompts travel unencrypted to this address. Anyone on the network path can read them.", "Connected.", "The engine reports a connection error (%@).",
         "Your prompts and files go to this endpoint. Its retention policy applies.", "Use your ChatGPT plan",
         "Sign in to use Codex models with the limits of your ChatGPT plan. Your RF Code license is separate.",
         "Sign-in opens in your default browser.", "ChatGPT sign-in arrives with the Codex connection.",
@@ -92,6 +93,7 @@ extension EnvironmentValues {
 /// until Save, which empties the field before the request leaves.
 private struct ByokSection: View {
     @State private var model: ByokConnectionModel
+    @State private var confirmingHTTP = false
 
     init(client: (any ConnectionClient)?) { _model = State(initialValue: ByokConnectionModel(client: client)) }
 
@@ -100,7 +102,9 @@ private struct ByokSection: View {
         @Bindable var key = model.key
         Section {
             TextField("Base URL", text: $model.baseURL, prompt: Text(verbatim: "https://api.example.com/v1"))
-            if let issue = model.urlIssue {
+            if model.isLoopbackHTTP {
+                Text("Sent only within this Mac.").font(.caption).foregroundStyle(RFTokens.ink2)
+            } else if let issue = model.urlIssue {
                 Text(issue == .insecure ? "Plain http sends your key unencrypted. Use https unless this is a local server."
                                         : "Enter a full http or https URL.")
                     .font(.caption).foregroundStyle(issue == .insecure ? StatusTone.warn.color : StatusTone.error.color)
@@ -113,7 +117,10 @@ private struct ByokSection: View {
                 if model.summary != .none {
                     Button("Disconnect") { Task { await model.disconnect() } }.disabled(!model.canEdit)
                 }
-                Button("Save") { Task { await model.save() } }.disabled(!model.canSave)
+                Button("Save") {
+                    if model.needsInsecureConfirmation { confirmingHTTP = true } else { Task { await model.save() } }
+                }
+                .disabled(!model.canSave)
             }
         } header: {
             Text("API Key Connection")
@@ -121,12 +128,21 @@ private struct ByokSection: View {
             Text("Your prompts and files go to this endpoint. Its retention policy applies.")
                 .font(.caption).foregroundStyle(RFTokens.ink2)
         }
-        .disabled(!model.canEdit && !model.isBusy)
+        .disabled(!model.canEdit)
+        .confirmationDialog("Send your key over plain http?", isPresented: $confirmingHTTP) {
+            Button("Cancel", role: .cancel) {}.keyboardShortcut(.defaultAction)
+            Button("Send over http", role: .destructive) {
+                model.confirmInsecure()
+                Task { await model.save() }
+            }
+        } message: {
+            Text("The key and your prompts travel unencrypted to this address. Anyone on the network path can read them.")
+        }
         .task { await model.refresh() }
     }
 
     private var statusLine: Text {
-        if !model.canEdit && !model.isBusy { return Text("Saving a key needs the RF Code engine, which isn’t running yet.") }
+        if !model.hasEngine { return Text("Saving a key needs the RF Code engine, which isn’t running yet.") }
         if model.failure != nil { return Text("Couldn’t connect. Check the details and try again.") }
         switch model.summary {
         case .connected:

@@ -14,7 +14,10 @@ package final class ByokConnectionModel {
         case requestFailed
     }
 
-    package var baseURL = ""
+    /// Editing the URL withdraws an earlier http confirmation (GUARD #67 MEDIUM-1).
+    package var baseURL = "" { didSet { if baseURL != oldValue { insecureConfirmed = false } } }
+    /// The user accepted sending the key over plain http to this exact `baseURL` (RF-ENGINE-ARCH §3.6).
+    package private(set) var insecureConfirmed = false
     package var model = ""
     package let key: KeyEntryModel
     package private(set) var status: ConnectionStatus?
@@ -35,24 +38,41 @@ package final class ByokConnectionModel {
         box.model = self
     }
 
+    package var hasEngine: Bool { client != nil }
     package var canEdit: Bool { client != nil && !isBusy }
 
-    /// http is allowed (local servers) but warned about; anything else that isn't http(s) is refused.
+    private var trimmedURL: String { baseURL.trimmingCharacters(in: .whitespaces) }
+
+    /// http to a literal loopback address (127.0.0.0/8, ::1) never leaves this Mac and needs no confirmation.
+    /// `localhost` is a name that can be remapped, so it is treated like any other http host.
+    package var isLoopbackHTTP: Bool {
+        guard let url = URL(string: trimmedURL), url.scheme?.lowercased() == "http",
+              let host = url.host(percentEncoded: false) else { return false }
+        if host == "::1" || host == "[::1]" { return true }
+        let octets = host.split(separator: ".", omittingEmptySubsequences: false)
+        return octets.count == 4 && octets.allSatisfy { UInt8($0) != nil } && octets[0] == "127"
+    }
+
+    /// Other http is allowed but must be confirmed before the key is sent; anything not http(s) is refused.
     package var urlIssue: URLIssue? {
-        let text = baseURL.trimmingCharacters(in: .whitespaces)
-        guard !text.isEmpty else { return nil }
-        guard let url = URL(string: text), let scheme = url.scheme?.lowercased(), url.host() != nil else { return .invalid }
+        guard !trimmedURL.isEmpty else { return nil }
+        guard let url = URL(string: trimmedURL), let scheme = url.scheme?.lowercased(), url.host() != nil else { return .invalid }
         switch scheme {
         case "https": return nil
-        case "http": return .insecure
+        case "http": return isLoopbackHTTP ? nil : .insecure
         default: return .invalid
         }
     }
 
     package var canSave: Bool {
-        canEdit && !baseURL.isEmpty && urlIssue != .invalid && !model.trimmingCharacters(in: .whitespaces).isEmpty
+        canEdit && !trimmedURL.isEmpty && urlIssue != .invalid && !model.trimmingCharacters(in: .whitespaces).isEmpty
             && !key.field.isEmpty
     }
+
+    /// Save must ask first: plain http to a host that isn't a loopback literal, not yet confirmed.
+    package var needsInsecureConfirmation: Bool { urlIssue == .insecure && !insecureConfirmed }
+
+    package func confirmInsecure() { if urlIssue == .insecure { insecureConfirmed = true } }
 
     /// What the shell shows (ADR 0005 §2.4 mapping).
     package var summary: ConnectionSummary {
@@ -72,6 +92,7 @@ package final class ByokConnectionModel {
             if let row = list.kinds.first(where: { $0.kind == "byok" }) { label = row.label }
             status = nil
             apply(list.active)
+            failure = nil
         } catch {
             failure = .requestFailed
         }
@@ -79,25 +100,26 @@ package final class ByokConnectionModel {
 
     /// Choose BYOK with this endpoint and model, then send the key once. A failed `setConnection` sends no key.
     package func save() async {
-        guard canSave, let client else { return }
+        guard canSave, !needsInsecureConfirmation, let client else { return }
         isBusy = true
         failure = nil
         defer { isBusy = false }
         do {
-            apply(try await client.setByok(baseURL: baseURL.trimmingCharacters(in: .whitespaces),
+            apply(try await client.setByok(baseURL: trimmedURL,
                                            model: model.trimmingCharacters(in: .whitespaces)))
         } catch {
             key.field = ""
             failure = .requestFailed
             return
         }
+        guard !key.field.isEmpty else { failure = .requestFailed; return }
         await key.submit()
         if key.state == .failed { failure = .requestFailed }
     }
 
     package func disconnect() async {
         guard let client else { return }
-        do { apply(try await client.disconnect(kind: "byok")) } catch { failure = .requestFailed }
+        do { apply(try await client.disconnect(kind: "byok")); failure = nil } catch { failure = .requestFailed }
     }
 
     /// Drops anything not newer than what was last applied (requests and, later, `_rf/connection`).
