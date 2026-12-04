@@ -1,0 +1,55 @@
+#!/bin/bash
+# Release gate for rf-engine (ADR 0005 §5.1, GUARD3 #68 L2). Builds the release binary and checks that
+# the dev-unlock escape hatch is not in it. No signing, no network.
+#   tools/check-release.sh [--allow-unwired]
+# --allow-unwired: pass when the engine does not serve _rf/setConnection yet (interim, before the
+# connection layer is wired into main.rs). Without it, "Method not found" fails the gate.
+set -euo pipefail
+cd "$(dirname "$0")/../engine-rust"
+fail() { echo "check-release: FAIL: $*" >&2; exit 1; }
+ALLOW_UNWIRED=0; [ "${1:-}" = "--allow-unwired" ] && ALLOW_UNWIRED=1
+
+# 0. The release build must not be steered by the environment (debug_assertions can be set per profile).
+for v in CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS CARGO_BUILD_RUSTFLAGS RUSTFLAGS CARGO_ENCODED_RUSTFLAGS; do
+    [ -z "${!v:-}" ] || fail "$v is set; release gate builds with a clean environment"
+done
+
+# 1. dev-unlock must be off for the release build (cargo metadata, default features).
+HOST="$(rustc -vV | sed -n 's/^host: //p')"
+meta="$(cargo metadata --format-version 1 --locked --filter-platform "$HOST")" || fail "cargo metadata failed"
+python3 -c '
+import json,sys
+m=json.loads(sys.stdin.read())
+n=[x for x in m["resolve"]["nodes"] if x["id"].startswith("path+") and "rf-engine" in x["id"]]
+assert len(n)==1, "rf-engine node not found"
+f=n[0]["features"]
+print("rf-engine resolved features:",f)
+sys.exit(1 if "dev-unlock" in f else 0)' <<<"$meta" || fail "dev-unlock feature is enabled in the release resolve"
+tree_f="$(cargo tree -p rf-engine -e features --locked --depth 0 --prefix none -f '{f}')"
+case ",$tree_f," in *,dev-unlock,*) fail "cargo tree shows dev-unlock";; esac
+
+# 2. Build exactly as shipped: no --features, no debug-assertions override.
+cargo build --release --locked --bin rf-engine 2>&1 | tail -1
+BIN="$PWD/target/release/rf-engine"; [ -x "$BIN" ] || fail "no release binary"
+
+# 3. ADR 0005 L2: the env name is not in the binary.
+n=$(strings -a "$BIN" | grep -c 'RF_ENGINE_DEV_UNLOCK' || true)
+[ "$n" -eq 0 ] || fail "RF_ENGINE_DEV_UNLOCK appears $n time(s) in the release binary"
+echo "OK: strings RF_ENGINE_DEV_UNLOCK = 0"
+
+# 4. Runtime: with the env set, a locked kind is still refused with connection_locked.
+for kind in claude_code codex_app_server; do
+    out="$(printf '%s\n' \
+        '{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":1}}' \
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"_rf/setConnection\",\"params\":{\"kind\":\"$kind\",\"params\":{}}}" \
+        | RF_ENGINE_DEV_UNLOCK="$kind" timeout 10 "$BIN" 2>/dev/null || true)"
+    line="$(grep '"id":1' <<<"$out" || true)"
+    [ -n "$line" ] || fail "$kind: no answer to setConnection"
+    if grep -q 'connection_locked' <<<"$line"; then echo "OK: $kind refused with connection_locked (env set)"
+    elif grep -q '"Method not found"' <<<"$line"; then
+        [ "$ALLOW_UNWIRED" -eq 1 ] || fail "$kind: _rf/setConnection is not served (Method not found); cannot prove the lock. Use --allow-unwired only until it is wired"
+        echo "WARN: $kind: _rf/setConnection not served yet (unwired), lock NOT verified"
+    elif grep -q '"result"' <<<"$line"; then fail "$kind: setConnection succeeded with RF_ENGINE_DEV_UNLOCK set"
+    else fail "$kind: unexpected answer: ${line:0:200}"; fi
+done
+echo "check-release: PASS"
