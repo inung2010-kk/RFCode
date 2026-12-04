@@ -136,6 +136,16 @@ impl Bridge {
     }
 }
 
+impl super::stream::Ledger for Bridge {
+    fn check_result(&self, tool_use_id: &str, tool: &str, input: &Value) -> Result<(), Code> {
+        Bridge::check_result(self, tool_use_id, tool, input)
+    }
+
+    fn end_turn(&self) {
+        Bridge::end_turn(self)
+    }
+}
+
 impl Drop for Bridge {
     fn drop(&mut self) {
         self.shared.stop.store(true, Ordering::SeqCst);

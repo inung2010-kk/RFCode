@@ -5,6 +5,8 @@
 use super::Code;
 use crate::provider::{Delta, MAX_TOOL_ID_BYTES};
 use serde_json::Value;
+use std::collections::HashMap;
+use std::sync::Arc;
 
 /// One stdout line (§2). Longer ends the session with `claude_code_failed`.
 pub const MAX_LINE_BYTES: usize = 8 << 20;
@@ -29,16 +31,31 @@ pub enum Event {
     TurnEnd,
 }
 
-/// Per process. `session_id` is the UUID we passed in argv; `init` must echo it.
+/// Calls the stream may hold open at once; more ends the session (the bridge has the same bound).
+pub const MAX_OPEN_CALLS: usize = 4096;
+
+/// What our hook saw (ADR-0002 §4.4). The bridge in use; tests may give their own.
+pub trait Ledger: Send + Sync {
+    /// Did our hook see this very call? Used up either way.
+    fn check_result(&self, tool_use_id: &str, tool: &str, input: &Value) -> Result<(), Code>;
+    /// The turn's `result`: forget what is still waiting.
+    fn end_turn(&self);
+}
+
+/// Per process. `session_id` is the UUID we passed in argv; `init` must echo it. There is no
+/// decoder without a ledger, so no stream is shown unchecked.
 pub struct Decoder {
     session_id: String,
     started: bool,
     retry: Option<Code>,
+    ledger: Arc<dyn Ledger>,
+    /// `tool_use` blocks of this turn without a `tool_result` yet: name and full input.
+    open: HashMap<String, (String, Value)>,
 }
 
 impl Decoder {
-    pub fn new(session_id: &str) -> Self {
-        Self { session_id: session_id.to_owned(), started: false, retry: None }
+    pub fn new(session_id: &str, ledger: Arc<dyn Ledger>) -> Self {
+        Self { session_id: session_id.to_owned(), started: false, retry: None, ledger, open: HashMap::new() }
     }
 
     /// An error means: stop the process; show nothing more from it.
@@ -74,7 +91,12 @@ impl Decoder {
             ("assistant", _) => blocks()
                 .filter(|b| b["type"] == "tool_use")
                 .map(|b| {
-                    Ok(Event::Tool { id: id(&b["id"])?, name: id(&b["name"])?, input: cut(b["input"].to_string()) })
+                    let (i, name) = (id(&b["id"])?, id(&b["name"])?);
+                    if self.open.contains_key(&i) || self.open.len() >= MAX_OPEN_CALLS {
+                        return Err(Code::GuardBypassed);
+                    }
+                    self.open.insert(i.clone(), (name.clone(), b["input"].clone()));
+                    Ok(Event::Tool { id: i, name, input: cut(b["input"].to_string()) })
                 })
                 .collect::<Result<_, Code>>()?,
             ("user", _) => blocks()
@@ -86,7 +108,11 @@ impl Decoder {
                         _ => String::new(),
                     };
                     let is_error = b["is_error"].as_bool().unwrap_or(false);
-                    Ok(Event::ToolResult { id: id(&b["tool_use_id"])?, is_error, text: cut(text) })
+                    // §4.4: a result is shown only for a call of this stream that our hook saw.
+                    let i = id(&b["tool_use_id"])?;
+                    let (name, input) = self.open.remove(&i).ok_or(Code::GuardBypassed)?;
+                    self.ledger.check_result(&i, &name, &input)?;
+                    Ok(Event::ToolResult { id: i, is_error, text: cut(text) })
                 })
                 .collect::<Result<_, Code>>()?,
             ("system", Some("api_retry")) => {
@@ -111,6 +137,8 @@ impl Decoder {
                     Some(false) => Delta::Finish("stop".into()),
                     _ => Delta::Error { code: Some(retry.unwrap_or(Code::Failed).code().into()) },
                 }));
+                self.open.clear();
+                self.ledger.end_turn();
                 out.push(Event::TurnEnd);
                 out
             }
