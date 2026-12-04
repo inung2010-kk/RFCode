@@ -146,6 +146,7 @@ fn a_saved_value_that_fails_the_params_check_is_not_restored() {
         write_private(&path, saved.to_string().as_bytes()).unwrap();
         let (c, built) = conns(Some(path.clone()));
         assert_eq!((c.status()["state"].as_str(), built.get()), (Some("none"), 0), "{saved}");
+        assert!(!path.exists(), "GUARD3 #74 L1: a refused saved value is removed: {saved}");
     }
     std::fs::remove_dir_all(&d).unwrap();
 }
@@ -204,4 +205,46 @@ fn a_leftover_temp_file_or_link_is_replaced() {
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep");
     }
     std::fs::remove_dir_all(&d).unwrap();
+}
+
+/// ADR 0005 L1c response contract (GUARD3 #74 M1): through `register`, a turn on a locked active kind gives the
+/// app `_rf/error connection_locked` (not `no_connection`), ends with -32603 and builds nothing.
+#[tokio::test(flavor = "current_thread")]
+async fn l1c_a_locked_turn_tells_the_app_connection_locked() {
+    use tokio::io::{duplex, AsyncBufReadExt, AsyncWriteExt, BufReader};
+    for kind in [Kind::ClaudeCode, Kind::CodexAppServer] {
+        let (c, built) = conns(None);
+        force_active(&c, kind);
+        let mut e = Engine::new("9.9.9", Default::default(), |_| {});
+        register(&mut e, &c);
+        let (mut w, ein) = duplex(4096);
+        let (eout, cout) = duplex(4096);
+        let client = async {
+            let mut r = BufReader::new(cout).lines();
+            for l in [
+                json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"protocolVersion": 1}}),
+                json!({"jsonrpc": "2.0", "id": 1, "method": "session/prompt",
+                       "params": {"sessionId": "s1", "prompt": [{"type": "text", "text": "x"}]}}),
+            ] {
+                w.write_all(format!("{l}\n").as_bytes()).await.unwrap();
+            }
+            let mut got: Vec<Value> = vec![];
+            while got.last().is_none_or(|v| v["id"] != 1) {
+                got.push(serde_json::from_str(&r.next_line().await.unwrap().expect("a line")).unwrap());
+            }
+            drop(w);
+            got
+        };
+        let run = async { tokio::join!(e.serve(BufReader::new(ein), eout), client).1 };
+        let local = tokio::task::LocalSet::new();
+        let got = tokio::time::timeout(std::time::Duration::from_secs(10), local.run_until(run)).await.unwrap();
+        let error: Vec<&Value> = got.iter().filter(|v| v["method"] == "_rf/error").collect();
+        assert_eq!(
+            error,
+            [&json!({"jsonrpc": "2.0", "method": "_rf/error",
+                                   "params": {"code": "connection_locked", "sessionId": "s1"}})],
+            "{kind:?}"
+        );
+        assert_eq!((got.last().unwrap()["error"]["code"].as_i64(), built.get()), (Some(-32603), 0), "{kind:?}");
+    }
 }

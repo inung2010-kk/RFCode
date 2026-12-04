@@ -232,9 +232,15 @@ impl Connections {
         let path = self.store.as_ref()?;
         let f = std::fs::File::open(path).ok()?;
         let mut text = String::new();
-        std::io::Read::read_to_string(&mut std::io::Read::take(f, MAX_STORE_BYTES), &mut text).ok()?;
-        let (kind, params) = parse_set(serde_json::from_str(&text).ok())?;
-        Some((kind, check_params(kind, params)?))
+        let read = std::io::Read::read_to_string(&mut std::io::Read::take(f, MAX_STORE_BYTES), &mut text);
+        let checked = read.ok().and_then(|_| parse_set(serde_json::from_str(&text).ok()));
+        let checked = checked.and_then(|(kind, params)| Some((kind, check_params(kind, params)?)));
+        // GUARD3 #74 L1: a saved value that fails the check (say, a baseUrl with userinfo from an older build)
+        // is removed, not kept in plain text. A locked but valid kind is kept (L1b).
+        if checked.is_none() {
+            self.save(None);
+        }
+        checked
     }
 
     /// Temp file (0600) + rename; `None` removes the file. A store-less engine (no HOME) saves nothing.
