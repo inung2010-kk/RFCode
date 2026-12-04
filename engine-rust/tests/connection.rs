@@ -1,0 +1,161 @@
+// ADR 0005 §5.4 against the real binary over pipes, HOME pointed at a temp folder (synthetic values only).
+// L1: locked rows and refusals on every locked path. L1b: a saved locked kind is not restored and stays saved.
+// L3 (only with `--features dev-unlock`): the env unlocks that one kind and no other.
+
+use serde_json::{json, Value};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+const BIN: &str = env!("CARGO_BIN_EXE_rf-engine");
+const SECRET: &str = "sk-test-SYNTHETIC-0000";
+
+fn home(tag: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("rf-conn-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+fn store(home: &Path) -> PathBuf {
+    home.join("Library/Application Support/RF Code/engine/connection.json")
+}
+
+/// Sends initialize and `calls` (id 1..), returns the responses' results by id and the raw output.
+fn run(home: &Path, unlock: Option<&str>, calls: &[(&str, Value)]) -> (Vec<Value>, String) {
+    let mut cmd = Command::new(BIN);
+    cmd.env_clear().env("HOME", home).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    if let Some(k) = unlock {
+        cmd.env("RF_ENGINE_DEV_UNLOCK", k);
+    }
+    let mut p = cmd.spawn().unwrap();
+    let mut input =
+        String::from("{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1}}\n");
+    for (i, (m, params)) in calls.iter().enumerate() {
+        input += &format!("{}\n", json!({"jsonrpc": "2.0", "id": i + 1, "method": m, "params": params}));
+    }
+    p.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+    let out = p.wait_with_output().unwrap();
+    let text = String::from_utf8(out.stdout).unwrap() + &String::from_utf8_lossy(&out.stderr);
+    let mut results = vec![Value::Null; calls.len()];
+    for l in text.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()) {
+        if let Some(i) = l["id"].as_u64().filter(|i| *i > 0) {
+            results[i as usize - 1] = l.get("result").cloned().unwrap_or(l["error"].clone());
+        }
+    }
+    (results, text)
+}
+
+fn kind_row(list: &Value, kind: &str) -> Value {
+    list["kinds"].as_array().unwrap().iter().find(|k| k["kind"] == kind).unwrap().clone()
+}
+
+#[cfg(not(feature = "dev-unlock"))]
+#[test]
+fn l1_locked_kinds_are_shown_locked_and_every_path_refuses() {
+    let h = home("l1");
+    let (r, text) = run(
+        &h,
+        Some("claude_code"), // ignored without the feature
+        &[
+            ("_rf/listConnections", json!({})),
+            ("_rf/setConnection", json!({"kind": "claude_code", "params": {}})),
+            ("_rf/setConnection", json!({"kind": "codex_app_server", "params": {"localId": "a"}})),
+            ("_rf/login", json!({"kind": "codex_app_server"})),
+            ("_rf/chatgpt/accounts/signOut", json!({"localId": "a"})),
+            ("_rf/chatgpt/accounts/setActive", json!({"localId": "a"})),
+            ("_rf/disconnect", json!({"kind": "claude_code"})),
+            ("session/prompt", json!({"sessionId": "s1", "prompt": [{"type": "text", "text": "x"}]})),
+        ],
+    );
+    for k in ["claude_code", "codex_app_server"] {
+        assert_eq!(kind_row(&r[0], k)["locked"], "release_gate");
+        assert_eq!(kind_row(&r[0], k)["available"], false);
+    }
+    assert_eq!(kind_row(&r[0], "byok"), json!({"kind":"byok","available":true,"locked":null,"label":"API key"}));
+    assert_eq!(r[0]["active"], json!({"seq": 0, "kind": null, "state": "none"}));
+    for (i, res) in r.iter().enumerate().take(7).skip(1) {
+        assert_eq!(res["code"], "connection_locked", "call {}", i + 1);
+        assert_eq!(res["seq"], 0, "a refusal changes nothing");
+    }
+    assert!(text.contains(r#""code":"no_connection""#));
+    assert!(!text.contains("_rf/connection\""), "no state change, no notification");
+    assert!(!store(&h).exists(), "nothing saved");
+    std::fs::remove_dir_all(&h).unwrap();
+}
+
+#[test]
+fn l1b_a_saved_locked_kind_starts_none_and_stays_saved() {
+    let h = home("l1b");
+    let saved = r#"{"kind":"claude_code","params":{"model":"m"}}"#;
+    std::fs::create_dir_all(store(&h).parent().unwrap()).unwrap();
+    std::fs::write(store(&h), saved).unwrap();
+    let (r, _) = run(&h, None, &[("_rf/listConnections", json!({}))]);
+    assert_eq!(r[0]["active"], json!({"seq": 0, "kind": null, "state": "none"}));
+    assert_eq!(std::fs::read_to_string(store(&h)).unwrap(), saved);
+    std::fs::remove_dir_all(&h).unwrap();
+}
+
+#[test]
+fn refusals_never_echo_request_text() {
+    let h = home("echo");
+    let (r, text) = run(
+        &h,
+        None,
+        &[
+            ("_rf/setConnection", json!({"kind": SECRET, "params": {}})),
+            ("_rf/setConnection", json!({"kind": "byok", "params": {SECRET: "x", "model": "m"}})),
+            ("_rf/setConnection", json!({"kind": "byok", SECRET: 1, "params": {}})),
+            ("_rf/disconnect", json!({"kind": SECRET})),
+        ],
+    );
+    assert!(r.iter().all(|v| v["code"] == "invalid_params"), "{r:?}");
+    assert!(!text.contains(SECRET));
+    std::fs::remove_dir_all(&h).unwrap();
+}
+
+#[cfg(feature = "dev-unlock")]
+#[test]
+fn l3_the_dev_unlock_env_opens_that_kind_only() {
+    let h = home("l3");
+    let (r, _) = run(
+        &h,
+        Some("claude_code"),
+        &[
+            ("_rf/listConnections", json!({})),
+            ("_rf/setConnection", json!({"kind": "claude_code", "params": {}})),
+            ("_rf/setConnection", json!({"kind": "codex_app_server", "params": {"localId": "a"}})),
+        ],
+    );
+    assert_eq!(kind_row(&r[0], "claude_code")["locked"], Value::Null);
+    assert_eq!(kind_row(&r[0], "codex_app_server")["locked"], "release_gate");
+    // Opened, then refused by the not-yet-wired builder (E-C3): past the lock, nothing ran.
+    assert_eq!((&r[1]["kind"], &r[1]["code"], &r[1]["seq"]), (&json!("claude_code"), &json!("unsupported"), &json!(1)));
+    assert_eq!(r[2]["code"], "connection_locked");
+    std::fs::remove_dir_all(&h).unwrap();
+}
+
+/// GUARD3 #69 M1-1: a change sends one `_rf/connection` equal to the request's Status; a no-op sends none.
+#[test]
+fn a_change_sends_one_connection_notification_equal_to_the_status() {
+    let h = home("notify");
+    let (r, text) = run(
+        &h,
+        None,
+        &[
+            ("_rf/setConnection", json!({"kind": "byok", "params": {"presetId": "p", "model": "m"}})),
+            ("_rf/disconnect", json!({"kind": "byok"})),
+            ("_rf/disconnect", json!({"kind": "byok"})),
+        ],
+    );
+    let notes: Vec<Value> = text
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter(|l| l["method"] == "_rf/connection")
+        .map(|l| l["params"].clone())
+        .collect();
+    assert_eq!(r[0]["seq"], 1);
+    assert_eq!(r[1], json!({"seq": 2, "kind": null, "state": "none"}));
+    assert_eq!(notes, vec![r[0].clone(), r[1].clone()]);
+    std::fs::remove_dir_all(&h).unwrap();
+}

@@ -19,9 +19,9 @@ impl Opener for Counting {
     }
 }
 
-fn conns() -> (Rc<Connections>, Rc<Cell<u32>>) {
+fn conns(store: Option<PathBuf>) -> (Rc<Connections>, Rc<Cell<u32>>) {
     let n = Rc::new(Cell::new(0));
-    (Connections::new(Box::new(Counting(n.clone()))), n)
+    (Connections::new(Box::new(Counting(n.clone())), store), n)
 }
 
 fn force_active(c: &Connections, kind: Kind) {
@@ -31,7 +31,7 @@ fn force_active(c: &Connections, kind: Kind) {
 #[test]
 fn l1c_a_turn_on_a_locked_active_kind_is_refused_without_building() {
     for kind in [Kind::ClaudeCode, Kind::CodexAppServer] {
-        let (c, built) = conns();
+        let (c, built) = conns(None);
         force_active(&c, kind);
         assert_eq!(c.picker()().err(), Some(LOCKED), "{kind:?}");
         assert_eq!(built.get(), 0, "{kind:?}");
@@ -40,7 +40,7 @@ fn l1c_a_turn_on_a_locked_active_kind_is_refused_without_building() {
 
 #[test]
 fn every_locked_path_refuses_before_the_opener() {
-    let (c, built) = conns();
+    let (c, built) = conns(None);
     for k in ["claude_code", "codex_app_server"] {
         let (s, changed) = c.set(Some(json!({"kind": k, "params": {}})));
         assert_eq!((s["code"].as_str(), changed), (Some(LOCKED), false));
@@ -53,7 +53,7 @@ fn every_locked_path_refuses_before_the_opener() {
 
 #[test]
 fn an_unlocked_kind_is_built_on_set_and_on_every_turn() {
-    let (c, built) = conns();
+    let (c, built) = conns(None);
     let (s, changed) = c.set(Some(json!({"kind": "byok", "params": {"presetId": "p", "model": "m"}})));
     assert!(changed);
     assert_eq!(s, json!({"seq": 1, "kind": "byok", "state": "ready", "model": "m"}));
@@ -67,7 +67,7 @@ fn an_unlocked_kind_is_built_on_set_and_on_every_turn() {
 
 #[test]
 fn bad_params_are_refused_and_change_nothing() {
-    let (c, built) = conns();
+    let (c, built) = conns(None);
     for p in [
         json!({"kind": "byok"}),
         json!({"kind": "byok", "params": {"model": "m"}}),
@@ -82,4 +82,85 @@ fn bad_params_are_refused_and_change_nothing() {
         assert_eq!((s["code"].as_str(), changed), (Some("invalid_params"), false), "{p}");
     }
     assert_eq!(built.get(), 0);
+}
+
+#[test]
+fn l1b_restore_of_a_locked_kind_starts_none_and_keeps_the_file() {
+    let dir = std::env::temp_dir().join(format!("rf-conn-{}", std::process::id()));
+    let path = dir.join("engine/connection.json");
+    let saved = r#"{"kind":"claude_code","params":{"model":"m"}}"#;
+    write_private(&path, saved.as_bytes()).unwrap();
+    let (c, built) = conns(Some(path.clone()));
+    assert_eq!(c.status()["state"], "none");
+    assert_eq!(built.get(), 0);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), saved);
+
+    // An unlocked kind saved the same way is restored and built once.
+    write_private(&path, br#"{"kind":"byok","params":{"baseUrl":"https://x","model":"m"}}"#).unwrap();
+    let (c, built) = conns(Some(path.clone()));
+    assert_eq!(c.status()["state"], "ready");
+    assert_eq!(built.get(), 1);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+fn tmp(tag: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("rf-conn-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+const BYOK: &str = r#"{"kind":"byok","params":{"presetId":"p","model":"m"}}"#;
+
+/// GUARD3 #69 M1-2: a failed save is `storage_failed`, and a failed disconnect keeps the active connection.
+#[test]
+fn a_failed_save_is_storage_failed() {
+    let d = tmp("save");
+    std::fs::write(d.join("blocker"), "").unwrap();
+    let (c, _) = conns(Some(d.join("blocker/engine/connection.json")));
+    let (s, changed) = c.set(serde_json::from_str(BYOK).ok());
+    assert_eq!((s["state"].as_str(), s["code"].as_str(), changed), (Some("error"), Some("storage_failed"), true));
+
+    let path = d.join("engine/connection.json");
+    let (c, _) = conns(Some(path.clone()));
+    assert_eq!(c.set(serde_json::from_str(BYOK).ok()).0["state"], "ready");
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap(); // remove_file now fails with something other than NotFound
+    let (s, changed) = c.disconnect(Some(json!({"kind": "byok"})));
+    assert_eq!((s["code"].as_str(), changed), (Some("storage_failed"), false));
+    assert_eq!(c.status(), json!({"seq": 1, "kind": "byok", "state": "ready", "model": "m"}));
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+/// GUARD3 #69 M1-3: the restore checks the saved params again; a bad file starts `none` without building.
+#[test]
+fn a_saved_value_that_fails_the_params_check_is_not_restored() {
+    let d = tmp("load");
+    let path = d.join("engine/connection.json");
+    let long = "a".repeat(MAX_FIELD_BYTES + 1);
+    for saved in [
+        json!({"kind": "byok", "params": {"presetId": "p", "model": "m", "x": "y"}}),
+        json!({"kind": "byok", "params": {"presetId": "p", "model": long}}),
+        json!({"kind": "byok", "params": {"presetId": "p", "baseUrl": "https://x", "model": "m"}}),
+    ] {
+        write_private(&path, saved.to_string().as_bytes()).unwrap();
+        let (c, built) = conns(Some(path.clone()));
+        assert_eq!((c.status()["state"].as_str(), built.get()), (Some("none"), 0), "{saved}");
+    }
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+/// GUARD3 #69 M1-4: the saved file is 0600 in a 0700 folder.
+#[cfg(unix)]
+#[test]
+fn the_saved_file_is_private() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = tmp("mode");
+    let path = d.join("engine/connection.json");
+    let (c, _) = conns(Some(path.clone()));
+    assert_eq!(c.set(serde_json::from_str(BYOK).ok()).0["state"], "ready");
+    let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&path), 0o600);
+    assert_eq!(mode(path.parent().unwrap()), 0o700);
+    std::fs::remove_dir_all(&d).unwrap();
 }
