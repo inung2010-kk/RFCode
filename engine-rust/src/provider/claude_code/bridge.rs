@@ -114,6 +114,11 @@ impl Bridge {
         Ok(Self { dir: dir.to_owned(), shared })
     }
 
+    /// The session folder as `realpath`ed at start: `claude` runs in exactly this (#63 L2).
+    pub fn root(&self) -> &Path {
+        &self.shared.root
+    }
+
     pub fn socket(&self) -> PathBuf {
         self.dir.join("b.sock")
     }
