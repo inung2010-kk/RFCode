@@ -1,13 +1,11 @@
 #!/bin/bash
 # Release gate for rf-engine (ADR 0005 §5.1, GUARD3 #68 L2). Builds the release binary and checks that
 # the dev-unlock escape hatch is not in it. No signing, no network.
-#   tools/check-release.sh [--allow-unwired]
-# --allow-unwired: pass when the engine does not serve _rf/setConnection yet (interim, before the
-# connection layer is wired into main.rs). Without it, "Method not found" fails the gate.
+#   tools/check-release.sh
 set -euo pipefail
 cd "$(dirname "$0")/../engine-rust"
 fail() { echo "check-release: FAIL: $*" >&2; exit 1; }
-ALLOW_UNWIRED=0; [ "${1:-}" = "--allow-unwired" ] && ALLOW_UNWIRED=1
+[ "$#" -eq 0 ] || { echo "usage: tools/check-release.sh (no options)" >&2; exit 2; }
 
 # 0. The release build must not be steered by the environment (debug_assertions can be set per profile).
 for v in CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS CARGO_BUILD_RUSTFLAGS RUSTFLAGS CARGO_ENCODED_RUSTFLAGS; do
@@ -46,9 +44,6 @@ for kind in claude_code codex_app_server; do
     line="$(grep '"id":1' <<<"$out" || true)"
     [ -n "$line" ] || fail "$kind: no answer to setConnection"
     if grep -q 'connection_locked' <<<"$line"; then echo "OK: $kind refused with connection_locked (env set)"
-    elif grep -q '"Method not found"' <<<"$line"; then
-        [ "$ALLOW_UNWIRED" -eq 1 ] || fail "$kind: _rf/setConnection is not served (Method not found); cannot prove the lock. Use --allow-unwired only until it is wired"
-        echo "WARN: $kind: _rf/setConnection not served yet (unwired), lock NOT verified"
     elif grep -q '"result"' <<<"$line"; then fail "$kind: setConnection succeeded with RF_ENGINE_DEV_UNLOCK set"
     else fail "$kind: unexpected answer: ${line:0:200}"; fi
 done
