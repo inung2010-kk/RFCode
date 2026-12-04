@@ -2,6 +2,7 @@
 
 pub mod auth;
 pub mod connection;
+mod connection_url;
 pub mod io;
 pub mod jsonrpc;
 pub mod prompt;

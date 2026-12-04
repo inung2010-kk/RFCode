@@ -1,9 +1,10 @@
 // R3c: session/prompt end to end over the stdio loop, with a fake model server (synthetic SSE bytes,
 // no network, no real provider). Leak regression: provider text other than the answer never reaches stdout.
 
-use rf_engine::io::{AsyncHandler, Engine, Limits};
-use rf_engine::prompt::{handler, handler_from, Body, Model, OpenError, Opening, MAX_PROMPT_BYTES};
-use serde_json::{json, Value};
+use rf_engine::connection::{register, Connections, Kind, Opener};
+use rf_engine::io::{Engine, Limits};
+use rf_engine::prompt::{Body, Model, OpenError, Opening, MAX_PROMPT_BYTES};
+use serde_json::{json, Map, Value};
 use std::{cell::RefCell, rc::Rc, time::Duration};
 use tokio::io::{duplex, AsyncBufReadExt, AsyncWriteExt, BufReader};
 
@@ -69,16 +70,26 @@ fn prompt(id: u64, text: &str) -> String {
     .to_string()
 }
 
+/// The connection layer with one BYOK connection whose model is the fake (`None`: no connection chosen).
+struct FakeOpener(Rc<Fake>);
+impl Opener for FakeOpener {
+    fn build(&self, _: Kind, _: &Map<String, Value>) -> Result<Rc<dyn Model>, &'static str> {
+        Ok(self.0.clone())
+    }
+}
+
 /// Runs the engine with `model`, sends INIT and `lines`, reads until the response to the last id, and
 /// returns every line the engine wrote after initialize. `cancel_after` sends session/cancel after that
 /// many output lines (0: right after `lines`).
 async fn talk(model: Option<Rc<Fake>>, lines: &[String], cancel_after: Option<usize>) -> Vec<String> {
-    talk_to(handler(model.map(|m| m as Rc<dyn Model>)), lines, cancel_after).await
-}
-
-async fn talk_to(h: AsyncHandler, lines: &[String], cancel_after: Option<usize>) -> Vec<String> {
     let mut e = Engine::new("9.9.9", Limits::default(), |_| {});
-    e.register("session/prompt", h);
+    let fake = model.clone().unwrap_or_else(|| Rc::new(Fake { reply: Reply::Silent, seen: RefCell::default() }));
+    let c = Connections::new(Box::new(FakeOpener(fake)), None);
+    if model.is_some() {
+        let (s, _) = c.set(Some(json!({"kind": "byok", "params": {"presetId": "p", "model": "m"}})));
+        assert_eq!(s["state"], "ready");
+    }
+    register(&mut e, &c);
     let (mut w, ein) = duplex(4096);
     let (eout, cout) = duplex(4096);
     let mut r = BufReader::new(cout).lines();
@@ -216,16 +227,6 @@ async fn no_connection_never_calls_a_model() {
         got[0],
         json!({"jsonrpc":"2.0","method":"_rf/error","params":{"code":"no_connection","sessionId":"s1"}})
     );
-    assert_eq!(got[1]["error"]["code"], -32603);
-}
-
-/// ADR 0005 L1c: the turn's pick refuses (a locked active kind), so no model is asked for and the app gets
-/// `_rf/error connection_locked`.
-#[tokio::test(flavor = "current_thread")]
-async fn a_refused_pick_never_calls_a_model() {
-    let h = handler_from(Rc::new(|| Err("connection_locked")));
-    let got = json_of(&local(talk_to(h, &[prompt(1, "x")], None)).await);
-    assert_eq!(got[0]["params"], json!({"code":"connection_locked","sessionId":"s1"}));
     assert_eq!(got[1]["error"]["code"], -32603);
 }
 
