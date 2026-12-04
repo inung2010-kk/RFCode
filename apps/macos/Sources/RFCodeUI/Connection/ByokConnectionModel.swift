@@ -44,13 +44,22 @@ package final class ByokConnectionModel {
     private var trimmedURL: String { baseURL.trimmingCharacters(in: .whitespaces) }
 
     /// http to a literal loopback address (127.0.0.0/8, ::1) never leaves this Mac and needs no confirmation.
-    /// `localhost` is a name that can be remapped, so it is treated like any other http host.
+    /// `localhost` is a name that can be remapped, so it is treated like any other http host. Decided on the
+    /// host text alone, no DNS (RF-ENGINE-ARCH §3.6): strict dotted decimal only, so `127.1`, hex, leading
+    /// zeros, signs, percent-escapes and `::ffff:127.0.0.1` all ask first.
     package var isLoopbackHTTP: Bool {
         guard let url = URL(string: trimmedURL), url.scheme?.lowercased() == "http",
-              let host = url.host(percentEncoded: false) else { return false }
+              let host = url.host(percentEncoded: true) else { return false }
         if host == "::1" || host == "[::1]" { return true }
         let octets = host.split(separator: ".", omittingEmptySubsequences: false)
-        return octets.count == 4 && octets.allSatisfy { UInt8($0) != nil } && octets[0] == "127"
+        return octets.count == 4 && octets.allSatisfy(Self.isDecimalOctet) && octets[0] == "127"
+    }
+
+    /// 0-255 written as plain ASCII digits, without a leading zero (GUARD #67 LOW-2).
+    private static func isDecimalOctet(_ text: Substring) -> Bool {
+        guard (1...3).contains(text.count), text.allSatisfy({ ("0"..."9").contains($0) }),
+              text == "0" || text.first != "0", let value = Int(text) else { return false }
+        return value <= 255
     }
 
     /// Other http is allowed but must be confirmed before the key is sent; anything not http(s) is refused.

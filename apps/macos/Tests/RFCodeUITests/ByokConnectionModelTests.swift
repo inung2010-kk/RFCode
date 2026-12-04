@@ -11,10 +11,13 @@ private actor FakeConnectionEngine: ConnectionClient {
     var secrets: [String] = []
     var seq = 0
     var refuseSet = false
+    /// Runs while `setConnection` is in flight (to empty the key field mid-save).
+    var duringSet: (@MainActor @Sendable () -> Void)?
     var keyState = ConnectionStatus.State.ready
 
     func refuseSetConnection() { refuseSet = true }
     func keyResult(_ state: ConnectionStatus.State) { keyState = state }
+    func onSet(_ action: @escaping @MainActor @Sendable () -> Void) { duringSet = action }
 
     private func next(_ state: ConnectionStatus.State, code: String? = nil, model: String? = nil,
                       hint: String? = nil) -> ConnectionStatus {
@@ -31,6 +34,7 @@ private actor FakeConnectionEngine: ConnectionClient {
 
     func setByok(baseURL: String, model: String) async throws -> ConnectionStatus {
         calls.append("set \(baseURL) \(model)")
+        if let duringSet { await duringSet() }
         if refuseSet { throw ConnectionError.remote(code: -32000, message: "connection_locked") }
         return next(.none)
     }
@@ -135,6 +139,44 @@ private actor FakeConnectionEngine: ConnectionClient {
         let local = await filled(FakeConnectionEngine())
         local.baseURL = "http://127.0.0.1:8080/v1"
         #expect(!local.needsInsecureConfirmation)
+    }
+
+    /// GUARD #67 LOW-1/2 (RF-ENGINE-ARCH §3.6): only strict dotted-decimal 127/8 and ::1 skip the
+    /// confirmation. Private and public IPs, names, short/hex/zero-padded/signed/escaped forms all ask.
+    @Test func onlyStrictLoopbackLiteralsSkipConfirmation() {
+        let model = ByokConnectionModel(client: FakeConnectionEngine())
+        for host in ["127.0.0.1", "127.255.255.254", "127.0.0.0", "[::1]"] {
+            model.baseURL = "http://\(host):8080/v1"
+            #expect(model.isLoopbackHTTP && model.urlIssue == nil, "\(host)")
+        }
+        for host in ["10.0.0.5", "192.168.0.2", "128.0.0.1", "126.0.0.1", "localhost", "127.1", "0x7f.0.0.1",
+                     "127.0.0.01", "0127.0.0.1", "127.+0.0.1", "127.0.0.256", "%31%32%37.0.0.1",
+                     "[::ffff:127.0.0.1]", "127.0.0.1.example.com"] {
+            model.baseURL = "http://\(host)/v1"
+            #expect(!model.isLoopbackHTTP && model.urlIssue != nil, "\(host)")
+        }
+    }
+
+    /// GUARD #67 LOW-3: a successful refresh clears an earlier failure.
+    @Test func refreshClearsFailure() async {
+        let engine = FakeConnectionEngine()
+        await engine.refuseSetConnection()
+        let model = await filled(engine)
+        await model.save()
+        #expect(model.failure == .requestFailed)
+        await model.refresh()
+        #expect(model.failure == nil)
+    }
+
+    /// GUARD #67 LOW-3: if the key field is emptied while setConnection is in flight, no key is sent
+    /// and the save is reported as failed.
+    @Test func keyEmptiedDuringSaveSendsNoKey() async {
+        let engine = FakeConnectionEngine()
+        let model = await filled(engine)
+        await engine.onSet { [weak model] in model?.key.field = "" }
+        await model.save()
+        #expect(await engine.secrets.isEmpty)
+        #expect(model.failure == .requestFailed)
     }
 
     @Test func urlChecks() {
