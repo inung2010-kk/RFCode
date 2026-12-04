@@ -23,7 +23,10 @@ fn main() {
     std::fs::write(format!("{}.cwd", me.display()), std::env::current_dir().unwrap().display().to_string()).unwrap();
     let mode = std::fs::read_to_string(format!("{}.mode", me.display())).unwrap();
     extern "C" { fn signal(sig: i32, handler: usize) -> usize; }
-    if mode.trim() == "deaf" { unsafe { signal(2, 1) }; } // SIGINT ignored
+    if mode.trim().starts_with("deaf") { unsafe { signal(2, 1) }; } // SIGINT ignored
+    // Written once SIGINT is set up: the tests send it only after this.
+    std::fs::write(format!("{}.pid", me.display()), std::process::id().to_string()).unwrap();
+    if mode.trim() == "stay" { std::thread::sleep(std::time::Duration::from_secs(30)); }
     for line in std::io::stdin().lock().lines() {
         if line.unwrap().is_empty() { continue; }
         say(&format!(r##"{{"type":"system","subtype":"init","session_id":"{sid}","permissionMode":"default","model":"m","mcp_servers":[{{"name":"rfcode","status":"connected"}}]}}"##));
@@ -31,6 +34,16 @@ fn main() {
         let res = r##"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"x"}]}}"##;
         match mode.trim() {
             "hang" => { std::thread::sleep(std::time::Duration::from_secs(60)); }
+            // Silent and deaf: only CANCEL_WAIT ends the turn; 15 s later it would answer.
+            "deafhang" => { std::thread::sleep(std::time::Duration::from_secs(15)); }
+            "eof" => std::process::exit(0),
+            "flood" => {
+                // 64 MiB with no newline, then silence: only the line cap ends the turn.
+                let mut o = std::io::stdout();
+                for _ in 0..1024 { let _ = o.write_all(&[b'x'; 65536]); }
+                let _ = o.flush();
+                std::thread::sleep(std::time::Duration::from_secs(30));
+            }
             "deaf" => {
                 say(r##"{"type":"stream_event","event":{"delta":{"type":"text_delta","text":"a"}}}"##);
                 std::thread::sleep(std::time::Duration::from_millis(400));
@@ -146,6 +159,9 @@ fn a_tool_result_our_hook_did_not_see_ends_the_session() {
     let (r, seen) = turn(&mut s, false);
     assert_eq!(r, Err(Code::GuardBypassed));
     assert!(!seen.iter().any(|e| matches!(e, Event::ToolResult { .. })), "{seen:?}");
+    // Stopped once and reaped; a later drop signals nothing (#72 M2).
+    assert!(!s.running());
+    assert!(!alive(&f));
     // Stopped: the next turn cannot be sent.
     assert_eq!(turn(&mut s, false).0, Err(Code::Failed));
 }
@@ -160,12 +176,14 @@ fn cancel_interrupts_claude_and_shows_nothing_more() {
     // SIGINT ended it, well before CANCEL_WAIT (5 s) would have.
     assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
     assert!(seen.is_empty(), "{seen:?}");
+    assert!(!s.running());
 }
 
 #[test]
 fn a_claude_that_ignores_sigint_still_shows_nothing_after_cancel() {
     let f = fake("deaf", "deaf");
     let mut s = open(&f, &f.h.join("work"));
+    wait_pid(&f);
     // Cancel as soon as anything was shown; the rest of the turn still arrives, hidden.
     let shown = std::cell::Cell::new(false);
     let mut seen = Vec::new();
@@ -175,4 +193,65 @@ fn a_claude_that_ignores_sigint_still_shows_nothing_after_cancel() {
     });
     assert_eq!(r, Ok(Ended::Cancelled));
     assert!(matches!(seen[..], [Event::Started { .. }]), "{seen:?}");
+}
+
+fn wait_pid(f: &Fake) {
+    let t = Instant::now();
+    while !f.h.join("bin/claude.pid").exists() {
+        assert!(t.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn alive(f: &Fake) -> bool {
+    let pid = fs::read_to_string(f.h.join("bin/claude.pid")).unwrap();
+    std::process::Command::new("/bin/kill")
+        .args(["-0", pid.trim()])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .unwrap()
+        .success()
+}
+
+#[test]
+fn cancel_ends_by_cancel_wait_when_claude_ignores_sigint_and_stays_silent() {
+    let f = fake("deafhang", "deafhang");
+    let mut s = open(&f, &f.h.join("work"));
+    wait_pid(&f);
+    let t = Instant::now();
+    let (r, seen) = turn(&mut s, true);
+    assert_eq!(r, Ok(Ended::Cancelled));
+    // CANCEL_WAIT is 5 s; the fake would answer at 15 s.
+    assert!((Duration::from_secs(4)..Duration::from_secs(9)).contains(&t.elapsed()), "{:?}", t.elapsed());
+    assert!(seen.is_empty(), "{seen:?}");
+    assert!(!s.running() && !alive(&f));
+}
+
+#[test]
+fn claude_exiting_without_a_result_fails_the_turn() {
+    let f = fake("eof", "eof");
+    let mut s = open(&f, &f.h.join("work"));
+    assert_eq!(turn(&mut s, false).0, Err(Code::Failed));
+    assert!(!s.running());
+}
+
+#[test]
+fn a_line_without_end_fails_at_the_line_cap() {
+    let f = fake("flood", "flood");
+    let mut s = open(&f, &f.h.join("work"));
+    let t = Instant::now();
+    // Without the cap nothing would arrive until this cancel at 3 s.
+    let r = s.turn("hello", &|| t.elapsed() > Duration::from_secs(3), &mut |_| {});
+    assert_eq!(r, Err(Code::Failed));
+    assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
+}
+
+#[test]
+fn dropping_a_session_stops_claude() {
+    let f = fake("stay", "stay");
+    let s = open(&f, &f.h.join("work"));
+    wait_pid(&f);
+    assert!(alive(&f));
+    drop(s);
+    assert!(!alive(&f), "claude is stopped and reaped on drop");
 }

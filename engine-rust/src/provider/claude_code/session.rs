@@ -45,7 +45,8 @@ pub enum Ended {
 }
 
 pub struct ClaudeSession {
-    child: Child,
+    /// Taken by the one `stop`: a reaped pid is never signalled again (GUARD3 #72 M2).
+    child: Option<Child>,
     stdin: Option<ChildStdin>,
     lines: Receiver<Vec<u8>>,
     decoder: Decoder,
@@ -80,7 +81,7 @@ impl ClaudeSession {
             }
         });
         let decoder = Decoder::new(s.session_id, bridge.clone());
-        Ok(Self { child, stdin, lines, decoder, bridge })
+        Ok(Self { child: Some(child), stdin, lines, decoder, bridge })
     }
 
     /// Sends `text` and shows the turn through `on` until its `result`. `cancelled` is polled; once
@@ -100,7 +101,7 @@ impl ClaudeSession {
         let mut deadline: Option<Instant> = None;
         loop {
             if deadline.is_none() && cancelled() {
-                process::interrupt(&self.child);
+                self.child.as_ref().map(process::interrupt);
                 deadline = Some(Instant::now() + CANCEL_WAIT);
             }
             if deadline.is_some_and(|d| Instant::now() >= d) {
@@ -130,10 +131,17 @@ impl ClaudeSession {
         }
     }
 
-    /// §10 stop ladder. Then the bridge goes with `self`.
+    /// §10 stop ladder, at most once per session. Then the bridge goes with `self`.
     fn stop(&mut self) {
         drop(self.stdin.take());
-        process::stop(&mut self.child);
+        if let Some(mut c) = self.child.take() {
+            process::stop(&mut c);
+        }
+    }
+
+    /// False once a turn ended in `Code` or `Cancelled`: `claude` is stopped and reaped.
+    pub fn running(&self) -> bool {
+        self.child.is_some()
     }
 
     pub fn root(&self) -> &Path {
