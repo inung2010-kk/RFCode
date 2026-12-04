@@ -7,6 +7,8 @@ pub mod child;
 pub mod detect;
 #[cfg(unix)]
 pub mod process;
+#[cfg(unix)]
+pub mod session;
 pub mod stream;
 #[cfg(unix)]
 pub mod write_scope;
