@@ -5,7 +5,7 @@
 //! Responses carry codes only, never request text (§4.2, #59 L3).
 
 use crate::io::{AsyncHandler, Engine};
-use crate::prompt::{Model, Pick};
+use crate::prompt::{handler_from, Model, Pick};
 use serde_json::{json, Map, Value};
 use std::{cell::Cell, cell::RefCell, path::PathBuf, rc::Rc};
 
@@ -134,7 +134,7 @@ impl Connections {
     }
 
     /// For `session/prompt`: the active connection, opened again on every turn.
-    pub fn picker(self: &Rc<Self>) -> Pick {
+    pub(crate) fn picker(self: &Rc<Self>) -> Pick {
         let c = self.clone();
         Rc::new(move || c.turn_model())
     }
@@ -257,7 +257,9 @@ fn write_private(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     let dir = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
     std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
     let tmp = path.with_extension("tmp");
-    let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
+    // GUARD3 #69 L1: a fresh file every time, so the mode always applies and a planted link is not followed.
+    std::fs::remove_file(&tmp).or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) })?;
+    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
     f.write_all(bytes)?;
     f.sync_all()?;
     std::fs::rename(&tmp, path)
@@ -297,6 +299,10 @@ fn check_params(kind: Kind, params: Map<String, Value>) -> Option<Map<String, Va
     if kind == Kind::Byok && params.contains_key("presetId") == params.contains_key("baseUrl") {
         return None;
     }
+    // GUARD3 #69 L2: no userinfo or query in a base URL that is saved in plain text.
+    if let Some(url) = params.get("baseUrl") {
+        crate::connection_url::classify(url.as_str()?)?;
+    }
     Some(params)
 }
 
@@ -310,8 +316,10 @@ pub const CHATGPT_METHODS: [&str; 6] = [
     "_rf/chatgpt/accounts/signOut",
 ];
 
-/// Registers the connection methods. `_rf/connection` goes out when a request changed the Status.
+/// Registers `session/prompt` (its model comes from `picker`, so every turn goes through `open_kind`) and
+/// the connection methods. `_rf/connection` goes out when a request changed the Status.
 pub fn register(engine: &mut Engine, c: &Rc<Connections>) {
+    engine.register("session/prompt", handler_from(c.picker()));
     let h = |f: fn(&Connections, Option<Value>) -> (Value, bool)| -> AsyncHandler {
         let c = c.clone();
         Rc::new(move |p, ctx| {

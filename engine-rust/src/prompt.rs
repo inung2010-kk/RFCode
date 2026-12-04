@@ -34,15 +34,11 @@ const READ_BYTES: usize = 16 * 1024;
 
 /// Where each turn gets its model (ADR 0005 §5.1): the model, or the `_rf/error` code when there is none
 /// (`no_connection`, `connection_locked`, ...). Called once per turn, after the prompt is parsed.
-pub type Pick = Rc<dyn Fn() -> Result<Rc<dyn Model>, &'static str>>;
+pub(crate) type Pick = Rc<dyn Fn() -> Result<Rc<dyn Model>, &'static str>>;
 
-/// The `session/prompt` handler. `None` = no connection chosen yet: the model is never called (§3.6 test 1).
-pub fn handler(model: Option<Rc<dyn Model>>) -> AsyncHandler {
-    handler_from(Rc::new(move || model.clone().ok_or("no_connection")))
-}
-
-/// The `session/prompt` handler that asks `pick` for the model on every turn.
-pub fn handler_from(pick: Pick) -> AsyncHandler {
+/// The `session/prompt` handler that asks `pick` for the model on every turn. Crate-only (GUARD3 #68 L1):
+/// the one public way in is `connection::register`, whose pick goes through `open_kind`.
+pub(crate) fn handler_from(pick: Pick) -> AsyncHandler {
     Rc::new(move |params, ctx| {
         let pick = pick.clone();
         Box::pin(async move { run(pick, params, ctx).await })

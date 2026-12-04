@@ -164,3 +164,44 @@ fn the_saved_file_is_private() {
     assert_eq!(mode(path.parent().unwrap()), 0o700);
     std::fs::remove_dir_all(&d).unwrap();
 }
+
+/// GUARD3 #69 L2: a base URL with userinfo or a query is `invalid_params` and nothing is saved.
+#[test]
+fn a_base_url_with_userinfo_or_a_query_is_refused() {
+    let d = tmp("url");
+    let path = d.join("engine/connection.json");
+    let (c, built) = conns(Some(path.clone()));
+    for url in ["https://u:p@api.example.com/v1", "https://api.example.com/v1?key=k", "ftp://api.example.com"] {
+        let (s, changed) = c.set(Some(json!({"kind": "byok", "params": {"baseUrl": url, "model": "m"}})));
+        assert_eq!((s["code"].as_str(), changed, built.get()), (Some("invalid_params"), false, 0), "{url}");
+        assert!(!path.exists() && s.to_string().find(url).is_none());
+    }
+    let (s, _) = c.set(Some(json!({"kind": "byok", "params": {"baseUrl": "http://127.0.0.1:8080/v1", "model": "m"}})));
+    assert_eq!(s["state"], "ready");
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+/// GUARD3 #69 L1: a leftover temp file (0644) or a link in its place does not keep its mode or get followed.
+#[cfg(unix)]
+#[test]
+fn a_leftover_temp_file_or_link_is_replaced() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = tmp("tmpfile");
+    let path = d.join("engine/connection.json");
+    let tmp_path = path.with_extension("tmp");
+    let target = d.join("target");
+    std::fs::write(&target, "keep").unwrap();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    for leftover in [false, true] {
+        if leftover {
+            std::os::unix::fs::symlink(&target, &tmp_path).unwrap();
+        } else {
+            std::fs::write(&tmp_path, "old").unwrap();
+            std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        write_private(&path, b"{}").unwrap();
+        assert_eq!(std::fs::symlink_metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep");
+    }
+    std::fs::remove_dir_all(&d).unwrap();
+}

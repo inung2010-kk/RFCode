@@ -24,11 +24,9 @@ fn main() {
         std::process::exit(rf_engine::EXIT_PEER);
     };
     let mut engine = rf_engine::io::Engine::new(env!("CARGO_PKG_VERSION"), Default::default(), diag);
-    // ADR 0005: every turn takes its model from the connection layer's lock check (§5.1).
+    // ADR 0005: session/prompt and the connection methods; every turn goes through the lock check (§5.1).
     use rf_engine::connection::{default_store, register, Connections, Unwired};
-    let conns = Connections::new(Box::new(Unwired), default_store());
-    engine.register("session/prompt", rf_engine::prompt::handler_from(conns.picker()));
-    register(&mut engine, &conns);
+    register(&mut engine, &Connections::new(Box::new(Unwired), default_store()));
     let input = tokio::io::BufReader::with_capacity(64 * 1024, tokio::io::stdin());
     let code = rt.block_on(engine.serve(input, tokio::io::stdout()));
     // Exit without dropping the runtime: a blocking stdin read may still be parked on its thread.
