@@ -134,3 +134,28 @@ fn l3_the_dev_unlock_env_opens_that_kind_only() {
     assert_eq!(r[2]["code"], "connection_locked");
     std::fs::remove_dir_all(&h).unwrap();
 }
+
+/// GUARD3 #69 M1-1: a change sends one `_rf/connection` equal to the request's Status; a no-op sends none.
+#[test]
+fn a_change_sends_one_connection_notification_equal_to_the_status() {
+    let h = home("notify");
+    let (r, text) = run(
+        &h,
+        None,
+        &[
+            ("_rf/setConnection", json!({"kind": "byok", "params": {"presetId": "p", "model": "m"}})),
+            ("_rf/disconnect", json!({"kind": "byok"})),
+            ("_rf/disconnect", json!({"kind": "byok"})),
+        ],
+    );
+    let notes: Vec<Value> = text
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter(|l| l["method"] == "_rf/connection")
+        .map(|l| l["params"].clone())
+        .collect();
+    assert_eq!(r[0]["seq"], 1);
+    assert_eq!(r[1], json!({"seq": 2, "kind": null, "state": "none"}));
+    assert_eq!(notes, vec![r[0].clone(), r[1].clone()]);
+    std::fs::remove_dir_all(&h).unwrap();
+}

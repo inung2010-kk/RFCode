@@ -102,3 +102,65 @@ fn l1b_restore_of_a_locked_kind_starts_none_and_keeps_the_file() {
     assert_eq!(built.get(), 1);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+fn tmp(tag: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("rf-conn-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+const BYOK: &str = r#"{"kind":"byok","params":{"presetId":"p","model":"m"}}"#;
+
+/// GUARD3 #69 M1-2: a failed save is `storage_failed`, and a failed disconnect keeps the active connection.
+#[test]
+fn a_failed_save_is_storage_failed() {
+    let d = tmp("save");
+    std::fs::write(d.join("blocker"), "").unwrap();
+    let (c, _) = conns(Some(d.join("blocker/engine/connection.json")));
+    let (s, changed) = c.set(serde_json::from_str(BYOK).ok());
+    assert_eq!((s["state"].as_str(), s["code"].as_str(), changed), (Some("error"), Some("storage_failed"), true));
+
+    let path = d.join("engine/connection.json");
+    let (c, _) = conns(Some(path.clone()));
+    assert_eq!(c.set(serde_json::from_str(BYOK).ok()).0["state"], "ready");
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap(); // remove_file now fails with something other than NotFound
+    let (s, changed) = c.disconnect(Some(json!({"kind": "byok"})));
+    assert_eq!((s["code"].as_str(), changed), (Some("storage_failed"), false));
+    assert_eq!(c.status(), json!({"seq": 1, "kind": "byok", "state": "ready", "model": "m"}));
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+/// GUARD3 #69 M1-3: the restore checks the saved params again; a bad file starts `none` without building.
+#[test]
+fn a_saved_value_that_fails_the_params_check_is_not_restored() {
+    let d = tmp("load");
+    let path = d.join("engine/connection.json");
+    let long = "a".repeat(MAX_FIELD_BYTES + 1);
+    for saved in [
+        json!({"kind": "byok", "params": {"presetId": "p", "model": "m", "x": "y"}}),
+        json!({"kind": "byok", "params": {"presetId": "p", "model": long}}),
+        json!({"kind": "byok", "params": {"presetId": "p", "baseUrl": "https://x", "model": "m"}}),
+    ] {
+        write_private(&path, saved.to_string().as_bytes()).unwrap();
+        let (c, built) = conns(Some(path.clone()));
+        assert_eq!((c.status()["state"].as_str(), built.get()), (Some("none"), 0), "{saved}");
+    }
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+/// GUARD3 #69 M1-4: the saved file is 0600 in a 0700 folder.
+#[cfg(unix)]
+#[test]
+fn the_saved_file_is_private() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = tmp("mode");
+    let path = d.join("engine/connection.json");
+    let (c, _) = conns(Some(path.clone()));
+    assert_eq!(c.set(serde_json::from_str(BYOK).ok()).0["state"], "ready");
+    let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&path), 0o600);
+    assert_eq!(mode(path.parent().unwrap()), 0o700);
+    std::fs::remove_dir_all(&d).unwrap();
+}
