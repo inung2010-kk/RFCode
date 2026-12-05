@@ -165,9 +165,10 @@ private struct ChatGPTSection: View {
                     Spacer()
                     ForEach(actions, id: \.self) { action in
                         if action.showsBlossom {
-                            ContinueWithChatGPTButton {}
+                            ContinueWithChatGPTButton { Task { await model.signIn() } }.disabled(!model.isEnabled(action))
                         } else {
-                            Button(LocalizedStringKey(action.titleKey)) {}.disabled(!model.isEnabled(action))
+                            Button(LocalizedStringKey(action.titleKey)) { if action == .cancel { model.cancelSignIn() } }
+                                .disabled(!model.isEnabled(action))
                                 .keyboardShortcut(action == display.defaultAction ? .defaultAction : nil)
                         }
                     }
@@ -186,7 +187,8 @@ private struct ChatGPTSection: View {
         }
         .task { await model.refresh() }
         // SPEC §5: read the new state once when it changes (this also announces the error box).
-        .onChange(of: model.state) { _, new in
+        .onChange(of: model.state) { old, new in
+            guard old != .loading else { return }  // the first value isn't a change (GUARD #81 LOW-1)
             AccessibilityNotification.Announcement(String(localized: String.LocalizationValue(ChatGPTDisplay(new).rowKey))).post()
         }
     }

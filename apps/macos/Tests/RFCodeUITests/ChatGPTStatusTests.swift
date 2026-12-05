@@ -7,6 +7,10 @@ import Testing
 private actor FakeChatGPTEngine: ConnectionClient {
     let row: ConnectionKindInfo
     let active: ConnectionStatus
+    var loginReply: ConnectionStatus?
+    var logins = 0
+
+    func refuseLogin(with status: ConnectionStatus) { loginReply = status }
 
     init(available: Bool = true, locked: String? = nil, active: ConnectionStatus = .chatGPT(.none)) {
         row = ConnectionKindInfo(kind: "codex_app_server", available: available, locked: locked, label: "ChatGPT Plan")
@@ -17,6 +21,7 @@ private actor FakeChatGPTEngine: ConnectionClient {
     func setByok(baseURL: String, model: String) async throws -> ConnectionStatus { active }
     func connectKey(_ secret: Redacted<String>) async throws -> ConnectionStatus { active }
     func disconnect(kind: String) async throws -> ConnectionStatus { active }
+    func login() async throws -> ConnectionStatus? { logins += 1; return loginReply }
 }
 
 extension ConnectionStatus {
@@ -104,6 +109,62 @@ extension ConnectionStatus {
                                                            "Manage Usage", "Sign Out…", "Use Another Connection…", "Try Again"])
     }
 
+    // MARK: S3b: loading first (GUARD #81 LOW-1), sign-in, the engine's browser URL.
+
+    @Test func loadingUntilTheFirstAnswer() async {
+        let model = ChatGPTConnectionModel(client: FakeChatGPTEngine())
+        #expect(model.state == .loading)
+        let display = ChatGPTDisplay(.loading)
+        #expect(display.isLoading && display.mark == .none && display.actions.isEmpty && display.statusBarKey == nil)
+        #expect(!ChatGPTDisplay.catalogKeys.contains(""))
+        await model.refresh()
+        #expect(model.state == .notConnected)
+        let noEngine = ChatGPTConnectionModel(client: nil)
+        #expect(noEngine.state == .locked)
+    }
+
+    @Test func signInWaitsThenEndsOnTheNextStatus() async {
+        let engine = FakeChatGPTEngine()
+        let model = ChatGPTConnectionModel(client: engine)
+        await model.refresh()
+        #expect(model.isEnabled(.continueWithChatGPT) && !model.isEnabled(.cancel))
+        await model.signIn()
+        #expect(await engine.logins == 1)
+        #expect(model.state == .signingIn)
+        #expect(!model.isEnabled(.continueWithChatGPT) && model.isEnabled(.cancel))
+        #expect(!model.isEnabled(.reopenBrowser), "no openUrl notice in the app yet")
+        await model.signIn()
+        #expect(await engine.logins == 1, "no second request while waiting")
+        model.apply(.chatGPT(.ready, seq: 5))
+        #expect(model.state == .ready(limitReached: false))
+    }
+
+    @Test func refusedSignInShowsTheRefusalAndCancelStopsWaiting() async {
+        let engine = FakeChatGPTEngine()
+        await engine.refuseLogin(with: .chatGPT(.error, code: "codex_unavailable", seq: 2))
+        let model = ChatGPTConnectionModel(client: engine)
+        await model.refresh()
+        await model.signIn()
+        #expect(model.state == .error(.cantConnect))
+
+        let waiting = ChatGPTConnectionModel(client: FakeChatGPTEngine())
+        await waiting.refresh()
+        await waiting.signIn()
+        waiting.cancelSignIn()
+        #expect(waiting.state == .notConnected)
+    }
+
+    @Test func onlyTheOpenAIAuthorizePageOpens() {
+        #expect(ChatGPTSignInURL.isAllowed("https://auth.openai.com/api/accounts/authorize?client_id=x&state=s"))
+        for bad in ["http://auth.openai.com/api/accounts/authorize?a=1", "https://auth.openai.com.evil.test/api/accounts/authorize?",
+                    "https://auth.openai.com@evil.test/api/accounts/authorize?", "https://auth.openai.com:444/api/accounts/authorize?a",
+                    "https://auth.openai.com/api/accounts/authorize?a=1#x", "https://auth.openai.com/api/accounts/authorize/../x?a",
+                    "https://evil.test/?https://auth.openai.com/api/accounts/authorize?", "file:///etc/passwd", "",
+                    "https://auth.openai.com/api/accounts/authorize?a b"] {
+            #expect(!ChatGPTSignInURL.isAllowed(bad), "\(bad)")
+        }
+    }
+
     @Test func continueIsHiddenWhenItCantBePressed() {
         for state in ChatGPTDisplay.allStates {
             let display = ChatGPTDisplay(state)
@@ -113,6 +174,7 @@ extension ConnectionStatus {
         let model = ChatGPTConnectionModel(client: nil)
         #expect(!model.canSignIn)
         #expect(ChatGPTAction.allCases.allSatisfy { !model.isEnabled($0) })
+        #expect(ChatGPTConnectionModel(client: FakeChatGPTEngine()).canSignIn)
     }
 
     // MARK: 4-5. Marks, ink, Blossom, VoiceOver (SPEC §1, §5).
@@ -135,7 +197,7 @@ extension ConnectionStatus {
 
     @Test func modelReadsTheEngine() async {
         let gated = ChatGPTConnectionModel(client: FakeChatGPTEngine(available: false, locked: "release_gate"))
-        #expect(gated.state == .locked)
+        #expect(gated.state == .loading)
         await gated.refresh()
         #expect(gated.state == .locked)
 
