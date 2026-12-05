@@ -11,9 +11,12 @@ struct Fake(RefCell<Vec<String>>, RefCell<Vec<String>>);
 impl Model for Fake {
     fn open(&self, text: &str) -> Opening {
         self.1.borrow_mut().push(text.into());
-        let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"he\"}}]}\n\n\
-                   data: {\"choices\":[{\"delta\":{\"content\":\"llo\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
-        Box::pin(async move { Ok(Box::pin(std::io::Cursor::new(sse.as_bytes().to_vec())) as rf_engine::prompt::Body) })
+        // `esc` asks for an answer that tries to drive the terminal (#76 L1).
+        let esc = if text == "esc" { "\\u001b]52;c;eA==\\u0007" } else { "" };
+        let chunk =
+            |c: &str, end: &str| format!("data: {{\"choices\":[{{\"delta\":{{\"content\":\"{c}\"}}{end}}}]}}\n\n");
+        let sse = chunk(&format!("{esc}he"), "") + &chunk("llo", ",\"finish_reason\":\"stop\"") + "data: [DONE]\n\n";
+        Box::pin(async move { Ok(Box::pin(std::io::Cursor::new(sse.into_bytes())) as rf_engine::prompt::Body) })
     }
 }
 struct FakeOpener(Rc<Fake>);
@@ -36,13 +39,20 @@ fn go(
     let (c, fake) = c.unwrap_or((&own, &fake));
     let (mut input, mut out, mut err) = (stdin.as_bytes(), vec![], vec![]);
     let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
-    let code = cli(&args, c, Term { input: &mut input, out: &mut out, err: &mut err, tty });
+    let code = cli(&args, c, Term { input: &mut input, out: &mut out, err: &mut err, tty, out_tty: tty });
     let seen = fake.0.borrow().clone();
     (code, String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap(), seen)
 }
 
-fn connect(url: &str, tty: bool, stdin: &str) -> (i32, String, Vec<String>) {
-    let (code, out, err, seen) = go(&["connect", "--base-url", url, "--model", "m"], tty, stdin, None);
+/// Runs `f` on its own thread: a hang fails in seconds, not at the harness timeout (#76 L3).
+fn within<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || tx.send(f()));
+    rx.recv_timeout(std::time::Duration::from_secs(20)).expect("hung or panicked")
+}
+
+fn connect(url: &'static str, tty: bool, stdin: &'static str) -> (i32, String, Vec<String>) {
+    let (code, out, err, seen) = within(move || go(&["connect", "--base-url", url, "--model", "m"], tty, stdin, None));
     assert_eq!(out, "");
     (code, err, seen)
 }
@@ -101,7 +111,7 @@ fn invalid_urls_and_args_are_usage_errors() {
         &["login"],
     ];
     for args in bad {
-        let (code, out, err, seen) = go(args, true, "y\n", None);
+        let (code, out, err, seen) = within(move || go(args, true, "y\n", None));
         assert_eq!((code, out.as_str(), seen.len()), (EXIT_USAGE, "", 0), "{args:?}");
         assert!(err.starts_with("usage: rf-code"), "{err}");
     }
@@ -122,6 +132,20 @@ fn run_prints_the_answer_through_the_connection() {
 }
 
 #[test]
+fn run_in_a_terminal_cannot_drive_it() {
+    let fake = Rc::new(Fake(RefCell::default(), RefCell::default()));
+    let c = Connections::new(Box::new(FakeOpener(fake.clone())), None);
+    assert_eq!(
+        go(&["connect", "--base-url", "https://api.test", "--model", "m"], false, "", Some((&c, &fake))).0,
+        EXIT_OK
+    );
+    let (code, out, _, _) = go(&["run", "esc"], true, "", Some((&c, &fake)));
+    assert_eq!((code, out.as_str()), (EXIT_OK, "\u{fffd}]52;c;eA==\u{fffd}hello\n"));
+    let (_, piped, _, _) = go(&["run", "esc"], false, "", Some((&c, &fake)));
+    assert_eq!(piped, "\u{1b}]52;c;eA==\u{7}hello\n", "a pipe gets the text as sent");
+}
+
+#[test]
 fn run_without_a_connection_fails_with_the_code() {
     let (code, out, err, seen) = go(&["run", "hi"], false, "", None);
     assert_eq!((code, out.as_str(), err.as_str(), seen.len()), (EXIT_FAILED, "\n", "rf-code: no_connection\n", 0));
@@ -131,12 +155,8 @@ fn run_without_a_connection_fails_with_the_code() {
 /// stdout, and the engine opener (still `Unwired`) never reaches a network.
 #[test]
 fn the_binary_routes_terminal_commands() {
-    let home = std::env::temp_dir().join(format!("rf-cli-{}", std::process::id()));
-    std::fs::create_dir_all(&home).unwrap();
-    let bin = env!("CARGO_BIN_EXE_rf-engine");
-    let cmd = |args: &[&str]| {
-        Command::new(bin).args(args).env("HOME", &home).stdin(std::process::Stdio::null()).output().unwrap()
-    };
+    let home = TempHome::new("rf-cli");
+    let cmd = |args: &[&str]| run_bin(args, &home.0);
     let o = cmd(&["connect", "--base-url", "http://api.test", "--model", "m"]);
     assert_eq!((o.status.code(), o.stdout.as_slice()), (Some(EXIT_REFUSED), &b""[..]));
     let o = cmd(&["connect", "--base-url", "https://api.test", "--model", "m"]);
@@ -148,6 +168,37 @@ fn the_binary_routes_terminal_commands() {
         (Some(EXIT_FAILED), "rf-code: no_connection\n")
     );
     assert_eq!(cmd(&["run"]).status.code(), Some(EXIT_USAGE));
-    assert!(!home.join("Library").exists(), "nothing saved");
-    std::fs::remove_dir_all(&home).unwrap();
+    assert!(!home.0.join("Library").exists(), "nothing saved");
+}
+
+/// A temp HOME removed on drop, also when the test fails (#76 L3).
+struct TempHome(std::path::PathBuf);
+impl TempHome {
+    fn new(tag: &str) -> Self {
+        let p = std::env::temp_dir().join(format!("{tag}-{}", std::process::id()));
+        std::fs::create_dir_all(&p).unwrap();
+        Self(p)
+    }
+}
+impl Drop for TempHome {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The engine binary with `args`, killed if it runs past 20 s (#76 L3).
+fn run_bin(args: &[&str], home: &std::path::Path) -> std::process::Output {
+    use std::process::Stdio;
+    let mut c = Command::new(env!("CARGO_BIN_EXE_rf-engine"));
+    c.args(args).env("HOME", home).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = c.spawn().unwrap();
+    let t = std::time::Instant::now();
+    while child.try_wait().unwrap().is_none() {
+        if t.elapsed() > std::time::Duration::from_secs(20) {
+            let _ = child.kill();
+            panic!("rf-engine {args:?} hung");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    child.wait_with_output().unwrap()
 }

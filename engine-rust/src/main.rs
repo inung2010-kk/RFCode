@@ -31,7 +31,8 @@ fn main() {
         let c = Connections::new(Box::new(Unwired), default_store());
         let tty = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
         let (mut input, mut out, mut err) = (std::io::stdin().lock(), std::io::stdout(), std::io::stderr());
-        let t = rf_engine::cli::Term { input: &mut input, out: &mut out, err: &mut err, tty };
+        let out_tty = std::io::stdout().is_terminal();
+        let t = rf_engine::cli::Term { input: &mut input, out: &mut out, err: &mut err, tty, out_tty };
         std::process::exit(rf_engine::cli::main(&args, &c, t));
     }
     let mut engine = rf_engine::io::Engine::new(env!("CARGO_PKG_VERSION"), Default::default(), diag);
