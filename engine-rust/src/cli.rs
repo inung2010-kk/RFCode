@@ -33,6 +33,8 @@ pub struct Term<'a> {
     pub out: &'a mut dyn Write,
     pub err: &'a mut dyn Write,
     pub tty: bool,
+    /// stdout is a terminal: model text goes out through `printable` (GUARD3 #76 L1).
+    pub out_tty: bool,
 }
 
 /// `args` starts at the command (`run` or `connect`). Returns the exit code.
@@ -40,7 +42,7 @@ pub fn main(args: &[String], c: &Rc<Connections>, t: Term) -> i32 {
     let code = match args.split_first() {
         Some((cmd, rest)) if cmd == "connect" => connect(rest, c, t.input, t.err, t.tty),
         Some((cmd, rest)) if cmd == "run" && !rest.is_empty() && !rest[0].starts_with('-') => {
-            run(&rest.join(" "), c, t.out, t.err)
+            run(&rest.join(" "), c, t.out, t.out_tty, t.err)
         }
         _ => None,
     };
@@ -107,7 +109,7 @@ fn report(status: &Value, err: &mut dyn Write) -> i32 {
 }
 
 /// One `session/prompt` turn on an in-process engine: the answer text to `out`, an error code to `err`.
-fn run(text: &str, c: &Rc<Connections>, out: &mut dyn Write, err: &mut dyn Write) -> Option<i32> {
+fn run(text: &str, c: &Rc<Connections>, out: &mut dyn Write, out_tty: bool, err: &mut dyn Write) -> Option<i32> {
     let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().ok()?;
     let mut engine = Engine::new(env!("CARGO_PKG_VERSION"), Limits::default(), |_| {});
     register(&mut engine, c);
@@ -133,7 +135,9 @@ fn run(text: &str, c: &Rc<Connections>, out: &mut dyn Write, err: &mut dyn Write
             let p = &v["params"];
             match v["method"].as_str() {
                 Some("session/update") if p["update"]["sessionUpdate"] == "agent_message_chunk" => {
-                    let _ = out.write_all(p["update"]["content"]["text"].as_str().unwrap_or("").as_bytes());
+                    let text = p["update"]["content"]["text"].as_str().unwrap_or("");
+                    let text = if out_tty { printable(text) } else { text.into() };
+                    let _ = out.write_all(text.as_bytes());
                     let _ = out.flush();
                 }
                 Some("_rf/error") => {
@@ -152,6 +156,16 @@ fn run(text: &str, c: &Rc<Connections>, out: &mut dyn Write, err: &mut dyn Write
     };
     let (_, code) = rt.block_on(async { tokio::join!(engine.serve(BufReader::new(engine_in), engine_out), client) });
     Some(code)
+}
+
+/// Model text for a terminal: C0 controls but `\n` and `\t`, DEL and C1 become U+FFFD, so an answer
+/// cannot drive the terminal (ESC sequences, OSC 52 clipboard writes). Piped output stays as sent.
+pub fn printable(s: &str) -> std::borrow::Cow<'_, str> {
+    let bad = |c: char| (c < ' ' && c != '\n' && c != '\t') || ('\u{7f}'..='\u{9f}').contains(&c);
+    if !s.contains(bad) {
+        return s.into();
+    }
+    s.chars().map(|c| if bad(c) { '\u{fffd}' } else { c }).collect::<String>().into()
 }
 
 /// The answer to a request the engine sends us. No approval UI: a permission request is cancelled
@@ -178,5 +192,23 @@ mod tests {
         assert_eq!(client_reply(&other).unwrap()["error"]["code"], -32601);
         let note = json!({"jsonrpc": "2.0", "method": "session/update"});
         assert!(client_reply(&note).is_none());
+    }
+
+    #[test]
+    fn printable_keeps_text_and_replaces_controls() {
+        assert!(matches!(printable("a\tb\n한글 é"), std::borrow::Cow::Borrowed("a\tb\n한글 é")));
+        let all: String = (0u32..0xa0).filter_map(char::from_u32).collect();
+        let want: String =
+            (0u32..0xa0)
+                .map(|c| {
+                    if (0x20..0x7f).contains(&c) || c == 9 || c == 10 {
+                        char::from_u32(c).unwrap()
+                    } else {
+                        '\u{fffd}'
+                    }
+                })
+                .collect();
+        assert_eq!(printable(&all), want);
+        assert_eq!(printable("\u{1b}]52;c;eA==\u{7}\r"), "\u{fffd}]52;c;eA==\u{fffd}\u{fffd}");
     }
 }
