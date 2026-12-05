@@ -4,6 +4,7 @@
 //! hook before its tool call, `unhooked` does not, `hang` starts a turn and never ends it.
 #![cfg(unix)]
 
+use rf_engine::connection::{Kind, Unlocked};
 use rf_engine::provider::claude_code::session::{ClaudeSession, Ended, Start};
 use rf_engine::provider::claude_code::stream::Event;
 use rf_engine::provider::claude_code::Code;
@@ -117,7 +118,7 @@ fn open(f: &Fake, root: &Path) -> ClaudeSession {
         resume: false,
         env: vec![("PATH".into(), "/usr/bin:/bin".into())],
     };
-    ClaudeSession::start(s, Box::new(|_| {})).unwrap()
+    ClaudeSession::start(&Unlocked::for_tests(Kind::ClaudeCode), s, Box::new(|_| {})).unwrap()
 }
 
 fn turn(s: &mut ClaudeSession, cancel: bool) -> (Result<Ended, Code>, Vec<Event>) {

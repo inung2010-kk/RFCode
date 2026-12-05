@@ -117,6 +117,11 @@ fn refusals_never_echo_request_text() {
 #[cfg(feature = "dev-unlock")]
 #[test]
 fn l3_the_dev_unlock_env_opens_that_kind_only() {
+    // The builder also looks in the Homebrew paths; never run a real Claude Code here (E-C3: fake only).
+    if rf_engine::provider::claude_code::detect::SYSTEM_PATHS.iter().any(|p| Path::new(p).exists()) {
+        eprintln!("skipped: a system claude is installed");
+        return;
+    }
     let h = home("l3");
     let (r, _) = run(
         &h,
@@ -129,8 +134,9 @@ fn l3_the_dev_unlock_env_opens_that_kind_only() {
     );
     assert_eq!(kind_row(&r[0], "claude_code")["locked"], Value::Null);
     assert_eq!(kind_row(&r[0], "codex_app_server")["locked"], "release_gate");
-    // Opened, then refused by the not-yet-wired builder (E-C3): past the lock, nothing ran.
-    assert_eq!((&r[1]["kind"], &r[1]["code"], &r[1]["seq"]), (&json!("claude_code"), &json!("unsupported"), &json!(1)));
+    // Opened, then the builder looked for `claude` (E-C3): this HOME has none, so the §5.3 code, nothing ran.
+    let want = (&json!("claude_code"), &json!("claude_code_not_found"), &json!(1));
+    assert_eq!((&r[1]["kind"], &r[1]["code"], &r[1]["seq"]), want);
     assert_eq!(r[2]["code"], "connection_locked");
     std::fs::remove_dir_all(&h).unwrap();
 }

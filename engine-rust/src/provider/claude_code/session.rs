@@ -9,6 +9,7 @@ use super::bridge::{hex, new_key, Approver, Bridge, APPROVE_TIMEOUT};
 use super::process::{self, Session as Mode, CANCEL_WAIT};
 use super::stream::{Decoder, Event, MAX_LINE_BYTES};
 use super::Code;
+use crate::connection::Unlocked;
 use serde_json::json;
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -55,13 +56,14 @@ pub struct ClaudeSession {
 }
 
 impl ClaudeSession {
-    pub fn start(s: Start, approver: Approver) -> Result<Self, Code> {
+    /// `unlocked` comes from `open_kind` (§5.1): nothing else can start a `claude` session.
+    pub fn start(unlocked: &Unlocked, s: Start, approver: Approver) -> Result<Self, Code> {
         let key = new_key()?;
         let bridge = Arc::new(Bridge::start(s.bridge_dir, s.root, key, approver, APPROVE_TIMEOUT)?);
         let mode = if s.resume { Mode::Resume(s.session_id) } else { Mode::New(s.session_id) };
         let argv = process::argv(s.engine, mode)?;
         let env = process::env(s.env, &bridge.socket(), &hex(&key));
-        let mut child = process::spawn(s.claude, s.home, bridge.root(), &argv, &env)?;
+        let mut child = process::spawn(unlocked, s.claude, s.home, bridge.root(), &argv, &env)?;
         let (stdin, out) = (child.stdin.take(), child.stdout.take());
         let Some(out) = out else {
             process::stop(&mut child);
