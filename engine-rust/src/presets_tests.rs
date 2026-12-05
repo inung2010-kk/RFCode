@@ -1,10 +1,29 @@
 use super::*;
 
-fn tmp(tag: &str) -> PathBuf {
+/// A temp folder removed on drop, also when the test fails (GUARD3 #80 LOW-1).
+struct Tmp(PathBuf);
+impl std::ops::Deref for Tmp {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+impl AsRef<Path> for Tmp {
+    fn as_ref(&self) -> &Path {
+        &self.0
+    }
+}
+impl Drop for Tmp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn tmp(tag: &str) -> Tmp {
     let d = std::env::temp_dir().join(format!("rf-presets-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
-    d
+    Tmp(d)
 }
 
 fn one(entry: &str) -> String {
@@ -100,7 +119,6 @@ fn only_the_shipped_bytes_load_and_every_failure_is_one_code() {
     std::fs::write(&f, bad).unwrap();
     let e = load_against(Some(&f), &Sha256::digest(bad).into()).unwrap_err();
     assert_eq!((e.code(), PresetError::Integrity.code()), (INTEGRITY_FAILED, INTEGRITY_FAILED));
-    let _ = std::fs::remove_dir_all(&d);
 }
 
 #[cfg(unix)]
@@ -124,5 +142,4 @@ fn presets_are_read_only_from_the_app_bundle_by_realpath() {
         assert_eq!(bundle_path(&d.join(dir).join(name)), None, "{dir}");
     }
     assert_eq!(bundle_path(&d.join("nope")), None);
-    let _ = std::fs::remove_dir_all(&d);
 }

@@ -19,6 +19,13 @@ use std::io::{BufRead, Read, Write};
 fn say(s: &str) { let mut o = std::io::stdout(); writeln!(o, "{s}").unwrap(); o.flush().unwrap(); }
 fn main() {
     let me = std::env::current_exe().unwrap();
+    // Never outlive the test (GUARD3 #77 L2): gone with its parent, and gone after 90 s at most.
+    let parent = std::os::unix::process::parent_id();
+    std::thread::spawn(move || for _ in 0..450 {
+        if std::os::unix::process::parent_id() != parent { std::process::exit(9); }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    });
+    std::thread::spawn(|| { std::thread::sleep(std::time::Duration::from_secs(90)); std::process::exit(9); });
     let args: Vec<String> = std::env::args().collect();
     let sid = args[args.iter().position(|a| a == "--session-id").unwrap() + 1].clone();
     std::fs::write(format!("{}.cwd", me.display()), std::env::current_dir().unwrap().display().to_string()).unwrap();
@@ -77,7 +84,11 @@ struct Fake {
 }
 
 impl Drop for Fake {
+    /// Also on a failed or timed-out test: any fake still running from this test's path is killed, then
+    /// its folders go (GUARD3 #77 L2).
     fn drop(&mut self) {
+        // By path, not pid: a fake still held at exec (before it writes `.pid`) goes too.
+        let _ = std::process::Command::new("/usr/bin/pkill").arg("-KILL").arg("-f").arg(&self.exe).status();
         let _ = fs::remove_dir_all(&self.h);
         let _ = fs::remove_dir_all(&self.bridge);
     }
@@ -94,7 +105,7 @@ fn fake(name: &str, mode: &str) -> Fake {
         assert!(ok.unwrap().success());
         dir.join("fake")
     });
-    let h = fs::canonicalize(env!("CARGO_TARGET_TMPDIR")).unwrap().join(format!("ccs-{name}"));
+    let h = fs::canonicalize(env!("CARGO_TARGET_TMPDIR")).unwrap().join(format!("ccs-{}-{name}", std::process::id()));
     let _ = fs::remove_dir_all(&h);
     fs::create_dir_all(h.join("bin")).unwrap();
     fs::create_dir_all(h.join("work")).unwrap();
@@ -121,6 +132,20 @@ fn open(f: &Fake, root: &Path) -> ClaudeSession {
     ClaudeSession::start(&Unlocked::for_tests(Kind::ClaudeCode), s, Box::new(|_| {})).unwrap()
 }
 
+/// The test body on its own thread: a stuck turn fails in 60 s instead of hanging the run (GUARD3 #77 L2).
+fn within(body: fn()) {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        body();
+        let _ = tx.send(());
+    });
+    match rx.recv_timeout(Duration::from_secs(60)) {
+        Ok(()) => {}
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => panic!("test hung"),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => panic!("test failed"),
+    }
+}
+
 fn turn(s: &mut ClaudeSession, cancel: bool) -> (Result<Ended, Code>, Vec<Event>) {
     let mut seen = Vec::new();
     let r = s.turn("hello", &|| cancel, &mut |e| seen.push(e));
@@ -129,71 +154,79 @@ fn turn(s: &mut ClaudeSession, cancel: bool) -> (Result<Ended, Code>, Vec<Event>
 
 #[test]
 fn turns_are_shown_through_the_decoder_and_claude_runs_in_the_realpath_root() {
-    let f = fake("ok", "ok");
-    // Given through a link: `claude` gets the bridge's realpath, the folder the write check uses.
-    let link = f.h.join("link");
-    std::os::unix::fs::symlink(f.h.join("work"), &link).unwrap();
-    let mut s = open(&f, &link);
-    assert_eq!(s.root(), f.h.join("work"));
-    for _ in 0..2 {
-        let (r, seen) = turn(&mut s, false);
-        assert_eq!(r, Ok(Ended::Done));
-        assert!(matches!(&seen[0], Event::Started { model } if model == "m"), "{seen:?}");
-        assert!(seen.iter().any(|e| matches!(e, Event::Delta(Delta::Text(t)) if t == "hi")), "{seen:?}");
-        assert!(matches!(seen.last(), Some(Event::TurnEnd)), "{seen:?}");
-    }
-    assert_eq!(fs::read_to_string(f.h.join("bin/claude.cwd")).unwrap(), f.h.join("work").to_str().unwrap());
-    drop(s);
-    assert!(!f.bridge.exists(), "the bridge folder goes with the session");
+    within(|| {
+        let f = fake("ok", "ok");
+        // Given through a link: `claude` gets the bridge's realpath, the folder the write check uses.
+        let link = f.h.join("link");
+        std::os::unix::fs::symlink(f.h.join("work"), &link).unwrap();
+        let mut s = open(&f, &link);
+        assert_eq!(s.root(), f.h.join("work"));
+        for _ in 0..2 {
+            let (r, seen) = turn(&mut s, false);
+            assert_eq!(r, Ok(Ended::Done));
+            assert!(matches!(&seen[0], Event::Started { model } if model == "m"), "{seen:?}");
+            assert!(seen.iter().any(|e| matches!(e, Event::Delta(Delta::Text(t)) if t == "hi")), "{seen:?}");
+            assert!(matches!(seen.last(), Some(Event::TurnEnd)), "{seen:?}");
+        }
+        assert_eq!(fs::read_to_string(f.h.join("bin/claude.cwd")).unwrap(), f.h.join("work").to_str().unwrap());
+        drop(s);
+        assert!(!f.bridge.exists(), "the bridge folder goes with the session");
+    })
 }
 
 #[test]
 fn a_tool_result_our_hook_did_not_see_ends_the_session() {
-    let f = fake("hooked", "hooked");
-    let mut s = open(&f, &f.h.join("work"));
-    let (r, seen) = turn(&mut s, false);
-    assert_eq!(r, Ok(Ended::Done));
-    assert!(seen.iter().any(|e| matches!(e, Event::ToolResult { id, .. } if id == "toolu_1")), "{seen:?}");
+    within(|| {
+        let f = fake("hooked", "hooked");
+        let mut s = open(&f, &f.h.join("work"));
+        let (r, seen) = turn(&mut s, false);
+        assert_eq!(r, Ok(Ended::Done));
+        assert!(seen.iter().any(|e| matches!(e, Event::ToolResult { id, .. } if id == "toolu_1")), "{seen:?}");
 
-    let f = fake("unhooked", "unhooked");
-    let mut s = open(&f, &f.h.join("work"));
-    let (r, seen) = turn(&mut s, false);
-    assert_eq!(r, Err(Code::GuardBypassed));
-    assert!(!seen.iter().any(|e| matches!(e, Event::ToolResult { .. })), "{seen:?}");
-    // Stopped once and reaped; a later drop signals nothing (#72 M2).
-    assert!(!s.running());
-    assert!(!alive(&f));
-    // Stopped: the next turn cannot be sent.
-    assert_eq!(turn(&mut s, false).0, Err(Code::Failed));
+        let f = fake("unhooked", "unhooked");
+        let mut s = open(&f, &f.h.join("work"));
+        let (r, seen) = turn(&mut s, false);
+        assert_eq!(r, Err(Code::GuardBypassed));
+        assert!(!seen.iter().any(|e| matches!(e, Event::ToolResult { .. })), "{seen:?}");
+        // Stopped once and reaped; a later drop signals nothing (#72 M2).
+        assert!(!s.running());
+        assert!(!alive(&f));
+        // Stopped: the next turn cannot be sent.
+        assert_eq!(turn(&mut s, false).0, Err(Code::Failed));
+    })
 }
 
 #[test]
 fn cancel_interrupts_claude_and_shows_nothing_more() {
-    let f = fake("hang", "hang");
-    let mut s = open(&f, &f.h.join("work"));
-    let t = Instant::now();
-    let (r, seen) = turn(&mut s, true);
-    assert_eq!(r, Ok(Ended::Cancelled));
-    // SIGINT ended it, well before CANCEL_WAIT (5 s) would have.
-    assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
-    assert!(seen.is_empty(), "{seen:?}");
-    assert!(!s.running());
+    within(|| {
+        let f = fake("hang", "hang");
+        let mut s = open(&f, &f.h.join("work"));
+        let t = Instant::now();
+        let (r, seen) = turn(&mut s, true);
+        assert_eq!(r, Ok(Ended::Cancelled));
+        // SIGINT ended it, well before CANCEL_WAIT (5 s) would have.
+        assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
+        assert!(seen.is_empty(), "{seen:?}");
+        assert!(!s.running());
+    })
 }
 
 #[test]
 fn a_claude_that_ignores_sigint_still_shows_nothing_after_cancel() {
-    let f = fake("deaf", "deaf");
-    let mut s = open(&f, &f.h.join("work"));
-    wait_pid(&f);
-    // Cancel as soon as anything was shown; the rest of the turn still arrives, hidden.
-    let shown = std::cell::Cell::new(false);
-    let mut seen = Vec::new();
-    let r = s.turn("hello", &|| shown.get(), &mut |e| {
-        shown.set(true);
-        seen.push(e)
-    });
-    assert_eq!(r, Ok(Ended::Cancelled));
-    assert!(matches!(seen[..], [Event::Started { .. }]), "{seen:?}");
+    within(|| {
+        let f = fake("deaf", "deaf");
+        let mut s = open(&f, &f.h.join("work"));
+        wait_pid(&f);
+        // Cancel as soon as anything was shown; the rest of the turn still arrives, hidden.
+        let shown = std::cell::Cell::new(false);
+        let mut seen = Vec::new();
+        let r = s.turn("hello", &|| shown.get(), &mut |e| {
+            shown.set(true);
+            seen.push(e)
+        });
+        assert_eq!(r, Ok(Ended::Cancelled));
+        assert!(matches!(seen[..], [Event::Started { .. }]), "{seen:?}");
+    })
 }
 
 fn wait_pid(f: &Fake) {
@@ -216,43 +249,51 @@ fn alive(f: &Fake) -> bool {
 
 #[test]
 fn cancel_ends_by_cancel_wait_when_claude_ignores_sigint_and_stays_silent() {
-    let f = fake("deafhang", "deafhang");
-    let mut s = open(&f, &f.h.join("work"));
-    wait_pid(&f);
-    let t = Instant::now();
-    let (r, seen) = turn(&mut s, true);
-    assert_eq!(r, Ok(Ended::Cancelled));
-    // CANCEL_WAIT is 5 s; the fake would answer at 15 s.
-    assert!((Duration::from_secs(4)..Duration::from_secs(9)).contains(&t.elapsed()), "{:?}", t.elapsed());
-    assert!(seen.is_empty(), "{seen:?}");
-    assert!(!s.running() && !alive(&f));
+    within(|| {
+        let f = fake("deafhang", "deafhang");
+        let mut s = open(&f, &f.h.join("work"));
+        wait_pid(&f);
+        let t = Instant::now();
+        let (r, seen) = turn(&mut s, true);
+        assert_eq!(r, Ok(Ended::Cancelled));
+        // CANCEL_WAIT is 5 s; the fake would answer at 15 s.
+        assert!((Duration::from_secs(4)..Duration::from_secs(9)).contains(&t.elapsed()), "{:?}", t.elapsed());
+        assert!(seen.is_empty(), "{seen:?}");
+        assert!(!s.running() && !alive(&f));
+    })
 }
 
 #[test]
 fn claude_exiting_without_a_result_fails_the_turn() {
-    let f = fake("eof", "eof");
-    let mut s = open(&f, &f.h.join("work"));
-    assert_eq!(turn(&mut s, false).0, Err(Code::Failed));
-    assert!(!s.running());
+    within(|| {
+        let f = fake("eof", "eof");
+        let mut s = open(&f, &f.h.join("work"));
+        assert_eq!(turn(&mut s, false).0, Err(Code::Failed));
+        assert!(!s.running());
+    })
 }
 
 #[test]
 fn a_line_without_end_fails_at_the_line_cap() {
-    let f = fake("flood", "flood");
-    let mut s = open(&f, &f.h.join("work"));
-    let t = Instant::now();
-    // Without the cap nothing would arrive until this cancel at 3 s.
-    let r = s.turn("hello", &|| t.elapsed() > Duration::from_secs(3), &mut |_| {});
-    assert_eq!(r, Err(Code::Failed));
-    assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
+    within(|| {
+        let f = fake("flood", "flood");
+        let mut s = open(&f, &f.h.join("work"));
+        let t = Instant::now();
+        // Without the cap nothing would arrive until this cancel at 3 s.
+        let r = s.turn("hello", &|| t.elapsed() > Duration::from_secs(3), &mut |_| {});
+        assert_eq!(r, Err(Code::Failed));
+        assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
+    })
 }
 
 #[test]
 fn dropping_a_session_stops_claude() {
-    let f = fake("stay", "stay");
-    let s = open(&f, &f.h.join("work"));
-    wait_pid(&f);
-    assert!(alive(&f));
-    drop(s);
-    assert!(!alive(&f), "claude is stopped and reaped on drop");
+    within(|| {
+        let f = fake("stay", "stay");
+        let s = open(&f, &f.h.join("work"));
+        wait_pid(&f);
+        assert!(alive(&f));
+        drop(s);
+        assert!(!alive(&f), "claude is stopped and reaped on drop");
+    })
 }
