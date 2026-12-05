@@ -1,0 +1,182 @@
+//! Terminal mode (E17a, RF-ENGINE-ARCH §3.3, §3.6): `rf-code run <request>` and
+//! `rf-code connect --base-url <url> --model <name>`. Same binary, same connection layer as the app:
+//! `connect` goes through `Connections::set` and `run` through `session/prompt` on an in-process engine,
+//! so `open_kind`'s lock check (ADR 0005 §5.1) holds here too.
+//! - No approval UI, so every permission request is answered "cancelled" (an ask is a no). There is no
+//!   allow-all flag and no key argument (keys never go on a command line, §3.6).
+//! - A plain http base URL needs a yes typed in a terminal; without a terminal it is refused. Only a literal
+//!   loopback IP skips that (`connection_url::classify`, GATES 12-03/12-04).
+//! - `connect --preset` is E17b.
+
+use crate::connection::{register, Connections};
+use crate::connection_url::{classify, BaseUrl};
+use crate::io::{Engine, Limits};
+use serde_json::{json, Value};
+use std::io::{BufRead, Write};
+use std::rc::Rc;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+pub const EXIT_OK: i32 = 0;
+/// The connection or the turn failed; the code is on stderr.
+pub const EXIT_FAILED: i32 = 1;
+pub const EXIT_USAGE: i32 = 2;
+/// The user (or the lack of a terminal) said no.
+pub const EXIT_REFUSED: i32 = 3;
+
+pub const COMMANDS: [&str; 2] = ["run", "connect"];
+
+const USAGE: &str = "usage: rf-code run <request>\n       rf-code connect --base-url <url> --model <name>\n";
+
+/// The terminal: `input` is read only for the http confirmation, and only when `tty` is true.
+pub struct Term<'a> {
+    pub input: &'a mut dyn BufRead,
+    pub out: &'a mut dyn Write,
+    pub err: &'a mut dyn Write,
+    pub tty: bool,
+}
+
+/// `args` starts at the command (`run` or `connect`). Returns the exit code.
+pub fn main(args: &[String], c: &Rc<Connections>, t: Term) -> i32 {
+    let code = match args.split_first() {
+        Some((cmd, rest)) if cmd == "connect" => connect(rest, c, t.input, t.err, t.tty),
+        Some((cmd, rest)) if cmd == "run" && !rest.is_empty() && !rest[0].starts_with('-') => {
+            run(&rest.join(" "), c, t.out, t.err)
+        }
+        _ => None,
+    };
+    code.unwrap_or_else(|| {
+        let _ = t.err.write_all(USAGE.as_bytes());
+        EXIT_USAGE
+    })
+}
+
+/// `None`: a usage error.
+fn connect(args: &[String], c: &Connections, input: &mut dyn BufRead, err: &mut dyn Write, tty: bool) -> Option<i32> {
+    let (mut url, mut model) = (None, None);
+    let mut it = args.iter();
+    while let Some(flag) = it.next() {
+        let slot = match flag.as_str() {
+            "--base-url" => &mut url,
+            "--model" => &mut model,
+            _ => return None,
+        };
+        if slot.replace(it.next()?).is_some() {
+            return None;
+        }
+    }
+    let (url, model) = (url?, model?);
+    match classify(url) {
+        None => {
+            let _ = err.write_all(b"rf-code: invalid base URL\n");
+            return Some(EXIT_USAGE);
+        }
+        Some(BaseUrl::Https) => {}
+        Some(BaseUrl::LoopbackHttp) => {
+            let _ = err.write_all(b"rf-code: http to a loopback address: sent only within this Mac\n");
+        }
+        Some(BaseUrl::Http) => {
+            let _ = err.write_all(
+                b"rf-code: this base URL is plain http; the key and the requests would be sent unencrypted.\n",
+            );
+            if !tty {
+                let _ = err.write_all(b"rf-code: refused: a plain http base URL needs a yes typed in a terminal\n");
+                return Some(EXIT_REFUSED);
+            }
+            let _ = err.write_all(b"Continue? [y/N] ");
+            let _ = err.flush();
+            let mut answer = String::new();
+            let yes = input.read_line(&mut answer).is_ok() && matches!(answer.trim(), "y" | "Y" | "yes" | "YES");
+            if !yes {
+                let _ = err.write_all(b"rf-code: not connected\n");
+                return Some(EXIT_REFUSED);
+            }
+        }
+    }
+    let (s, _) = c.set(Some(json!({"kind": "byok", "params": {"baseUrl": url, "model": model}})));
+    Some(report(&s, err))
+}
+
+fn report(status: &Value, err: &mut dyn Write) -> i32 {
+    if status["state"] == "ready" {
+        let _ = writeln!(err, "rf-code: connected");
+        return EXIT_OK;
+    }
+    let code = status["code"].as_str().unwrap_or("failed");
+    let _ = writeln!(err, "rf-code: not connected ({code})");
+    EXIT_FAILED
+}
+
+/// One `session/prompt` turn on an in-process engine: the answer text to `out`, an error code to `err`.
+fn run(text: &str, c: &Rc<Connections>, out: &mut dyn Write, err: &mut dyn Write) -> Option<i32> {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().ok()?;
+    let mut engine = Engine::new(env!("CARGO_PKG_VERSION"), Limits::default(), |_| {});
+    register(&mut engine, c);
+    let (mut to_engine, engine_in) = tokio::io::duplex(64 * 1024);
+    let (engine_out, from_engine) = tokio::io::duplex(64 * 1024);
+    let prompt = json!({"jsonrpc": "2.0", "id": 1, "method": "session/prompt",
+                        "params": {"sessionId": "rf-code", "prompt": [{"type": "text", "text": text}]}});
+    let client = async move {
+        let init = json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"protocolVersion": 1}});
+        let mut lines = BufReader::new(from_engine).lines();
+        let mut code = EXIT_FAILED;
+        for msg in [init, prompt] {
+            if to_engine.write_all(format!("{msg}\n").as_bytes()).await.is_err() {
+                return code;
+            }
+        }
+        while let Ok(Some(line)) = lines.next_line().await {
+            let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
+            if let Some(reply) = client_reply(&v) {
+                let _ = to_engine.write_all(format!("{reply}\n").as_bytes()).await;
+                continue;
+            }
+            let p = &v["params"];
+            match v["method"].as_str() {
+                Some("session/update") if p["update"]["sessionUpdate"] == "agent_message_chunk" => {
+                    let _ = out.write_all(p["update"]["content"]["text"].as_str().unwrap_or("").as_bytes());
+                    let _ = out.flush();
+                }
+                Some("_rf/error") => {
+                    let _ = writeln!(err, "rf-code: {}", p["code"].as_str().unwrap_or("failed"));
+                }
+                _ if v["id"] == 1 => {
+                    code = if v["result"]["stopReason"].is_string() { EXIT_OK } else { EXIT_FAILED };
+                    break;
+                }
+                _ => {}
+            }
+        }
+        let _ = writeln!(out);
+        drop(to_engine);
+        code
+    };
+    let (_, code) = rt.block_on(async { tokio::join!(engine.serve(BufReader::new(engine_in), engine_out), client) });
+    Some(code)
+}
+
+/// The answer to a request the engine sends us. No approval UI: a permission request is cancelled
+/// (never an allow option); any other request is "method not found".
+pub(crate) fn client_reply(v: &Value) -> Option<Value> {
+    let (id, method) = (v.get("id")?, v.get("method")?.as_str()?);
+    Some(if method == "session/request_permission" {
+        json!({"jsonrpc": "2.0", "id": id, "result": {"outcome": {"outcome": "cancelled"}}})
+    } else {
+        json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": "Method not found"}})
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_permission_request_is_answered_no() {
+        let ask = json!({"jsonrpc": "2.0", "id": 7, "method": "session/request_permission",
+                         "params": {"options": [{"optionId": "allow", "kind": "allow_always"}]}});
+        assert_eq!(client_reply(&ask).unwrap()["result"], json!({"outcome": {"outcome": "cancelled"}}));
+        let other = json!({"jsonrpc": "2.0", "id": "x", "method": "fs/write_text_file"});
+        assert_eq!(client_reply(&other).unwrap()["error"]["code"], -32601);
+        let note = json!({"jsonrpc": "2.0", "method": "session/update"});
+        assert!(client_reply(&note).is_none());
+    }
+}

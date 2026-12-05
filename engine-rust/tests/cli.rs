@@ -1,0 +1,153 @@
+//! E17a terminal mode (RF-ENGINE-ARCH §3.3, §3.6). Fakes only: a fake model, temp HOMEs, no network.
+
+use rf_engine::cli::{main as cli, Term, EXIT_FAILED, EXIT_OK, EXIT_REFUSED, EXIT_USAGE};
+use rf_engine::connection::{Connections, Kind, Opener};
+use rf_engine::prompt::{Model, Opening};
+use serde_json::{Map, Value};
+use std::{cell::RefCell, process::Command, rc::Rc};
+
+/// Answers every prompt with two text chunks; records the base URLs it was built for and the prompts.
+struct Fake(RefCell<Vec<String>>, RefCell<Vec<String>>);
+impl Model for Fake {
+    fn open(&self, text: &str) -> Opening {
+        self.1.borrow_mut().push(text.into());
+        let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"he\"}}]}\n\n\
+                   data: {\"choices\":[{\"delta\":{\"content\":\"llo\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+        Box::pin(async move { Ok(Box::pin(std::io::Cursor::new(sse.as_bytes().to_vec())) as rf_engine::prompt::Body) })
+    }
+}
+struct FakeOpener(Rc<Fake>);
+impl Opener for FakeOpener {
+    fn build(&self, _: Kind, p: &Map<String, Value>) -> Result<Rc<dyn Model>, &'static str> {
+        self.0 .0.borrow_mut().push(p.get("baseUrl").and_then(Value::as_str).unwrap_or("").into());
+        Ok(self.0.clone())
+    }
+}
+
+/// Runs the CLI with `stdin` typed in; returns (exit, stdout, stderr, base URLs the opener saw).
+fn go(
+    args: &[&str],
+    tty: bool,
+    stdin: &str,
+    c: Option<(&Rc<Connections>, &Rc<Fake>)>,
+) -> (i32, String, String, Vec<String>) {
+    let fake = Rc::new(Fake(RefCell::default(), RefCell::default()));
+    let own = Connections::new(Box::new(FakeOpener(fake.clone())), None);
+    let (c, fake) = c.unwrap_or((&own, &fake));
+    let (mut input, mut out, mut err) = (stdin.as_bytes(), vec![], vec![]);
+    let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+    let code = cli(&args, c, Term { input: &mut input, out: &mut out, err: &mut err, tty });
+    let seen = fake.0.borrow().clone();
+    (code, String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap(), seen)
+}
+
+fn connect(url: &str, tty: bool, stdin: &str) -> (i32, String, Vec<String>) {
+    let (code, out, err, seen) = go(&["connect", "--base-url", url, "--model", "m"], tty, stdin, None);
+    assert_eq!(out, "");
+    (code, err, seen)
+}
+
+#[test]
+fn https_connects_without_asking() {
+    let (code, err, seen) = connect("https://api.test/v1", false, "");
+    assert_eq!((code, err.as_str(), seen), (EXIT_OK, "rf-code: connected\n", vec!["https://api.test/v1".into()]));
+}
+
+#[test]
+fn literal_loopback_http_connects_without_asking_and_says_so() {
+    for url in ["http://127.0.0.1:8080/v1", "http://[::1]:1234"] {
+        let (code, err, seen) = connect(url, false, "");
+        assert_eq!((code, seen.len()), (EXIT_OK, 1), "{url}");
+        assert!(err.contains("sent only within this Mac") && !err.contains("[y/N]"), "{err}");
+    }
+}
+
+#[test]
+fn plain_http_without_a_terminal_is_refused_before_any_connection() {
+    // A name that resolves to loopback is not a literal loopback IP.
+    for url in ["http://api.test/v1", "http://localhost:8080"] {
+        let (code, err, seen) = connect(url, false, "y\n");
+        assert_eq!(code, EXIT_REFUSED, "{url}");
+        assert!(err.contains("refused") && !err.contains("[y/N]") && seen.is_empty(), "{err}");
+    }
+}
+
+#[test]
+fn plain_http_in_a_terminal_needs_a_typed_yes() {
+    for (typed, want) in
+        [("y\n", EXIT_OK), ("yes\n", EXIT_OK), ("\n", EXIT_REFUSED), ("n\n", EXIT_REFUSED), ("", EXIT_REFUSED)]
+    {
+        let (code, err, seen) = connect("http://api.test/v1", true, typed);
+        assert!(err.contains("unencrypted") && err.contains("Continue? [y/N]"), "{err}");
+        assert_eq!((code, seen.len()), (want, usize::from(want == EXIT_OK)), "{typed:?}");
+    }
+}
+
+#[test]
+fn invalid_urls_and_args_are_usage_errors() {
+    for url in ["ftp://api.test", "https://user:pw@api.test", "https://api.test/?k=v", "api.test"] {
+        let (code, _, seen) = connect(url, true, "y\n");
+        assert_eq!((code, seen.len()), (EXIT_USAGE, 0), "{url}");
+    }
+    let bad: [&[&str]; 8] = [
+        &["run"],
+        &["run", "--yes", "hi"],
+        &["connect", "--base-url", "https://api.test"],
+        &["connect", "--model", "m"],
+        &["connect", "--base-url", "https://a.test", "--base-url", "https://b.test", "--model", "m"],
+        // No key on a command line, and no allow-all switch (§3.6).
+        &["connect", "--base-url", "https://api.test", "--model", "m", "--api-key", "k"],
+        &["connect", "--base-url", "https://api.test", "--model", "m", "--yes"],
+        &["login"],
+    ];
+    for args in bad {
+        let (code, out, err, seen) = go(args, true, "y\n", None);
+        assert_eq!((code, out.as_str(), seen.len()), (EXIT_USAGE, "", 0), "{args:?}");
+        assert!(err.starts_with("usage: rf-code"), "{err}");
+    }
+}
+
+#[test]
+fn run_prints_the_answer_through_the_connection() {
+    let fake = Rc::new(Fake(RefCell::default(), RefCell::default()));
+    let c = Connections::new(Box::new(FakeOpener(fake.clone())), None);
+    let (code, _, _, _) =
+        go(&["connect", "--base-url", "https://api.test", "--model", "m"], false, "", Some((&c, &fake)));
+    assert_eq!(code, EXIT_OK);
+    let (code, out, err, seen) = go(&["run", "say", "hello"], false, "", Some((&c, &fake)));
+    assert_eq!((code, out.as_str(), err.as_str()), (EXIT_OK, "hello\n", ""));
+    // Opened once on connect and again for the turn (open_kind on every turn, ADR 0005 §5.1).
+    assert_eq!(seen.len(), 2);
+    assert_eq!(*fake.1.borrow(), ["say hello"], "the whole request, words joined");
+}
+
+#[test]
+fn run_without_a_connection_fails_with_the_code() {
+    let (code, out, err, seen) = go(&["run", "hi"], false, "", None);
+    assert_eq!((code, out.as_str(), err.as_str(), seen.len()), (EXIT_FAILED, "\n", "rf-code: no_connection\n", 0));
+}
+
+/// The real binary: commands are picked before the engine starts, nothing is written to the protocol
+/// stdout, and the engine opener (still `Unwired`) never reaches a network.
+#[test]
+fn the_binary_routes_terminal_commands() {
+    let home = std::env::temp_dir().join(format!("rf-cli-{}", std::process::id()));
+    std::fs::create_dir_all(&home).unwrap();
+    let bin = env!("CARGO_BIN_EXE_rf-engine");
+    let cmd = |args: &[&str]| {
+        Command::new(bin).args(args).env("HOME", &home).stdin(std::process::Stdio::null()).output().unwrap()
+    };
+    let o = cmd(&["connect", "--base-url", "http://api.test", "--model", "m"]);
+    assert_eq!((o.status.code(), o.stdout.as_slice()), (Some(EXIT_REFUSED), &b""[..]));
+    let o = cmd(&["connect", "--base-url", "https://api.test", "--model", "m"]);
+    assert_eq!(o.status.code(), Some(EXIT_FAILED));
+    assert_eq!(String::from_utf8_lossy(&o.stderr), "rf-code: not connected (unsupported)\n");
+    let o = cmd(&["run", "hi"]);
+    assert_eq!(
+        (o.status.code(), String::from_utf8_lossy(&o.stderr).as_ref()),
+        (Some(EXIT_FAILED), "rf-code: no_connection\n")
+    );
+    assert_eq!(cmd(&["run"]).status.code(), Some(EXIT_USAGE));
+    assert!(!home.join("Library").exists(), "nothing saved");
+    std::fs::remove_dir_all(&home).unwrap();
+}

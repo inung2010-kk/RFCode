@@ -23,9 +23,19 @@ fn main() {
         diag("runtime start failed");
         std::process::exit(rf_engine::EXIT_PEER);
     };
+    use rf_engine::connection::{default_store, register, Connections, Unwired};
+    // Terminal mode (E17a, RF-ENGINE-ARCH §3.3): same connection layer, no protocol on stdout.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| rf_engine::cli::COMMANDS.contains(&a.as_str())) {
+        use std::io::IsTerminal;
+        let c = Connections::new(Box::new(Unwired), default_store());
+        let tty = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
+        let (mut input, mut out, mut err) = (std::io::stdin().lock(), std::io::stdout(), std::io::stderr());
+        let t = rf_engine::cli::Term { input: &mut input, out: &mut out, err: &mut err, tty };
+        std::process::exit(rf_engine::cli::main(&args, &c, t));
+    }
     let mut engine = rf_engine::io::Engine::new(env!("CARGO_PKG_VERSION"), Default::default(), diag);
     // ADR 0005: session/prompt and the connection methods; every turn goes through the lock check (§5.1).
-    use rf_engine::connection::{default_store, register, Connections, Unwired};
     register(&mut engine, &Connections::new(Box::new(Unwired), default_store()));
     let input = tokio::io::BufReader::with_capacity(64 * 1024, tokio::io::stdin());
     let code = rt.block_on(engine.serve(input, tokio::io::stdout()));
