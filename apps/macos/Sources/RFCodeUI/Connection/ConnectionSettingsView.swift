@@ -16,7 +16,7 @@ struct ConnectionSettingsView: View {
         "Send over http", "The key and your prompts travel unencrypted to this address. Anyone on the network path can read them.", "Connected.", "The engine reports a connection error (%@).",
         "Your prompts and files go to this endpoint. Its retention policy applies.", "Use your ChatGPT plan",
         "Sign in to use Codex models with the limits of your ChatGPT plan. Your RF Code license is separate.",
-        "Sign-in opens in your default browser.", "ChatGPT sign-in arrives with the Codex connection.",
+        "Sign-in opens in your default browser.",
         "Tools", "Tool requests ask in RF Code", "Commands and file changes wait for your approval here.", "Always On",
     ]
 
@@ -43,32 +43,12 @@ struct ConnectionSettingsView: View {
             switch method {
             case .apiKey: ByokSection(client: client)
             case .chatGPT:
-                chatGPTSection
+                ChatGPTSection(client: client)
                 toolLockSection
             case .claudeCode, nil: EmptyView()
             }
         }
         .formStyle(.grouped)
-    }
-
-    private var chatGPTSection: some View {
-        Section {
-            HStack(alignment: .center, spacing: 12) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("Use your ChatGPT plan").fontWeight(.semibold)
-                    Text("Sign in to use Codex models with the limits of your ChatGPT plan. Your RF Code license is separate.")
-                        .font(.callout).foregroundStyle(RFTokens.ink2)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Spacer(minLength: 8)
-                ContinueWithChatGPTButton(action: nil)
-                    .help("ChatGPT sign-in arrives with the Codex connection.")
-            }
-        } header: {
-            Text("ChatGPT Plan")
-        } footer: {
-            Text("Sign-in opens in your default browser.").font(.caption).foregroundStyle(RFTokens.ink2)
-        }
     }
 
     /// Fixed on: a lock, not a switch (CEO-DECISIONS 3).
@@ -150,6 +130,64 @@ private struct ByokSection: View {
             return Text("Connected.")
         case .failed(_, let code): return Text("The engine reports a connection error (\(code)).")
         default: return Text(verbatim: "")
+        }
+    }
+}
+
+/// ChatGPT plan card (SPEC-r2-chatgpt-status §3): status row, the card or error box, and only the actions
+/// that can be pressed. Locked shows one line and no actions. Sign-in is wired with E-C3.
+private struct ChatGPTSection: View {
+    @State private var model: ChatGPTConnectionModel
+
+    init(client: (any ConnectionClient)?) { _model = State(initialValue: ChatGPTConnectionModel(client: client)) }
+
+    var body: some View {
+        let display = ChatGPTDisplay(model.state)
+        Section {
+            if model.state == .signingIn {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small).accessibilityLabel(Text("Signing in"))
+                    if let title = display.titleKey { Text(LocalizedStringKey(title)) }
+                }
+            } else if let title = display.titleKey {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(LocalizedStringKey(title)).fontWeight(display.isAlert || display.detailKey != nil ? .semibold : .regular)
+                    if let detail = display.detailKey {
+                        Text(LocalizedStringKey(detail)).font(.callout).foregroundStyle(RFTokens.ink2)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .accessibilityElement(children: .combine)
+            }
+            let actions = display.visibleActions(canSignIn: model.canSignIn)
+            if !actions.isEmpty {
+                HStack {
+                    Spacer()
+                    ForEach(actions, id: \.self) { action in
+                        if action.showsBlossom {
+                            ContinueWithChatGPTButton {}
+                        } else {
+                            Button(LocalizedStringKey(action.titleKey)) {}.disabled(!model.isEnabled(action))
+                                .keyboardShortcut(action == display.defaultAction ? .defaultAction : nil)
+                        }
+                    }
+                }
+            }
+        } header: {
+            HStack {
+                Text("ChatGPT Plan")
+                Spacer()
+                ChatGPTStatusLabel(display: display)
+            }
+        } footer: {
+            if display.actions.contains(.continueWithChatGPT) {
+                Text("Sign-in opens in your default browser.").font(.caption).foregroundStyle(RFTokens.ink2)
+            }
+        }
+        .task { await model.refresh() }
+        // SPEC §5: read the new state once when it changes (this also announces the error box).
+        .onChange(of: model.state) { _, new in
+            AccessibilityNotification.Announcement(String(localized: String.LocalizationValue(ChatGPTDisplay(new).rowKey))).post()
         }
     }
 }
