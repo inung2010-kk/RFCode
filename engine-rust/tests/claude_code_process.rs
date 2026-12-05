@@ -4,6 +4,7 @@
 //! `stubborn` = a grandchild that ignores SIGTERM then sleep. `<exe>.log` records argv, env, cwd.
 #![cfg(unix)]
 
+use rf_engine::connection::{Kind, Unlocked};
 use rf_engine::provider::claude_code::process::{argv, env, interrupt, spawn, stop, Session, ENV_ALLOW};
 use rf_engine::provider::claude_code::Code;
 use std::ffi::OsString;
@@ -13,6 +14,10 @@ use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
+
+fn cc() -> Unlocked {
+    Unlocked::for_tests(Kind::ClaudeCode)
+}
 
 const FAKE: &str = r#"
 use std::io::Read;
@@ -131,7 +136,7 @@ fn spawn_passes_exactly_that_argv_and_only_allowed_env() {
     .map(|(k, v)| (k.into(), v.into()))
     .collect();
     let e = env(parent, &h.join("b.sock"), "00ff");
-    let mut child = spawn(&exe, &h, &h, &args(), &e).unwrap();
+    let mut child = spawn(&cc(), &exe, &h, &h, &args(), &e).unwrap();
     drop(child.stdin.take());
     assert!(child.wait().unwrap().success());
     let log = fs::read_to_string(h.join("bin/claude.log")).unwrap();
@@ -161,12 +166,19 @@ fn spawn_passes_exactly_that_argv_and_only_allowed_env() {
 fn spawn_checks_the_file_again() {
     let (h, exe) = fake("recheck", "eof");
     fs::set_permissions(&exe, fs::Permissions::from_mode(0o777)).unwrap();
-    assert_eq!(spawn(&exe, &h, &h, &args(), &[]).unwrap_err(), Code::Unsafe);
+    assert_eq!(spawn(&cc(), &exe, &h, &h, &args(), &[]).unwrap_err(), Code::Unsafe);
     fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
     let script = h.join("bin/script");
     fs::write(&script, "#!/bin/sh\n").unwrap();
     fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
-    assert_eq!(spawn(&script, &h, &h, &args(), &[]).unwrap_err(), Code::NotFound);
+    assert_eq!(spawn(&cc(), &script, &h, &h, &args(), &[]).unwrap_err(), Code::NotFound);
+}
+
+#[test]
+fn spawn_needs_the_claude_code_proof() {
+    let (h, exe) = fake("proof", "eof");
+    let codex = Unlocked::for_tests(Kind::CodexAppServer);
+    assert_eq!(spawn(&codex, &exe, &h, &h, &args(), &[]).unwrap_err(), Code::Failed);
 }
 
 fn alive(pid: &str) -> bool {
@@ -191,7 +203,7 @@ fn grandchild(h: &Path) -> String {
 #[test]
 fn interrupt_signals_claude_alone_and_stop_clears_the_group() {
     let (h, exe) = fake("int", "hang");
-    let mut child = spawn(&exe, &h, &h, &args(), &[]).unwrap();
+    let mut child = spawn(&cc(), &exe, &h, &h, &args(), &[]).unwrap();
     let gc = grandchild(&h);
     assert!(interrupt(&child));
     assert_eq!(child.wait().unwrap().signal(), Some(2));
@@ -205,13 +217,13 @@ fn interrupt_signals_claude_alone_and_stop_clears_the_group() {
 fn stop_ladder_eof_then_term_then_kill() {
     // Exits by itself at stdin EOF: no signal needed.
     let (h, exe) = fake("eof", "eof");
-    let mut child = spawn(&exe, &h, &h, &args(), &[]).unwrap();
+    let mut child = spawn(&cc(), &exe, &h, &h, &args(), &[]).unwrap();
     let t = Instant::now();
     assert_eq!(stop(&mut child), Some(0));
     assert!(t.elapsed() < Duration::from_secs(2));
     // Ignores EOF: SIGTERM after the first step takes it and its grandchild.
     let (h, exe) = fake("term", "hang");
-    let mut child = spawn(&exe, &h, &h, &args(), &[]).unwrap();
+    let mut child = spawn(&cc(), &exe, &h, &h, &args(), &[]).unwrap();
     let gc = grandchild(&h);
     let t = Instant::now();
     assert_eq!(stop(&mut child), None);
@@ -221,7 +233,7 @@ fn stop_ladder_eof_then_term_then_kill() {
     assert!(!alive(&gc));
     // A grandchild that ignores SIGTERM is killed with the group anyway.
     let (h, exe) = fake("kill", "stubborn");
-    let mut child = spawn(&exe, &h, &h, &args(), &[]).unwrap();
+    let mut child = spawn(&cc(), &exe, &h, &h, &args(), &[]).unwrap();
     let gc = grandchild(&h);
     assert_eq!(stop(&mut child), None);
     std::thread::sleep(Duration::from_millis(200));

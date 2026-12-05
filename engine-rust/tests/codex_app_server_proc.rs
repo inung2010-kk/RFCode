@@ -4,13 +4,14 @@
 mod common;
 
 use common::mock_codex::{file, leaks, parent_env, setup, KidGuard, Tok, TOKEN};
+use rf_engine::connection::{Kind, Unlocked};
 use rf_engine::provider::codex_app_server::{Error, Proc, CONFIG};
 use serde_json::json;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 fn spawn(exe: &Path, pin: &[u8; 32], home: &Path) -> Result<Proc, Error> {
-    Proc::spawn(exe, pin, home, &Tok, parent_env())
+    Proc::spawn(&Unlocked::for_tests(Kind::CodexAppServer), exe, pin, home, &Tok, parent_env())
 }
 
 /// T10: the token is in the child's env once and nowhere else; no log switch or other key passes.
@@ -52,6 +53,15 @@ fn the_file_check_comes_before_any_start() {
     std::fs::set_permissions(&open, std::os::unix::fs::PermissionsExt::from_mode(0o777)).unwrap();
     assert!(matches!(spawn(&open, &pin, &home), Err(Error::Unavailable)));
     assert!(matches!(spawn(&exe.with_file_name("none"), &pin, &home), Err(Error::Unavailable)));
+    let dir = std::fs::read_dir(exe.parent().unwrap()).unwrap();
+    assert!(dir.flatten().all(|e| !e.path().to_string_lossy().ends_with(".env")), "nothing was started");
+}
+
+#[test]
+fn spawn_needs_the_codex_proof() {
+    let (exe, pin, home) = setup("proof", "");
+    let claude = Unlocked::for_tests(Kind::ClaudeCode);
+    assert!(matches!(Proc::spawn(&claude, &exe, &pin, &home, &Tok, parent_env()), Err(Error::Unavailable)));
     let dir = std::fs::read_dir(exe.parent().unwrap()).unwrap();
     assert!(dir.flatten().all(|e| !e.path().to_string_lossy().ends_with(".env")), "nothing was started");
 }

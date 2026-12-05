@@ -2,6 +2,7 @@
 //! loosen permissions, and nothing reads the user's Claude settings or credentials (§6).
 
 use super::{detect, Code};
+use crate::connection::{Kind, Unlocked};
 use std::ffi::{OsStr, OsString};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
@@ -82,12 +83,16 @@ pub fn env(
 /// Re-checks `claude` (§5.2) and starts it in its own process group, in `cwd`, with exactly `env`.
 /// stdin and stdout are the caller's; stderr is read and dropped (§2).
 pub fn spawn(
+    unlocked: &Unlocked,
     claude: &Path,
     home: &Path,
     cwd: &Path,
     argv: &[String],
     env: &[(OsString, OsString)],
 ) -> Result<Child, Code> {
+    if unlocked.kind() != Kind::ClaudeCode {
+        return Err(Code::Failed);
+    }
     detect::check(claude, home)?;
     let mut child = Command::new(claude)
         .args(argv)

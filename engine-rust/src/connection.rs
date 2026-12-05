@@ -5,7 +5,7 @@
 //! Responses carry codes only, never request text (§4.2, #59 L3).
 
 use crate::io::{AsyncHandler, Engine};
-use crate::prompt::{handler_from, Model, Pick};
+use crate::prompt::{handler_from, Model, OpenError, Opening, Pick};
 use serde_json::{json, Map, Value};
 use std::{cell::Cell, cell::RefCell, path::PathBuf, rc::Rc};
 
@@ -70,14 +70,62 @@ fn dev_unlocked(_: Kind) -> bool {
 
 /// Builds a kind's model. Only an `Opened` (so only after `open_kind`'s lock check) can call it.
 pub trait Opener {
-    fn build(&self, kind: Kind, params: &Map<String, Value>) -> Result<Rc<dyn Model>, &'static str>;
+    /// `unlocked` is `open_kind`'s proof for the kind; the provider constructors that start a model take it.
+    fn build(&self, unlocked: &Unlocked, params: &Map<String, Value>) -> Result<Rc<dyn Model>, &'static str>;
 }
 
-/// The engine's opener until the kinds are wired (BYOK E-C2, codex and claude_code E-C3).
+/// Proof that `open_kind` let `kind` through (§5.1). Only this module makes one (GUARD3 #68 L1), and the
+/// constructors that start `claude` or codex require it, so neither can start where the lock was not checked.
+pub struct Unlocked {
+    kind: Kind,
+}
+impl Unlocked {
+    pub fn kind(&self) -> Kind {
+        self.kind
+    }
+
+    /// For the provider integration tests only (GUARD3 #77 L1): `test-support` is turned on by the
+    /// dev-dependency on this crate, so app builds lack it, and release builds lack it even if they turn it on.
+    /// No JSON-RPC or env path reaches it.
+    #[cfg(all(feature = "test-support", debug_assertions))]
+    #[doc(hidden)]
+    pub fn for_tests(kind: Kind) -> Self {
+        Unlocked { kind }
+    }
+}
+
+/// The engine's opener. claude_code: `claude` is detected again on every build, so at `setConnection` and
+/// at the start of every turn (§3); its turn is not wired yet (E-C3b) and ends `_rf/error unsupported`.
+/// BYOK (E-C2) and codex are not wired. (The name stays until the last kind is wired: main.rs is shared.)
 pub struct Unwired;
 impl Opener for Unwired {
-    fn build(&self, _: Kind, _: &Map<String, Value>) -> Result<Rc<dyn Model>, &'static str> {
-        Err("unsupported")
+    fn build(&self, unlocked: &Unlocked, _: &Map<String, Value>) -> Result<Rc<dyn Model>, &'static str> {
+        match unlocked.kind {
+            #[cfg(unix)]
+            Kind::ClaudeCode => claude_code(std::env::var_os("HOME").filter(|h| !h.is_empty()), SYSTEM_PATHS),
+            _ => Err("unsupported"),
+        }
+    }
+}
+
+#[cfg(unix)]
+use crate::provider::claude_code::{detect::detect, detect::SYSTEM_PATHS, Code};
+
+/// ADR 0002 §5: no custom path yet (§2.1 params are `{model?}`), so `~/.local/bin` then `system`.
+#[cfg(unix)]
+fn claude_code(home: Option<std::ffi::OsString>, system: &[&str]) -> Result<Rc<dyn Model>, &'static str> {
+    let home = PathBuf::from(home.ok_or(Code::Failed.code())?);
+    detect(None, &home, system).map_err(|e| Code::from(e).code())?;
+    Ok(Rc::new(NotWired))
+}
+
+/// A detected claude_code whose turn is not wired yet (E-C3b): no process is started.
+#[cfg(unix)]
+struct NotWired;
+#[cfg(unix)]
+impl Model for NotWired {
+    fn open(&self, _: &str) -> Opening {
+        Box::pin(async { Err(OpenError::NotWired) })
     }
 }
 
@@ -88,7 +136,7 @@ pub struct Opened<'a> {
 }
 impl Opened<'_> {
     pub fn model(&self, params: &Map<String, Value>) -> Result<Rc<dyn Model>, &'static str> {
-        self.opener.build(self.kind, params)
+        self.opener.build(&Unlocked { kind: self.kind }, params)
     }
 }
 

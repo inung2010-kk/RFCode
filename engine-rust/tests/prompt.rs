@@ -1,7 +1,7 @@
 // R3c: session/prompt end to end over the stdio loop, with a fake model server (synthetic SSE bytes,
 // no network, no real provider). Leak regression: provider text other than the answer never reaches stdout.
 
-use rf_engine::connection::{register, Connections, Kind, Opener};
+use rf_engine::connection::{register, Connections, Opener, Unlocked};
 use rf_engine::io::{Engine, Limits};
 use rf_engine::prompt::{Body, Model, OpenError, Opening, MAX_PROMPT_BYTES};
 use serde_json::{json, Map, Value};
@@ -73,7 +73,7 @@ fn prompt(id: u64, text: &str) -> String {
 /// The connection layer with one BYOK connection whose model is the fake (`None`: no connection chosen).
 struct FakeOpener(Rc<Fake>);
 impl Opener for FakeOpener {
-    fn build(&self, _: Kind, _: &Map<String, Value>) -> Result<Rc<dyn Model>, &'static str> {
+    fn build(&self, _: &Unlocked, _: &Map<String, Value>) -> Result<Rc<dyn Model>, &'static str> {
         Ok(self.0.clone())
     }
 }
@@ -204,6 +204,7 @@ async fn provider_text_never_reaches_the_app() {
         (Reply::Fail(OpenError::Status(401)), json!({"code":"provider_status","status":401})),
         (Reply::Fail(OpenError::Status(9999)), json!({"code":"provider_status","status":0})),
         (Reply::Fail(OpenError::Unreachable), json!({"code":"provider_unreachable"})),
+        (Reply::Fail(OpenError::NotWired), json!({"code":"unsupported"})),
     ];
     for (i, (reply, want)) in cases.into_iter().enumerate() {
         let lines = local(talk(Some(fake(reply)), &[prompt(1, "x")], None)).await;

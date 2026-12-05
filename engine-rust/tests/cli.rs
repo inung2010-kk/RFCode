@@ -1,7 +1,7 @@
 //! E17a terminal mode (RF-ENGINE-ARCH §3.3, §3.6). Fakes only: a fake model, temp HOMEs, no network.
 
 use rf_engine::cli::{main as cli, Term, EXIT_FAILED, EXIT_OK, EXIT_REFUSED, EXIT_USAGE};
-use rf_engine::connection::{Connections, Kind, Opener};
+use rf_engine::connection::{Connections, Opener, Unlocked};
 use rf_engine::prompt::{Model, Opening};
 use serde_json::{Map, Value};
 use std::{cell::RefCell, process::Command, rc::Rc};
@@ -18,7 +18,7 @@ impl Model for Fake {
 }
 struct FakeOpener(Rc<Fake>);
 impl Opener for FakeOpener {
-    fn build(&self, _: Kind, p: &Map<String, Value>) -> Result<Rc<dyn Model>, &'static str> {
+    fn build(&self, _: &Unlocked, p: &Map<String, Value>) -> Result<Rc<dyn Model>, &'static str> {
         self.0 .0.borrow_mut().push(p.get("baseUrl").and_then(Value::as_str).unwrap_or("").into());
         Ok(self.0.clone())
     }
