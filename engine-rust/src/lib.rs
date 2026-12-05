@@ -6,6 +6,7 @@ pub mod connection;
 mod connection_url;
 pub mod io;
 pub mod jsonrpc;
+pub mod presets;
 pub mod prompt;
 pub mod provider;
 pub mod server;
