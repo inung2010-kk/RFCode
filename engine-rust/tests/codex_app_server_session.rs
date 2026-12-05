@@ -4,6 +4,7 @@
 mod common;
 
 use common::mock_codex::{file, leaks, parent_env, setup, Tok, TOKEN};
+use rf_engine::connection::{Kind, Unlocked};
 use rf_engine::provider::codex_app_server::{AppServer, Error};
 use rf_engine::provider::Delta;
 use std::path::PathBuf;
@@ -13,10 +14,14 @@ const HELLO: &str = "on initialize\n> {\"id\":{ID},\"result\":{}}\n\
     on thread/start\n> {\"id\":{ID},\"result\":{\"thread\":{\"id\":\"th_1\"}}}\n\
     on turn/start\n> {\"id\":{ID},\"result\":{\"turn\":{\"id\":\"tu_1\"}}}\n";
 
+fn codex() -> Unlocked {
+    Unlocked::for_tests(Kind::CodexAppServer)
+}
+
 /// Starts, opens a thread, runs one turn after `HELLO` + `script`: (text deltas, result, exe).
 fn run(name: &str, script: &str) -> (Vec<String>, Result<(), Error>, PathBuf) {
     let (exe, pin, home) = setup(name, &format!("{HELLO}{script}"));
-    let mut s = AppServer::start(&exe, &pin, &home, &Tok, parent_env()).unwrap();
+    let mut s = AppServer::start(&codex(), &exe, &pin, &home, &Tok, parent_env()).unwrap();
     s.set_turn_idle_timeout(Duration::from_secs(5)); // a missed stop fails, not hangs (GUARD3 L5)
     let th = s.thread_start("gpt-test", &home).unwrap();
     assert_eq!(th, "th_1");
@@ -156,7 +161,7 @@ fn t6_items_outside_a_turn_are_checked() {
         > {\"id\":{ID},\"result\":{\"thread\":{\"id\":\"th_1\",\"turns\":[{\"items\":[{\"type\":\"imageView\"}]}]}}}\n";
     for (name, script) in [("early", early), ("stored", stored)] {
         let (exe, pin, home) = setup(&format!("t6-pre-{name}"), script);
-        let mut s = AppServer::start(&exe, &pin, &home, &Tok, parent_env()).unwrap();
+        let mut s = AppServer::start(&codex(), &exe, &pin, &home, &Tok, parent_env()).unwrap();
         assert_eq!(s.thread_start("gpt-test", &home), Err(Error::ToolsNotIsolated), "{name}");
         let (got, s) = turn_within(s, "th_1", Duration::from_secs(5));
         assert_eq!(got, Err(Error::Unavailable), "{name}: still usable");
@@ -168,7 +173,7 @@ fn t6_items_outside_a_turn_are_checked() {
 #[test]
 fn a_silent_turn_times_out() {
     let (exe, pin, home) = setup("idle", &format!("{HELLO}hang\n"));
-    let mut s = AppServer::start(&exe, &pin, &home, &Tok, parent_env()).unwrap();
+    let mut s = AppServer::start(&codex(), &exe, &pin, &home, &Tok, parent_env()).unwrap();
     let th = s.thread_start("gpt-test", &home).unwrap();
     s.set_turn_idle_timeout(Duration::from_millis(500));
     let t = Instant::now();
@@ -186,7 +191,7 @@ fn only_progress_resets_the_turn_idle_limit() {
         [("noise", format!("{noise}hang\n"), Err(Error::Unavailable)), ("delta", delta + &end("completed", ""), Ok(()))]
     {
         let (exe, pin, home) = setup(&format!("idle-{name}"), &format!("{HELLO}{script}"));
-        let mut s = AppServer::start(&exe, &pin, &home, &Tok, parent_env()).unwrap();
+        let mut s = AppServer::start(&codex(), &exe, &pin, &home, &Tok, parent_env()).unwrap();
         let th = s.thread_start("gpt-test", &home).unwrap();
         s.set_turn_idle_timeout(Duration::from_millis(700));
         let t = Instant::now();
@@ -219,7 +224,7 @@ fn thread_start_reply_shape_is_checked() {
             "on initialize\n> {{\"id\":{{ID}},\"result\":{{}}}}\non thread/start\n> {{\"id\":{{ID}},\"result\":{r}}}\n"
         );
         let (exe, pin, home) = setup(&format!("shape-{i}"), &script);
-        let mut s = AppServer::start(&exe, &pin, &home, &Tok, parent_env()).unwrap();
+        let mut s = AppServer::start(&codex(), &exe, &pin, &home, &Tok, parent_env()).unwrap();
         let got = s.thread_start("gpt-test", &home);
         if ok {
             assert_eq!(got, Ok("th_1".to_owned()), "{r}");
@@ -246,7 +251,7 @@ fn the_turn_start_reply_resets_the_idle_limit() {
         end("completed", "")
     );
     let (exe, pin, home) = setup("idle-reply", &script);
-    let mut s = AppServer::start(&exe, &pin, &home, &Tok, parent_env()).unwrap();
+    let mut s = AppServer::start(&codex(), &exe, &pin, &home, &Tok, parent_env()).unwrap();
     let th = s.thread_start("gpt-test", &home).unwrap();
     s.set_turn_idle_timeout(Duration::from_secs(1));
     let (r, s) = turn_within(s, &th, Duration::from_secs(10));

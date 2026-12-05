@@ -6,6 +6,7 @@ mod session;
 pub use session::{AppServer, ALLOWED_ITEMS, REQUEST_TIMEOUT, TURN_IDLE_TIMEOUT};
 
 use crate::auth::chatgpt::Secret;
+use crate::connection::{Kind, Unlocked};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::ffi::OsString;
@@ -118,12 +119,16 @@ impl Proc {
     /// Checks `exe`, then starts it with `codex_home` as `CODEX_HOME` and cwd, in its own process
     /// group. `parent_env` is normally `std::env::vars_os()`.
     pub fn spawn(
+        unlocked: &Unlocked,
         exe: &Path,
         pinned: &[u8; 32],
         codex_home: &Path,
         token: &dyn AccessToken,
         parent_env: impl IntoIterator<Item = (OsString, OsString)>,
     ) -> Result<Self, Error> {
+        if unlocked.kind() != Kind::CodexAppServer {
+            return Err(Error::Unavailable);
+        }
         check_exe(exe, pinned)?;
         let mut cmd = Command::new(exe);
         cmd.args(["--listen", "stdio://"]);

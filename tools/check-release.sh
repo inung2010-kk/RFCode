@@ -43,8 +43,21 @@ for kind in claude_code codex_app_server; do
         | RF_ENGINE_DEV_UNLOCK="$kind" timeout 10 "$BIN" 2>/dev/null || true)"
     line="$(grep '"id":1' <<<"$out" || true)"
     [ -n "$line" ] || fail "$kind: no answer to setConnection"
-    if grep -q 'connection_locked' <<<"$line"; then echo "OK: $kind refused with connection_locked (env set)"
+    if grep -q '"code":"connection_locked"' <<<"$line"; then echo "OK: $kind refused with connection_locked (env set)"
     elif grep -q '"result"' <<<"$line"; then fail "$kind: setConnection succeeded with RF_ENGINE_DEV_UNLOCK set"
     else fail "$kind: unexpected answer: ${line:0:200}"; fi
 done
+# 5. listConnections: both gated kinds are shown unavailable with locked=release_gate (the app greys the card by this).
+lc="$(printf '%s\n' \
+    '{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":1}}' \
+    '{"jsonrpc":"2.0","id":1,"method":"_rf/listConnections","params":{}}' \
+    | RF_ENGINE_DEV_UNLOCK=claude_code,codex_app_server timeout 10 "$BIN" 2>/dev/null | grep '"id":1' || true)"
+[ -n "$lc" ] || fail "no answer to listConnections"
+python3 -c '
+import json,sys
+k={x["kind"]:x for x in json.loads(sys.stdin.read())["result"]["kinds"]}
+bad=[n for n in ("claude_code","codex_app_server") if n not in k or k[n]["available"] is not False or k[n]["locked"]!="release_gate"]
+print("listConnections gated rows:",{n:(k[n]["available"],k[n]["locked"]) for n in k if n!="byok"})
+sys.exit(1 if bad else 0)' <<<"$lc" || fail "listConnections: claude_code/codex_app_server must be available:false, locked:release_gate"
+echo "OK: listConnections shows claude_code and codex_app_server locked (release_gate)"
 echo "check-release: PASS"

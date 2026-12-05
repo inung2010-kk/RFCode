@@ -7,6 +7,7 @@
 //! the approval UI round trip come later; until then every `item/tool/call` fails.
 
 use super::{Error, Proc};
+use crate::connection::Unlocked;
 use crate::provider::{Delta, UNKNOWN};
 use serde_json::{json, Value};
 use std::ffi::OsString;
@@ -81,13 +82,14 @@ pub struct AppServer {
 impl AppServer {
     /// `Proc::spawn`, then `initialize` and `initialized` (§5.2).
     pub fn start(
+        unlocked: &Unlocked,
         exe: &Path,
         pinned: &[u8; 32],
         codex_home: &Path,
         token: &dyn super::AccessToken,
         parent_env: impl IntoIterator<Item = (OsString, OsString)>,
     ) -> Result<Self, Error> {
-        let proc = Proc::spawn(exe, pinned, codex_home, token, parent_env)?;
+        let proc = Proc::spawn(unlocked, exe, pinned, codex_home, token, parent_env)?;
         let mut s = Self { proc, next_id: 1, broken: false, turn_idle: TURN_IDLE_TIMEOUT };
         let info = json!({"name": "RF Code", "title": "RF Code", "version": env!("CARGO_PKG_VERSION")});
         s.request("initialize", json!({"clientInfo": info, "capabilities": {"experimentalApi": true}}))?;

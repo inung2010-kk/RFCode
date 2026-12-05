@@ -21,6 +21,8 @@ pub enum OpenError {
     Status(u16),
     /// No answer: DNS, TCP, TLS, redirect refused, timeout.
     Unreachable,
+    /// The kind passed the lock and its checks, but its turn is not wired yet (E-C3b).
+    NotWired,
 }
 
 /// One configured connection (E13 decides which). `open` sends the prompt and returns the stream.
@@ -66,6 +68,7 @@ async fn run(pick: Pick, params: Option<Value>, ctx: Ctx) -> Result<Value, ()> {
             return fail(&ctx, session, json!({"code": "provider_status", "status": status})).await;
         }
         Err(OpenError::Unreachable) => return fail(&ctx, session, json!({"code": "provider_unreachable"})).await,
+        Err(OpenError::NotWired) => return fail(&ctx, session, json!({"code": "unsupported"})).await,
     };
     let (mut stream, mut buf, mut deltas, mut stop) = (Stream::new(), vec![0; READ_BYTES], vec![], "end_turn");
     loop {

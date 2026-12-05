@@ -13,7 +13,7 @@ impl Model for Never {
 #[derive(Default)]
 struct Counting(Rc<Cell<u32>>);
 impl Opener for Counting {
-    fn build(&self, _: Kind, _: &Map<String, Value>) -> Result<Rc<dyn Model>, &'static str> {
+    fn build(&self, _: &Unlocked, _: &Map<String, Value>) -> Result<Rc<dyn Model>, &'static str> {
         self.0.set(self.0.get() + 1);
         Ok(Rc::new(Never))
     }
@@ -247,4 +247,28 @@ async fn l1c_a_locked_turn_tells_the_app_connection_locked() {
         );
         assert_eq!((got.last().unwrap()["error"]["code"].as_i64(), built.get()), (Some(-32603), 0), "{kind:?}");
     }
+}
+
+// E-C3: claude_code is detected on every build (§3); a failure is the §5.3 code, and no process stays.
+#[cfg(unix)]
+#[test]
+fn claude_code_build_detects_and_reports_codes() {
+    let home = tmp("cc-home");
+    std::fs::create_dir_all(&home).unwrap();
+    let h = || Some(home.clone().into_os_string());
+    assert_eq!(claude_code(h(), &[]).err(), Some("claude_code_not_found"));
+    assert_eq!(claude_code(None, &[]).err(), Some("claude_code_failed"));
+    // A real binary that is not claude: `--version` answers no x.y.z, so detect ran it and refused it.
+    assert_eq!(claude_code(h(), &["/bin/echo"]).err(), Some("claude_code_version_unsupported"));
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[cfg(unix)]
+#[test]
+fn the_engine_opener_builds_only_claude_code_and_its_turn_says_unsupported() {
+    for k in [Kind::Byok, Kind::CodexAppServer] {
+        assert_eq!(Unwired.build(&Unlocked { kind: k }, &Map::new()).err(), Some("unsupported"));
+    }
+    let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    assert!(matches!(rt.block_on(NotWired.open("x")), Err(OpenError::NotWired)));
 }

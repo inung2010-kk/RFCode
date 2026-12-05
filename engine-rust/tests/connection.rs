@@ -117,21 +117,35 @@ fn refusals_never_echo_request_text() {
 #[cfg(feature = "dev-unlock")]
 #[test]
 fn l3_the_dev_unlock_env_opens_that_kind_only() {
+    // GUARD3 #77 M1: every step runs on every Mac. Only `setConnection claude_code` can start a `claude`
+    // (detect runs `--version`), and the builder also looks in the Homebrew paths, which this test cannot
+    // empty without an env hook (#59). So with a system claude it is not sent (fake only); the lock is still
+    // shown passed by `disconnect`, which runs no builder, and `claude_code_not_found` by connection_tests.
+    let system = rf_engine::provider::claude_code::detect::SYSTEM_PATHS.iter().any(|p| Path::new(p).exists());
     let h = home("l3");
-    let (r, _) = run(
-        &h,
-        Some("claude_code"),
-        &[
-            ("_rf/listConnections", json!({})),
-            ("_rf/setConnection", json!({"kind": "claude_code", "params": {}})),
-            ("_rf/setConnection", json!({"kind": "codex_app_server", "params": {"localId": "a"}})),
-        ],
-    );
+    let mut calls = vec![
+        ("_rf/listConnections", json!({})),
+        ("_rf/disconnect", json!({"kind": "claude_code"})),
+        ("_rf/setConnection", json!({"kind": "codex_app_server", "params": {"localId": "a"}})),
+        ("_rf/disconnect", json!({"kind": "codex_app_server"})),
+    ];
+    if !system {
+        calls.push(("_rf/setConnection", json!({"kind": "claude_code", "params": {}})));
+    }
+    let (r, _) = run(&h, Some("claude_code"), &calls);
+    assert_eq!(r.len(), calls.len());
     assert_eq!(kind_row(&r[0], "claude_code")["locked"], Value::Null);
+    assert_eq!(kind_row(&r[0], "claude_code")["available"], true);
     assert_eq!(kind_row(&r[0], "codex_app_server")["locked"], "release_gate");
-    // Opened, then refused by the not-yet-wired builder (E-C3): past the lock, nothing ran.
-    assert_eq!((&r[1]["kind"], &r[1]["code"], &r[1]["seq"]), (&json!("claude_code"), &json!("unsupported"), &json!(1)));
-    assert_eq!(r[2]["code"], "connection_locked");
+    assert_eq!(kind_row(&r[0], "codex_app_server")["available"], false);
+    assert_eq!((&r[1]["state"], &r[1]["code"], &r[1]["seq"]), (&json!("none"), &Value::Null, &json!(0)));
+    assert_eq!((&r[2]["code"], &r[2]["seq"]), (&json!("connection_locked"), &json!(0)));
+    assert_eq!(r[3]["code"], "connection_locked");
+    if !system {
+        // Opened, then the builder looked for `claude` (E-C3): this HOME has none, so the §5.3 code.
+        let want = (&json!("claude_code"), &json!("claude_code_not_found"), &json!(1));
+        assert_eq!((&r[4]["kind"], &r[4]["code"], &r[4]["seq"]), want);
+    }
     std::fs::remove_dir_all(&h).unwrap();
 }
 
