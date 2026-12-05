@@ -240,7 +240,7 @@
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "로그인하면 ChatGPT 요금제 한도 안에서 Codex 모델을 쓸 수 있습니다. RF Code 라이선스는 별도입니다."
+            "value": "로그인하면 ChatGPT 요금제의 사용 한도 안에서 Codex 모델을 쓸 수 있습니다. RF Code 라이선스와는 별개입니다."
           }
         }
       }
@@ -260,7 +260,7 @@
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "기본 브라우저에서 로그인 창이 열립니다."
+            "value": "기본 브라우저에서 로그인 페이지가 열립니다."
           }
         }
       }

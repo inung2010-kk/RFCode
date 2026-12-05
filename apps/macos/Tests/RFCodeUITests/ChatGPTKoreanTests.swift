@@ -17,7 +17,7 @@ import Testing
         return unit?["state"] as? String == "translated" ? unit?["value"] as? String : nil
     }
 
-    /// Every en/ko pair the spec writes out for the five states (+ usage limit).
+    /// Every en/ko pair the spec writes out for the five states (+ usage limit), incl. PIXEL's 12-05 card and browser text.
     static let spec: [String: String] = [
         "Not Connected": "연결 안 됨", "No Connection": "연결 없음", "Use your ChatGPT plan": "내 ChatGPT 요금제 사용",
         "Signing In…": "로그인 중…", "Waiting for sign-in in your browser…": "브라우저에서 로그인을 기다리는 중…",
@@ -30,6 +30,9 @@ import Testing
         "RF Code couldn’t start the ChatGPT connection.": "RF Code가 ChatGPT 연결을 시작하지 못했습니다.",
         "Your messages are kept.": "보낸 메시지는 남아 있습니다.", "Try Again": "다시 시도",
         "Not Available": "사용할 수 없음",
+        "Sign in to use Codex models with the limits of your ChatGPT plan. Your RF Code license is separate.":
+            "로그인하면 ChatGPT 요금제의 사용 한도 안에서 Codex 모델을 쓸 수 있습니다. RF Code 라이선스와는 별개입니다.",
+        "Sign-in opens in your default browser.": "기본 브라우저에서 로그인 페이지가 열립니다.",
         "ChatGPT plan isn’t available in this version of RF Code.": "이 버전의 RF Code에서는 ChatGPT 요금제를 쓸 수 없습니다.",
     ]
 
