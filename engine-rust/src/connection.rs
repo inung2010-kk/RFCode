@@ -84,8 +84,10 @@ impl Unlocked {
         self.kind
     }
 
-    /// For the provider integration tests only; not in a release build, and no JSON-RPC or env path reaches it.
-    #[cfg(debug_assertions)]
+    /// For the provider integration tests only (GUARD3 #77 L1): `test-support` is turned on by the
+    /// dev-dependency on this crate, so app builds lack it, and release builds lack it even if they turn it on.
+    /// No JSON-RPC or env path reaches it.
+    #[cfg(all(feature = "test-support", debug_assertions))]
     #[doc(hidden)]
     pub fn for_tests(kind: Kind) -> Self {
         Unlocked { kind }

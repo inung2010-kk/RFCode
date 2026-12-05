@@ -18,6 +18,11 @@ zeroize = { version = "~1.8", default-features = false, features = ["alloc"] }
 [features]
 # ADR 0005 §5.1: RF_ENGINE_DEV_UNLOCK is read only with this feature and debug assertions both on.
 dev-unlock = []
+# GUARD3 #77 L1: `Unlocked::for_tests` for the provider integration tests; on only through the dev-dependency below.
+test-support = []
+
+[dev-dependencies]
+rf-engine = { path = ".", features = ["test-support"] }
 
 [lints.rust]
 unsafe_code = "forbid"
