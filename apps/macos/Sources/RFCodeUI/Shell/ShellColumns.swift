@@ -1,15 +1,33 @@
 import SwiftUI
 
-/// Sidebar: projects list on system Liquid Glass (NavigationSplitView owns the material), with the
-/// connection and Settings rows pinned to the bottom (r2 `nav-foot`).
+/// Sidebar: the project with its sessions expanded under it (L1), on system Liquid Glass
+/// (NavigationSplitView owns the material), with the connection and Settings rows pinned to the bottom.
 struct ShellSidebar: View {
+    let project: ProjectState
     let connection: ConnectionSummary
+    @Binding var selection: SessionRow.ID?
+    @State private var expanded = true
 
     var body: some View {
-        List {
+        List(selection: $selection) {
             Section("Projects") {
-                Text("No projects yet")
-                    .foregroundStyle(.secondary)
+                if let folderName = project.folderName {
+                    DisclosureGroup(isExpanded: $expanded) {
+                        if project.sessions.isEmpty {
+                            Text("No Sessions").foregroundStyle(.secondary)
+                        }
+                        ForEach(project.sessions) { session in
+                            Text(verbatim: session.title)
+                                .lineLimit(2)
+                                .tag(session.id)
+                        }
+                    } label: {
+                        Label { Text(verbatim: folderName) } icon: { Image(systemName: "folder") }
+                    }
+                } else {
+                    Text("No projects yet")
+                        .foregroundStyle(.secondary)
+                }
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -40,55 +58,34 @@ struct ShellSidebar: View {
             .padding(.horizontal, 6)
             .padding(.bottom, 8)
         }
-        .navigationSplitViewColumnWidth(min: 200, ideal: RFTokens.Metric.sidebarWidth, max: 320)
+        .navigationSplitViewColumnWidth(min: 220, ideal: RFTokens.Metric.sidebarWidth, max: 340)
     }
 }
 
-/// Middle column: sessions, files and changes of the open project (opaque `panel` surface).
-struct ShellMiddleColumn: View {
-    let project: ProjectState
-
-    var body: some View {
-        Group {
-            switch project {
-            case .noProject:
-                VStack(spacing: 2) {
-                    Text("No project open.")
-                    Text("Sessions, files, and changes appear here.")
-                }
-                .font(.callout)
-                .foregroundStyle(RFTokens.ink2)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                .padding(.top, 48)
-            case .noSessions:
-                ContentUnavailableView {
-                    Label("No Sessions", systemImage: "bubble.left.and.bubble.right")
-                } actions: {
-                    CommandButton(.newSession)
-                }
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(RFTokens.panel)
-        .navigationTitle(title)
-        .navigationSplitViewColumnWidth(
-            min: RFTokens.Metric.middleMinWidth, ideal: RFTokens.Metric.middleWidth, max: 420)
-    }
-
-    private var title: String {
-        if case .noSessions(let folderName) = project { return folderName }
-        return "RF Code"
-    }
-}
-
-/// Work area before a session is selected (opaque `work` surface) with the status bar under it.
+/// Detail (L2): the selected session's conversation, or an empty state, on the opaque `work` surface with
+/// the status bar under it. The conversation view arrives with S5–S7.
 struct ShellWorkArea: View {
     let project: ProjectState
+    let session: SessionRow?
     let connection: ConnectionSummary
 
     var body: some View {
-        Group {
+        content
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(RFTokens.work)
+            .safeAreaInset(edge: .bottom, spacing: 0) { ShellStatusBar(connection: connection) }
+            .navigationTitle(Text(verbatim: title))
+            .navigationSplitViewColumnWidth(min: RFTokens.Metric.workMinWidth, ideal: 712)
+    }
+
+    /// Window title: the session, else the project, else the app name.
+    var title: String { session?.title ?? project.folderName ?? "RF Code" }
+
+    @ViewBuilder private var content: some View {
+        if session != nil {
+            // The conversation (opaque, not glass) replaces this in S5–S7.
+            Color.clear
+        } else {
             switch project {
             case .noProject:
                 ContentUnavailableView {
@@ -100,6 +97,12 @@ struct ShellWorkArea: View {
                 }
             case .noSessions:
                 ContentUnavailableView {
+                    Label("No Sessions", systemImage: "bubble.left.and.bubble.right")
+                } actions: {
+                    CommandButton(.newSession, prominent: true)
+                }
+            case .sessions:
+                ContentUnavailableView {
                     Label("No Session Selected", systemImage: "doc.text")
                 } description: {
                     Text("Start a new session, or pick one from the list.")
@@ -108,10 +111,6 @@ struct ShellWorkArea: View {
                 }
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(RFTokens.work)
-        .safeAreaInset(edge: .bottom, spacing: 0) { ShellStatusBar(connection: connection) }
-        .navigationSplitViewColumnWidth(min: RFTokens.Metric.workMinWidth, ideal: 640)
     }
 }
 
