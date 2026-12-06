@@ -279,10 +279,11 @@ fn a_line_without_end_fails_at_the_line_cap() {
         let f = fake("flood", "flood");
         let mut s = open(&f, &f.h.join("work"));
         let t = Instant::now();
-        // Without the cap nothing would arrive until this cancel at 3 s.
-        let r = s.turn("hello", &|| t.elapsed() > Duration::from_secs(3), &mut |_| {});
+        // Without the cap nothing would arrive until this cancel. 15 s, not 3: under a loaded full run
+        // (mutation runs, GUARD3 #109 L3) reading the capped line alone took longer than 3 s.
+        let r = s.turn("hello", &|| t.elapsed() > Duration::from_secs(15), &mut |_| {});
         assert_eq!(r, Err(Code::Failed));
-        assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
+        assert!(t.elapsed() < Duration::from_secs(15), "{:?}", t.elapsed());
     })
 }
 
