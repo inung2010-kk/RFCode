@@ -33,6 +33,13 @@ const PREFIXES: &[&str] = &[
 const NAMES: &[&str] =
     &["KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "AUTHORIZATION", "BEARER", "CREDENTIAL", "COOKIE"];
 
+/// Flags whose value is a password though their names hold none of `NAMES` (`--auth v`, `--pass v`).
+const SECRET_FLAGS: &[&str] = &["AUTH", "PASS", "PWD", "PW"];
+/// Flags whose value is `user:password` (`curl -u user:pw`, `--user user:pw`): the part after ':' is masked.
+const USER_FLAGS: &[&str] = &["-u", "--user", "--proxy-user", "-U"];
+/// Auth schemes after a secret name: the word after them is the secret (`Authorization: Basic v`).
+const SCHEMES: &[&str] = &["BASIC", "BEARER", "DIGEST", "TOKEN"];
+
 fn separator(c: char) -> bool {
     c.is_whitespace() || "'\"`,;()[]{}<>|".contains(c)
 }
@@ -107,6 +114,11 @@ fn pieces(s: &str) -> String {
         .collect()
 }
 
+/// `--auth`, `--pass`, `--pass-in`, `--pwd`: a long flag with a word of `SECRET_FLAGS`.
+fn secret_flag(w: &str) -> bool {
+    w.strip_prefix("--").is_some_and(|f| f.to_ascii_uppercase().split(['-', '_']).any(|p| SECRET_FLAGS.contains(&p)))
+}
+
 /// The name of the `k=v` pair ending at `eq`: after the last query or fragment mark.
 fn key_before(w: &str, eq: usize) -> &str {
     &w[w[..eq].rfind(['?', '&', ';', '#']).map_or(0, |i| i + 1)..eq]
@@ -115,6 +127,11 @@ fn key_before(w: &str, eq: usize) -> &str {
 /// Whether the value comes in the next word: a bare secret name (`--api-key`, `Authorization:`) or one
 /// ending in `=` (`TOKEN="v"`, `TOKEN= v`).
 fn names_next(w: &str) -> bool {
+    // Shell quoting left on the name: `TOKEN=$'v'`, `TOKEN=\"v\"`, `\"api_key\": \"v\"`.
+    let w = w.trim_end_matches(['$', '\\']);
+    if secret_flag(w) {
+        return true;
+    }
     match w.strip_suffix('=') {
         Some(k) => secret_name(key_before(k, k.len())),
         None => !w.contains('=') && secret_name(w),
@@ -151,7 +168,7 @@ fn word(w: &str) -> String {
         out.push_str(&pieces(&rest[..eq]));
         out.push('=');
         let v = &rest[eq + 1..end];
-        out.push_str(&if !v.is_empty() && secret_name(key) { MASK.into() } else { pieces(v) });
+        out.push_str(&if !v.is_empty() && (secret_name(key) || secret_flag(key)) { MASK.into() } else { pieces(v) });
         rest = &rest[end..];
     }
     out.push_str(&pieces(rest));
@@ -162,12 +179,14 @@ fn word(w: &str) -> String {
 /// this bounds the time and memory any input can take.
 pub const MAX_INPUT_BYTES: usize = 64 * 1024;
 
-/// `s` (its first `MAX_INPUT_BYTES`) with secrets masked. A word right after a secret name (`--api-key X`, `Authorization: Bearer X`,
-/// `TOKEN= X`, `"api_key": "X"`) is masked whole; a lone `:` or `=` between them keeps it so.
+/// `s` (its first `MAX_INPUT_BYTES`) with secrets masked. A word right after a secret name (`--api-key X`,
+/// `--pass X`, `Authorization: Bearer X`, `Authorization: Basic X`, `TOKEN= X`, `"api_key": "X"`) is
+/// masked whole; a lone `:`, `=`, `$` or `\` between them, or a nested key (`{"token": {"value": "X"}}`),
+/// keeps it so. After `-u`/`--user` the part after ':' is masked.
 pub fn redact(s: &str) -> String {
     let s = &s[..(0..=s.len().min(MAX_INPUT_BYTES)).rev().find(|&i| s.is_char_boundary(i)).unwrap_or(0)];
     let mut out = String::with_capacity(s.len());
-    let mut after_name = false;
+    let (mut after_name, mut after_user) = (false, false);
     let mut rest = s;
     while !rest.is_empty() {
         let sep = rest.find(|c: char| !separator(c)).unwrap_or(rest.len());
@@ -178,13 +197,24 @@ pub fn redact(s: &str) -> String {
             continue;
         }
         let w = &rest[..end];
-        if w == ":" || w == "=" {
+        rest = &rest[end..];
+        // A key of an object that is itself the value of a secret name: `{"token": {"value": "v"}}`.
+        let is_key = rest.trim_start_matches(separator).starts_with(':');
+        if w == ":" || w == "=" || w.trim_matches(['$', '\\']).is_empty() || (after_name && is_key) {
             out.push_str(w);
+        } else if after_name && !w.starts_with('-') {
+            out.push_str(MASK);
+            after_name = SCHEMES.iter().any(|x| w.eq_ignore_ascii_case(x));
+        } else if after_user && !w.starts_with('-') && w.contains(':') {
+            out.push_str(&word(&w[..w.find(':').unwrap_or(0)]));
+            out.push(':');
+            out.push_str(MASK);
+            after_name = false;
         } else {
-            out.push_str(&if after_name && !w.starts_with('-') { MASK.into() } else { word(w) });
+            out.push_str(&word(w));
             after_name = names_next(w);
         }
-        rest = &rest[end..];
+        after_user = USER_FLAGS.contains(&w);
     }
     out
 }

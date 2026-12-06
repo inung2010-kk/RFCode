@@ -57,6 +57,18 @@ fn values_of_secret_names_are_masked() {
         format!("X_API_KEY:{v}"),
         format!("https://app.test/cb#token={v}"),
         format!("https://app.test/cb#a=1&access_token={v}"),
+        format!("curl -H 'Authorization: Basic {v}' https://api.test"),
+        format!("export TOKEN=$'{v}'"),
+        format!("sh -c \"export TOKEN=\\\"{v}\\\"\""),
+        format!("echo '{{\\\"api_key\\\": \\\"{v}\\\"}}'"),
+        format!("{{\"token\": {{\"value\":\"{v}\"}}}}"),
+        format!("{{\"credentials\": {{\"id\": {{\"secret\": \"{v}\"}}}}}}"),
+        format!("curl -u admin:{v} https://api.test"),
+        format!("curl --user admin:{v} https://api.test"),
+        format!("tool --auth {v}"),
+        format!("tool --pass {v}"),
+        format!("tool --pwd={v}"),
+        format!("openssl enc --pass-in {v}"),
     ] {
         clean(&shown, v);
     }
@@ -83,6 +95,10 @@ fn the_rest_stays_as_it_was() {
         "testMigrationOfPresetsSavedIn2026Builds",
         "tests::e17b_preset_by_id_is_saved_without_its_address_v2",
         "disk-usage-of-the-whole-task-runner",
+        "cargo test -p rf-engine --test redact -- --exact basic_flow",
+        "curl -u admin https://api.test/basic",
+        "git log --author bob -- src/passes.rs",
+        "{\"name\": {\"first\": \"a\"}}",
     ] {
         assert_eq!(redact(plain), plain);
     }

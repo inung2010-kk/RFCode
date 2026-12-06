@@ -134,3 +134,30 @@ fn shown_strings_are_cut_after_redacting() {
     assert!(n.len() <= 256 && n.starts_with("aaa"), "{n}");
     assert_eq!(all[3]["path"].as_str().unwrap().len(), 1023, "cut on a char boundary of the 3-byte '한'");
 }
+
+#[test]
+fn a_failed_command_is_green_only_when_failed_tests_explain_it() {
+    let ok_then_error = "test result: ok. 3 passed; 0 failed;\nerror[E0425]: cannot find value `x`";
+    let red = "test result: FAILED. 2 passed; 1 failed;";
+    let f = &items("Bash", json!({"command": "cargo test"}), true, ok_then_error)[1];
+    assert_eq!(
+        (f["kind"].as_str(), f["state"].as_str(), f["passed"].as_u64()),
+        (Some("test"), Some("failed"), Some(3))
+    );
+    let d = &items("Bash", json!({"command": "cargo test"}), true, red)[1];
+    assert_eq!((d["state"].as_str(), d["failed"].as_u64()), (Some("done"), Some(1)), "failed tests are the result");
+    let n = &items("Bash", json!({"command": "pytest"}), true, "==== no tests ran in 0.01s ====")[1];
+    assert_eq!(n["state"], "failed");
+    assert_eq!(items("Bash", json!({"command": "cargo test"}), false, ok_then_error)[1]["state"], "done");
+}
+
+#[test]
+fn ids_too_long_for_a_row_key_are_not_sent() {
+    let id = "t".repeat(129);
+    assert!(rf_engine::provider::claude_code::work::started(&id, "Read", &json!({"file_path": "a"})).is_none());
+    assert!(
+        rf_engine::provider::claude_code::work::finished(&id, "Read", &json!({"file_path": "a"}), false, "x").is_none()
+    );
+    assert!(rf_engine::provider::claude_code::work::started(&"t".repeat(128), "Read", &json!({})).is_some());
+    assert!(rf_engine::provider::claude_code::work::started("", "Read", &json!({})).is_none());
+}
