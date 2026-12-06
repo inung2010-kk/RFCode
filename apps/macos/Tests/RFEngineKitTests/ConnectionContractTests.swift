@@ -79,4 +79,15 @@ import Testing
         let decoded = try JSONDecoder().decode(ConnectionStatus.self, from: data)
         #expect(decoded.state == .error && decoded.code == "something_new" && decoded.kind == "future_kind")
     }
+
+    /// ADR 0005 §2.3: `signedIn` is optional on the wire (older engines, other rows) and reads false when absent.
+    @Test func signedInDecodesAndDefaultsToFalse() throws {
+        let rows = try JSONDecoder().decode([ConnectionKindInfo].self, from: Data(#"""
+            [{"kind":"codex_app_server","available":true,"locked":null,"label":"ChatGPT Plan","signedIn":true},
+             {"kind":"byok","available":true,"locked":null,"label":"API Key"},
+             {"kind":"codex_app_server","available":true,"label":"ChatGPT Plan","signedIn":false}]
+            """#.utf8))
+        #expect(rows.map(\.signedIn) == [true, false, false])
+        #expect(rows[2].locked == nil)
+    }
 }

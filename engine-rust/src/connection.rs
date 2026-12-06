@@ -218,6 +218,11 @@ impl Connections {
         Ok(out)
     }
 
+    /// The preset `[{id, label}]` list, if this engine's `presets.json` passes the integrity check.
+    pub fn preset_list(&self) -> Option<Value> {
+        crate::presets::load(self.presets.as_deref()).ok().map(|p| p.list())
+    }
+
     fn build(&self, opened: &Opened, params: &Map<String, Value>) -> Result<Rc<dyn Model>, &'static str> {
         opened.model(&self.resolve(opened.kind, params)?)
     }

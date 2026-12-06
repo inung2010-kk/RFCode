@@ -29,9 +29,21 @@ package struct ConnectionKindInfo: Decodable, Equatable, Sendable {
     /// `release_gate` or `unsupported_platform`; nil when the kind can be chosen.
     package let locked: String?
     package let label: String
+    /// ADR 0005 §2.3 (#81 LOW-2): ChatGPT has a signed-in account, active or not. Only on an unlocked
+    /// `codex_app_server` row; absent (older engine, other rows) reads false. No name, mail or token.
+    package let signedIn: Bool
 
-    package init(kind: String, available: Bool, locked: String?, label: String) {
-        (self.kind, self.available, self.locked, self.label) = (kind, available, locked, label)
+    package init(kind: String, available: Bool, locked: String?, label: String, signedIn: Bool = false) {
+        (self.kind, self.available, self.locked, self.label, self.signedIn) = (kind, available, locked, label, signedIn)
+    }
+
+    private enum CodingKeys: String, CodingKey { case kind, available, locked, label, signedIn }
+
+    package init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        try self.init(kind: c.decode(String.self, forKey: .kind), available: c.decode(Bool.self, forKey: .available),
+                      locked: c.decodeIfPresent(String.self, forKey: .locked), label: c.decode(String.self, forKey: .label),
+                      signedIn: c.decodeIfPresent(Bool.self, forKey: .signedIn) ?? false)
     }
 }
 

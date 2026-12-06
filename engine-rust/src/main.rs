@@ -27,21 +27,8 @@ fn main() {
     // Terminal mode (E17a, RF-ENGINE-ARCH §3.3): same connection layer, no protocol on stdout.
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().is_some_and(|a| rf_engine::cli::COMMANDS.contains(&a.as_str())) {
-        use std::io::IsTerminal;
         let c = Connections::new(Box::new(Unwired), default_store());
-        let tty = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
-        let (mut input, mut out, mut err) = (std::io::stdin().lock(), std::io::stdout(), std::io::stderr());
-        let out_tty = std::io::stdout().is_terminal();
-        let presets = std::env::current_exe().ok().and_then(|e| rf_engine::presets::bundle_path(&e));
-        let t = rf_engine::cli::Term {
-            input: &mut input,
-            out: &mut out,
-            err: &mut err,
-            tty,
-            out_tty,
-            presets: presets.as_deref(),
-        };
-        std::process::exit(rf_engine::cli::main(&args, &c, t));
+        std::process::exit(rf_engine::cli::stdio_main(&args, &c));
     }
     let mut engine = rf_engine::io::Engine::new(env!("CARGO_PKG_VERSION"), Default::default(), diag);
     // ADR 0005: session/prompt and the connection methods; every turn goes through the lock check (§5.1).
