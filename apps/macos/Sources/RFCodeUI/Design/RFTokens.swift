@@ -45,6 +45,18 @@ public enum RFTokens {
     public static let deleteBackground = adaptive(light: (0xFBEEE3, 1), dark: (0xCD9769, 0.14))
     public static let deleteInk = adaptive(light: 0x9A4A12, dark: 0xE3A877)
 
+    // MARK: Syntax — five colors for code text (docs/design/redesign-a/syntax.md §1). Everything else is `ink`.
+    // Light values are darkened from the mockup to reach 4.6:1 on every light surface; dark keeps the mockup
+    // except comment (#68987A → #6B9A7D, 4.50:1 on a delete row). Inside diff rows, code text uses these and
+    // `ink` only; addInk/deleteInk stay on the +/− sign and counts (§3).
+
+    public static let syntaxKeyword = adaptive(light: 0x945F31, dark: 0xCD9769)
+    public static let syntaxString = adaptive(light: 0x846731, dark: 0xC6A567)
+    public static let syntaxFunction = adaptive(light: 0x944CB5, dark: 0xB888CE)
+    public static let syntaxType = adaptive(light: 0x546B9B, dark: 0x8698BD)
+    /// Always paired with italics, so comments differ by more than color.
+    public static let syntaxComment = adaptive(light: 0x4F745D, dark: 0x6B9A7D)
+
     // MARK: Metrics (points)
 
     public enum Metric {
