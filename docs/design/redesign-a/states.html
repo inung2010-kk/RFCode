@@ -1,0 +1,35 @@
+<!doctype html><html><head><meta charset="utf-8"><title>redesign A · states</title>
+<!-- Mockup only (headless capture). ?theme=light|dark&lang=en|ko. Layout unchanged; panels are cut-outs of existing areas. Contrast is computed, not measured. -->
+<style>
+body{margin:0;font:13px -apple-system,"SF Pro Text","Apple SD Gothic Neo",sans-serif;padding:18px;word-break:keep-all}
+.g{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.p{border:1px solid var(--line);border-radius:10px;overflow:hidden;background:var(--work)}
+.cap{font-size:11px;color:var(--ink2);padding:6px 12px;background:var(--panel);border-bottom:1px solid var(--line)}
+.cu{height:190px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;text-align:center;padding:0 24px}
+.cu .ic{font-size:30px;color:var(--ink2)}.cu b{font-size:15px}.cu .d{color:var(--ink2);max-width:300px}
+.btn{display:inline-block;padding:4px 12px;border-radius:7px;background:var(--raise);border:1px solid var(--line2);font-size:12px;margin-top:6px}
+.btn.pri{background:var(--accent);color:#fff;border-color:transparent}
+.blk{margin:14px;padding:10px 12px;border-radius:9px;background:var(--raise);border:1px solid var(--line2);display:flex;gap:10px}
+.err{color:var(--err)}.dot{width:8px;height:8px;border-radius:4px;display:inline-block;background:var(--err);margin-right:6px}
+.ban{padding:10px 12px;background:var(--raise);border-bottom:1px solid var(--line2);display:flex;gap:10px;align-items:flex-start}
+.comp{margin:12px;border:1px solid var(--line2);border-radius:9px;padding:9px;color:var(--ink3);opacity:.5}
+.sb{display:flex;justify-content:space-between;font-size:11px;color:var(--ink2);padding:4px 10px;border-top:1px solid var(--line);background:var(--work)}
+.cards{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;padding:12px}
+.cd{border:1px solid var(--line2);border-radius:9px;padding:9px;background:var(--raise);min-height:118px;font-size:12px}
+.cd .n{font-weight:600;margin-bottom:4px}.cd .s{color:var(--ink2);font-size:11px}
+.lk .n,.lk{color:var(--ink2)}.badge{display:inline-block;font-size:10px;border:1px solid var(--line2);border-radius:5px;padding:0 5px;margin:4px 0}
+</style></head><body><div id="r"></div><script>
+const Q=new URLSearchParams(location.search),th=Q.get('theme')==='dark'?'dark':'light',ko=Q.get('lang')==='ko';
+const T={light:{work:'#FFFFFF',panel:'#F7F7F8',raise:'#FFFFFF',ink:'#1D1D1F',ink2:'#55555C',ink3:'#8A8A90',line:'rgba(0,0,0,.07)',line2:'rgba(0,0,0,.12)',accent:'#0A66D8',err:'#C42B1C',bg:'#ECECEE'},
+ dark:{work:'#181818',panel:'#1C1C1C',raise:'#222222',ink:'#ECECEE',ink2:'#B4B9BA',ink3:'#7E7E86',line:'rgba(255,255,255,.07)',line2:'rgba(255,255,255,.12)',accent:'#2F7FE0',err:'#FF6B5E',bg:'#141414'}}[th];
+for(const k in T)document.documentElement.style.setProperty('--'+k,T[k]);document.body.style.background=T.bg;document.body.style.color=T.ink;
+const t=(e,k)=>ko?k:e;
+const p=(cap,inner)=>`<div class="p"><div class="cap">${cap}</div>${inner}</div>`;
+const s1=p(t('1 · No sessions (middle column)','1 · 세션 없음 (가운데 열)'),`<div class="cu"><div class="ic">💬</div><b>${t('No Sessions','세션 없음')}</b><div class="d">${t('Start a new session, or pick one from the list.','새 세션을 시작하거나 목록에서 고르세요.')}</div><span class="btn">${t('New Session ⌘N','새 세션 ⌘N')}</span></div>`);
+const s2=p(t('2 · No connection (conversation, after Send)','2 · 연결 없음 (대화 열, 보낸 뒤)'),`<div style="height:136px"><div class="blk"><span class="err">⚠︎</span><div>${t('Connect RF Code to a model to send messages. Your message is kept.','메시지를 보내려면 RF Code를 모델에 연결하세요. 보낸 메시지는 남아 있습니다.')}<br><span class="btn pri">${t('Connect…','연결…')}</span></div></div></div><div class="sb"><span>${t('No Connection','연결 없음')}</span><span>~/work/sample</span></div>`);
+const s3=p(t('3 · Engine stopped (banner, input disabled)','3 · 엔진 멈춤 (배너, 입력 비활성)'),`<div class="ban"><span class="err">⚠︎</span><div style="flex:1"><b>${t('RF Code’s engine stopped unexpectedly.','RF Code 엔진이 예기치 않게 멈췄습니다.')}</b><div style="color:var(--ink2)">${t('Your sessions are saved. Restart the engine to continue.','세션은 저장되어 있습니다. 엔진을 다시 시작하면 이어서 할 수 있습니다.')}</div><span class="btn">${t('Report a Problem…','문제 신고…')}</span> <span class="btn pri">${t('Restart Engine','엔진 다시 시작')}</span></div></div><div class="comp">${t('Message','메시지')}</div><div class="sb"><span><i class="dot"></i>${t('Engine stopped','엔진 멈춤')}</span><span>~/work/sample</span></div>`);
+const card=(n,s,extra,cls)=>`<div class="cd ${cls||''}"><div class="n">${n}</div>${extra||''}<div class="s">${s}</div></div>`;
+const s4=p(t('4 · Claude Code locked (connection methods, release build)','4 · Claude Code 잠김 (연결 방식, release 빌드)'),`<div class="cards">${card(t('API Key','API 키로 연결'),t('Use your own key from a provider.','공급자에서 받은 내 키를 씁니다.'))}${card(t('ChatGPT Plan','ChatGPT 요금제'),t('Sign in in your browser.','브라우저에서 로그인합니다.'))}${card(t('Installed Claude Code','설치된 Claude Code'),t('Not available until the Claude Code engine passes its release checks.','출시 점검을 마칠 때까지 Claude Code 연결은 쓸 수 없습니다.'),`<span>🔒</span> <span class="badge">${t('Not Available','사용할 수 없음')}</span>`,'lk')}</div>`);
+const s5=p(t('4-2 · Claude Code not found (after release checks)','4-2 · Claude Code를 찾지 못함 (출시 점검 뒤)'),`<div class="cu" style="height:170px"><b>${t('Claude Code Not Found','Claude Code를 찾지 못함')}</b><div class="d">${t('RF Code couldn’t find Claude Code on this Mac. Install it, then check again.','이 Mac에서 Claude Code를 찾지 못했습니다. 설치한 뒤 다시 확인하세요.')}</div><div class="d" style="font-size:11px">${t('RF Code doesn’t read or copy Claude Code’s settings or credentials.','RF Code는 Claude Code 설정이나 자격 증명을 읽거나 복사하지 않습니다.')}</div><div><span class="btn">${t('How to Install Claude Code ↗','Claude Code 설치 안내 ↗')}</span> <span class="btn pri">${t('Check Again','다시 확인')}</span></div></div>`);
+document.getElementById('r').innerHTML=`<div class="g">${s1}${s2}${s3}${s5}</div><div style="margin-top:14px">${s4}</div>`;
+</script></body></html>
