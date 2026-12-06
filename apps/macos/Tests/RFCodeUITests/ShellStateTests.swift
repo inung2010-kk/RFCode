@@ -55,8 +55,8 @@ import Testing
 
     @Test @MainActor func windowTitleIsSessionThenProjectThenApp() {
         let rows = [SessionRow(id: "a", title: "A")]
-        #expect(ShellWorkArea(project: .noProject, session: nil, connection: .none).title == "RF Code")
-        #expect(ShellWorkArea(project: .noSessions(folderName: "p"), session: nil, connection: .none).title == "p")
-        #expect(ShellWorkArea(project: .sessions(folderName: "p", rows), session: rows[0], connection: .none).title == "A")
+        #expect(ShellWorkArea(project: .noProject, session: nil).title == "RF Code")
+        #expect(ShellWorkArea(project: .noSessions(folderName: "p"), session: nil).title == "p")
+        #expect(ShellWorkArea(project: .sessions(folderName: "p", rows), session: rows[0]).title == "A")
     }
 }
