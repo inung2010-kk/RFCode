@@ -48,6 +48,15 @@ fn values_of_secret_names_are_masked() {
         format!("git clone https://user:{v}@git.test/repo.git"),
         format!("/tmp/run?secret={v}"),
         format!("mysql --user=root --password={v} db"),
+        format!("export TOKEN=\"{v}\""),
+        format!("OPENAI_API_KEY='{v}' npm start"),
+        format!("TOKEN= {v} run"),
+        format!("TOKEN = {v}"),
+        format!("{{\"api_key\": \"{v}\"}}"),
+        format!("{{\"api_key\":\"{v}\",\"n\":1}}"),
+        format!("X_API_KEY:{v}"),
+        format!("https://app.test/cb#token={v}"),
+        format!("https://app.test/cb#a=1&access_token={v}"),
     ] {
         clean(&shown, v);
     }
@@ -76,5 +85,20 @@ fn the_rest_stays_as_it_was() {
         "disk-usage-of-the-whole-task-runner",
     ] {
         assert_eq!(redact(plain), plain);
+    }
+}
+
+#[test]
+fn long_inputs_take_linear_time() {
+    let mib = 1 << 20;
+    for unit in ["a", "sk-", "a_", "x=", "a/", "Ab1-", "ghp_x", "sk-aaaaaaaaaaaa "] {
+        let s = unit.repeat(mib / unit.len());
+        let t = std::time::Instant::now();
+        let out = redact(&s);
+        let took = t.elapsed();
+        // 1 s for an optimised build; an unoptimised one is several times slower but still linear.
+        let limit = std::time::Duration::from_secs(if cfg!(debug_assertions) { 8 } else { 1 });
+        assert!(took < limit, "{unit:?}: {took:?}");
+        assert!(!out.is_empty());
     }
 }
