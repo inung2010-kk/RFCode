@@ -153,7 +153,16 @@
         }
       }
     },
-    "About": {},
+    "About": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "정보"
+          }
+        }
+      }
+    },
     "Added line": {
       "localizations": {
         "ko": {
@@ -164,9 +173,36 @@
         }
       }
     },
-    "Always On": {},
-    "Always on. This can’t be turned off.": {},
-    "App preferences will be available in a future update.": {},
+    "Always On": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "항상 켜짐"
+          }
+        }
+      }
+    },
+    "Always on. This can’t be turned off.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "항상 켜져 있습니다. 끌 수 없습니다."
+          }
+        }
+      }
+    },
+    "App preferences will be available in a future update.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "앱 환경설정은 이후 업데이트에서 제공됩니다."
+          }
+        }
+      }
+    },
     "Base URL": {
       "localizations": {
         "ko": {
@@ -427,7 +463,16 @@
         }
       }
     },
-    "Do you trust the files in “%@”?": {},
+    "Do you trust the files in “%@”?": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "“%@”의 파일을 신뢰하나요?"
+          }
+        }
+      }
+    },
     "Don’t Trust": {
       "localizations": {
         "ko": {
@@ -478,7 +523,16 @@
         }
       }
     },
-    "Folder access controls will appear here when workspaces are available.": {},
+    "Folder access controls will appear here when workspaces are available.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "작업 공간을 쓸 수 있게 되면 폴더 접근 설정이 여기에 표시됩니다."
+          }
+        }
+      }
+    },
     "General": {
       "localizations": {
         "ko": {
@@ -539,7 +593,16 @@
         }
       }
     },
-    "Model selection will be available after connecting a provider.": {},
+    "Model selection will be available after connecting a provider.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "공급자를 연결하면 모델을 고를 수 있습니다."
+          }
+        }
+      }
+    },
     "Models": {
       "localizations": {
         "ko": {
@@ -630,7 +693,16 @@
         }
       }
     },
-    "No project open.": {},
+    "No project open.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "열린 프로젝트가 없습니다."
+          }
+        }
+      }
+    },
     "No projects yet": {
       "localizations": {
         "ko": {
@@ -701,7 +773,16 @@
         }
       }
     },
-    "Open Settings (⌘,)": {},
+    "Open Settings (⌘,)": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "설정 열기 (⌘,)"
+          }
+        }
+      }
+    },
     "Open a Folder to Start": {
       "localizations": {
         "ko": {
@@ -782,8 +863,26 @@
         }
       }
     },
-    "RF Code is a native macOS workspace for coding with AI.": {},
-    "RF Code works inside a folder you trust.": {},
+    "RF Code is a native macOS workspace for coding with AI.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "RF Code는 AI와 함께 코딩하는 macOS 전용 작업 공간입니다."
+          }
+        }
+      }
+    },
+    "RF Code works inside a folder you trust.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "RF Code는 사용자가 신뢰한 폴더 안에서만 일합니다."
+          }
+        }
+      }
+    },
     "RF Code’s engine stopped unexpectedly.": {
       "localizations": {
         "ko": {
@@ -834,7 +933,16 @@
         }
       }
     },
-    "Restarting": {},
+    "Restarting": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "다시 시작 중"
+          }
+        }
+      }
+    },
     "Restarting the engine…": {
       "localizations": {
         "ko": {
@@ -935,8 +1043,26 @@
         }
       }
     },
-    "Sessions, files, and changes appear here.": {},
-    "Settings…": {},
+    "Sessions, files, and changes appear here.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "세션·파일·변경이 여기에 표시됩니다."
+          }
+        }
+      }
+    },
+    "Settings…": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "설정…"
+          }
+        }
+      }
+    },
     "Show in Finder": {
       "localizations": {
         "ko": {
@@ -1057,7 +1183,16 @@
         }
       }
     },
-    "Status": {},
+    "Status": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "상태"
+          }
+        }
+      }
+    },
     "Stop Response": {
       "localizations": {
         "ko": {
@@ -1158,7 +1293,16 @@
         }
       }
     },
-    "Unavailable until the engine restarts.": {},
+    "Unavailable until the engine restarts.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "엔진이 다시 시작될 때까지 쓸 수 없습니다."
+          }
+        }
+      }
+    },
     "Usage Limit Reached": {
       "localizations": {
         "ko": {
