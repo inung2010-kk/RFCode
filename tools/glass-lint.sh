@@ -9,13 +9,14 @@ set -u
 LINE='NSVisualEffectView|\.(ultraThin|thin|regular|thick|ultraThick)Material\b|\bMaterial\b'
 AVAIL='[#@](un)?available[[:space:]]*\([^)]*(macOS|OSX|macCatalyst)'
 a="$(grep -rnE "$LINE" "$1" --include='*.swift')"; ra=$?
-# BSD grep -z does not span newlines, so join each file into one line first and test that.
+# BSD grep -z does not span newlines, so the multi-line availability check is done in perl.
 b=""; rb=0
 while IFS= read -r -d '' f; do
   [ -r "$f" ] || { rb=2; continue; }   # unreadable file must not look clean (fail-closed)
-  # Strip /* */ and // comments first (a ')' inside a comment would end the [^)]* early), then join lines.
-  perl -0pe 's{/\*.*?\*/}{ }gs; s{//[^\n]*}{ }g; s{\n}{ }g' "$f" 2>/dev/null | grep -qE "$AVAIL"; r=$?
-  [ "${PIPESTATUS[0]}" -eq 0 ] || r=2
+  # One perl, no pipe: checks the raw text (comments and strings count) and then the comment-stripped text
+  # (a ')' inside a comment cannot end [^)]* early). rc 0 = found, 1 = clean, anything else = error (-> 2).
+  AVAIL="$AVAIL" perl -e 'my $re = qr/$ENV{AVAIL}/; open(my $h, "<", $ARGV[0]) or exit 2; local $/; my $s = <$h>;
+    exit 0 if $s =~ $re; (my $c = $s) =~ s{/\*.*?\*/}{ }gs; $c =~ s{//[^\n]*}{ }g; exit($c =~ $re ? 0 : 1)' "$f" 2>/dev/null; r=$?
   [ "$r" -le 1 ] || rb=2
   [ "$r" -ne 0 ] || b="$b$f"$'\n'
 done < <(find "$1" -name '*.swift' -print0)
