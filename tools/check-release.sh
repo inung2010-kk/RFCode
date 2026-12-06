@@ -83,10 +83,10 @@ H="$RF_APP_BUNDLE/Contents/Helpers"
 [ "$(ls -A "$H")" = "rf-engine" ] || fail "Helpers must contain only rf-engine, found: $(ls -A "$H" | tr '\n' ' ')"
 [ -f "$H/rf-engine" ] && [ ! -L "$H/rf-engine" ] && [ -x "$H/rf-engine" ] || fail "Helpers/rf-engine must be a regular executable file"
 echo "OK: Helpers contains only rf-engine"
-# 9. Liquid Glass rule (redesign-a): system materials only. No custom blur views, no explicit Material, no [#@](un)?available(... macOS ...) branch (target is macOS 27; comments count too).
-GLASS_SRC="$PWD/../apps/macos/Sources"
-[ -d "$GLASS_SRC" ] || fail "app Sources not found: $GLASS_SRC"
-glass="$(grep -rnE 'NSVisualEffectView|\.(ultraThin|thin|regular|thick|ultraThick)Material\b|Material\.(ultraThin|thin|regular|thick|ultraThick)\b|[#@](un)?available[[:space:]]*\([^)]*macOS' "$GLASS_SRC" --include='*.swift' || true)"
-[ -z "$glass" ] || fail "forbidden Liquid Glass pattern in Sources: $(head -1 <<<"$glass")"
-echo "OK: no NSVisualEffectView / Material / [#@](un)?available(... macOS ...) in app Sources"
+# 9. Liquid Glass rule (redesign-a): tools/glass-lint.sh (same script and fixtures as Maily G8). The meta test
+#    runs first so a lint that stopped catching its fixtures cannot pass silently.
+TOOLS="$PWD/../tools"
+"$TOOLS/glass-selftest.sh" || fail "glass-lint self test failed"
+glass="$("$TOOLS/glass-lint.sh" "$PWD/../apps/macos/Sources" 2>&1)" || fail "Liquid Glass lint: $(head -1 <<<"$glass")"
+echo "OK: Liquid Glass lint clean (self test passed)"
 echo "check-release: PASS"
