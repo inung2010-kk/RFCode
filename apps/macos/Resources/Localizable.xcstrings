@@ -265,6 +265,26 @@
         }
       }
     },
+    "Signed In": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "로그인됨"
+          }
+        }
+      }
+    },
+    "Signed in to ChatGPT. Not in use.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ChatGPT에 로그인되어 있습니다. 사용 중은 아님."
+          }
+        }
+      }
+    },
     "Signing In…": {
       "localizations": {
         "ko": {
@@ -341,6 +361,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "다른 연결 사용…"
+          }
+        }
+      }
+    },
+    "Use ChatGPT Plan": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ChatGPT 요금제 사용"
           }
         }
       }

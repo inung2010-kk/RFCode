@@ -12,8 +12,9 @@ private actor FakeChatGPTEngine: ConnectionClient {
 
     func refuseLogin(with status: ConnectionStatus) { loginReply = status }
 
-    init(available: Bool = true, locked: String? = nil, active: ConnectionStatus = .chatGPT(.none)) {
-        row = ConnectionKindInfo(kind: "codex_app_server", available: available, locked: locked, label: "ChatGPT Plan")
+    init(available: Bool = true, locked: String? = nil, active: ConnectionStatus = .chatGPT(.none), signedIn: Bool = false) {
+        row = ConnectionKindInfo(kind: "codex_app_server", available: available, locked: locked, label: "ChatGPT Plan",
+                                 signedIn: signedIn)
         self.active = active
     }
 
@@ -31,8 +32,10 @@ extension ConnectionStatus {
 }
 
 @Suite @MainActor struct ChatGPTStatusTests {
-    private func list(locked: String? = nil, available: Bool = true, active: ConnectionStatus = .chatGPT(.none)) -> ConnectionList {
-        ConnectionList(kinds: [ConnectionKindInfo(kind: "codex_app_server", available: available, locked: locked, label: "ChatGPT Plan")],
+    private func list(locked: String? = nil, available: Bool = true, active: ConnectionStatus = .chatGPT(.none),
+                      signedIn: Bool = false) -> ConnectionList {
+        ConnectionList(kinds: [ConnectionKindInfo(kind: "codex_app_server", available: available, locked: locked, label: "ChatGPT Plan",
+                                                  signedIn: signedIn)],
                        active: active)
     }
 
@@ -91,6 +94,7 @@ extension ConnectionStatus {
             (.error(.cantConnect), "Can’t Connect", "Can’t Connect", "RF Code couldn’t start the ChatGPT connection.",
              "Your messages are kept.", [.tryAgain], .tryAgain),
             (.locked, "Not Available", nil, "ChatGPT plan isn’t available in this version of RF Code.", nil, [], nil),
+            (.signedIn, "Signed In", nil, "Signed in to ChatGPT. Not in use.", nil, [.useChatGPTPlan, .signOut], .useChatGPTPlan),
         ]
         #expect(rows.count == ChatGPTDisplay.allStates.count)
         for (state, row, bar, title, detail, actions, defaultAction) in rows {
@@ -106,7 +110,8 @@ extension ConnectionStatus {
             #expect(!(display.statusBarKey ?? "").contains("_"), "no engine codes on screen")
         }
         #expect(ChatGPTAction.allCases.map(\.titleKey) == ["Continue with ChatGPT", "Reopen Browser", "Cancel", "Switch Account",
-                                                           "Manage Usage", "Sign Out…", "Use Another Connection…", "Try Again"])
+                                                           "Manage Usage", "Sign Out…", "Use Another Connection…", "Try Again",
+                                                           "Use ChatGPT Plan"])
     }
 
     // MARK: S3b: loading first (GUARD #81 LOW-1), sign-in, the engine's browser URL.
@@ -181,7 +186,7 @@ extension ConnectionStatus {
 
     @Test func marksInkAndBlossom() {
         let marks: [StatusMark] = ChatGPTDisplay.allStates.map { ChatGPTDisplay($0).mark }
-        #expect(marks == [.none, .dot(.warn), .dot(.ok), .dot(.warn), .dot(.error), .dot(.error), .dot(.error), .lock])
+        #expect(marks == [.none, .dot(.warn), .dot(.ok), .dot(.warn), .dot(.error), .dot(.error), .dot(.error), .lock, .none])
         #expect(ChatGPTDisplay.allStates.allSatisfy { ChatGPTDisplay($0).statusInk == RFTokens.ink2 })
         var light = EnvironmentValues(), dark = EnvironmentValues()
         (light.colorScheme, dark.colorScheme) = (.light, .dark)
@@ -210,5 +215,31 @@ extension ConnectionStatus {
         #expect(model.state == .ready(limitReached: false), "equal seq dropped")
         model.apply(.chatGPT(.error, code: "chatgpt_auth_expired", seq: 4))
         #expect(model.state == .error(.signInAgain))
+    }
+
+    // MARK: Signed in, not in use (SPEC §3, #81 LOW-2): locked → signing in → active state → signedIn.
+
+    @Test func signedInOnlyWhenNothingStrongerApplies() {
+        let byok = ConnectionStatus(seq: 1, kind: "byok", state: .ready, code: nil, model: nil, keyHint: nil)
+        #expect(ChatGPTState.resolve(list: list(active: byok, signedIn: true), status: nil, signingIn: false) == .signedIn)
+        #expect(ChatGPTState.resolve(list: list(signedIn: true), status: nil, signingIn: false) == .signedIn)
+        #expect(ChatGPTState.resolve(list: list(active: byok), status: nil, signingIn: false) == .notConnected)
+        #expect(ChatGPTState.resolve(list: list(active: byok, signedIn: true), status: nil, signingIn: true) == .signingIn)
+        #expect(ChatGPTState.resolve(list: list(active: .chatGPT(.ready), signedIn: true), status: nil, signingIn: false)
+            == .ready(limitReached: false))
+        #expect(ChatGPTState.resolve(list: list(locked: "release_gate", signedIn: true), status: nil, signingIn: false) == .locked)
+        #expect(ChatGPTState.resolve(list: list(signedIn: true), status: .chatGPT(.error, code: "connection_locked"), signingIn: false)
+            == .locked)
+    }
+
+    @Test func signedInShowsNoDotNoBarNoBlossomNothingLive() async {
+        let display = ChatGPTDisplay(.signedIn)
+        #expect(display.mark == .none && display.statusBarKey == nil && !display.isAlert)
+        #expect(display.actions.filter(\.showsBlossom).isEmpty)
+        let model = ChatGPTConnectionModel(client: FakeChatGPTEngine(signedIn: true))
+        await model.refresh()
+        #expect(model.state == .signedIn)
+        // Using it or signing out needs `_rf/chatgpt/*` (Transport, next PR): shown but not pressable yet.
+        #expect(!model.isEnabled(.useChatGPTPlan) && !model.isEnabled(.signOut))
     }
 }

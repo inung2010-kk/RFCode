@@ -3,10 +3,12 @@ import RFEngineKit
 import SwiftUI
 
 /// The ChatGPT plan connection as the screen shows it (SPEC-r2-chatgpt-status §2). Decided in the order
-/// locked → signing in → engine state. Signing in is the app's own state (a sign-in request in flight);
+/// locked → signing in → engine state → `signedIn`. Signing in is the app's own state (a sign-in request in flight);
 /// the engine has no sign-in signal yet.
 package enum ChatGPTState: Equatable, Sendable {
     case notConnected, signingIn, ready(limitReached: Bool), error(ChatGPTError), locked
+    /// Signed in to ChatGPT while another connection (or none) is active (SPEC §3, #81 LOW-2).
+    case signedIn
     /// Before the first `_rf/listConnections` answer: neutral, nothing shown or read (GUARD #81 LOW-1).
     case loading
 
@@ -19,7 +21,7 @@ package enum ChatGPTState: Equatable, Sendable {
         let status = status ?? list.active
         if status.code == "connection_locked" { return .locked }
         if signingIn { return .signingIn }
-        guard status.kind == kind else { return .notConnected }
+        guard status.kind == kind, status.state != .none else { return row.signedIn ? .signedIn : .notConnected }
         switch status.state {
         case .none: return .notConnected
         case .ready: return .ready(limitReached: false)
@@ -45,7 +47,7 @@ package enum ChatGPTError: Equatable, Sendable {
 package enum ChatGPTAction: String, CaseIterable, Sendable {
     case continueWithChatGPT = "Continue with ChatGPT", reopenBrowser = "Reopen Browser", cancel = "Cancel"
     case switchAccount = "Switch Account", manageUsage = "Manage Usage", signOut = "Sign Out…"
-    case useAnotherConnection = "Use Another Connection…", tryAgain = "Try Again"
+    case useAnotherConnection = "Use Another Connection…", tryAgain = "Try Again", useChatGPTPlan = "Use ChatGPT Plan"
 
     /// The button title, also its String Catalog key.
     package var titleKey: String { rawValue }
@@ -84,6 +86,11 @@ package struct ChatGPTDisplay: Equatable {
             // The account label after "ChatGPT Plan · " isn't in the contract yet (SPEC §3 row 3).
             (mark, rowKey, statusBarKey, titleKey, detailKey) = (.dot(.ok), "In Use", "ChatGPT Plan", nil, nil)
             actions = [.switchAccount, .manageUsage, .signOut]
+        case .signedIn:
+            // No dot (only the active connection gets one), not in the status bar; names aren't in the contract.
+            (mark, rowKey, statusBarKey) = (.none, "Signed In", nil)
+            (titleKey, detailKey) = ("Signed in to ChatGPT. Not in use.", nil)
+            (actions, defaultAction) = ([.useChatGPTPlan, .signOut], .useChatGPTPlan)
         case .ready(true):
             (mark, rowKey, statusBarKey, titleKey, detailKey) = (.dot(.warn), "Usage Limit Reached", "Usage Limit Reached", nil, nil)
             (actions, defaultAction) = ([.manageUsage, .useAnotherConnection], .manageUsage)
@@ -109,7 +116,7 @@ package struct ChatGPTDisplay: Equatable {
     }
 
     package static let allStates: [ChatGPTState] = [.notConnected, .signingIn, .ready(limitReached: false),
-        .ready(limitReached: true), .error(.signInFailed), .error(.signInAgain), .error(.cantConnect), .locked]
+        .ready(limitReached: true), .error(.signInFailed), .error(.signInAgain), .error(.cantConnect), .locked, .signedIn]
 
     /// String Catalog keys ("Continue with ChatGPT" stays English and isn't a key, SPEC-r2 §2).
     package static let catalogKeys: [String] = allStates.map(ChatGPTDisplay.init)
@@ -147,7 +154,7 @@ package final class ChatGPTConnectionModel {
     }
     /// Continue needs an engine; the state already hides it where it doesn't belong.
     package var canSignIn: Bool { client != nil }
-    /// Reopen, switch, usage, sign out and retry need `_rf/chatgpt/*` requests and the `openUrl` notice,
+    /// Reopen, switch, use, usage, sign out and retry need `_rf/chatgpt/*` requests and the `openUrl` notice,
     /// which aren't in the app's method list yet (Transport): disabled. Cancel only stops waiting here.
     package func isEnabled(_ action: ChatGPTAction) -> Bool {
         switch action {
