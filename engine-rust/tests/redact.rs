@@ -57,6 +57,37 @@ fn values_of_secret_names_are_masked() {
         format!("X_API_KEY:{v}"),
         format!("https://app.test/cb#token={v}"),
         format!("https://app.test/cb#a=1&access_token={v}"),
+        format!("curl -H 'Authorization: Basic {v}' https://api.test"),
+        format!("export TOKEN=$'{v}'"),
+        format!("sh -c \"export TOKEN=\\\"{v}\\\"\""),
+        format!("echo '{{\\\"api_key\\\": \\\"{v}\\\"}}'"),
+        format!("{{\"token\": {{\"value\":\"{v}\"}}}}"),
+        format!("{{\"credentials\": {{\"id\": {{\"secret\": \"{v}\"}}}}}}"),
+        format!("curl -u admin:{v} https://api.test"),
+        format!("curl --user admin:{v} https://api.test"),
+        format!("tool --auth {v}"),
+        format!("tool --pass {v}"),
+        format!("x --pw {v}"),
+        format!("curl --user=admin:{v} https://api.test"),
+        format!("password {v} : x"),
+        format!("--token {v} :"),
+        format!("--token {v} : run"),
+        format!("TOKEN= {v} :x"),
+        format!("Authorization: {v} : y"),
+        format!("password: '{v}' : 1"),
+        format!("api_key {v}\n: next"),
+        format!("{{\"token\": \"{v}\":1}}"),
+        format!("TOKEN={{{v}}}:x"),
+        format!("curl -u\npassword: {v}"),
+        format!("--password {{{v}}}:z"),
+        format!("password: {{{v} : 1}}"),
+        format!("{{\"password\": {{\"{v}\": 1}}}}"),
+        format!("{{\"token\":{{\"a\":1,\"b\":\"{v}\"}}}}"),
+        format!("{{\"token\": [\"a\", \"{v}\"]}}"),
+        format!("{{\"token\": {{\"a\": [1, 2], \"b\": {{\"c\": 3}}, \"d\": \"{v}\"}}}}"),
+        format!("--api-key KEY {v}"),
+        format!("tool --pwd={v}"),
+        format!("openssl enc --pass-in {v}"),
     ] {
         clean(&shown, v);
     }
@@ -83,6 +114,11 @@ fn the_rest_stays_as_it_was() {
         "testMigrationOfPresetsSavedIn2026Builds",
         "tests::e17b_preset_by_id_is_saved_without_its_address_v2",
         "disk-usage-of-the-whole-task-runner",
+        "cargo test -p rf-engine --test redact -- --exact basic_flow",
+        "curl -u admin https://api.test/basic",
+        "curl --user=admin: --netrc https://api.test",
+        "git log --author bob -- src/passes.rs",
+        "{\"name\": {\"first\": \"a\"}}",
     ] {
         assert_eq!(redact(plain), plain);
     }
@@ -123,4 +159,12 @@ fn input_is_read_up_to_its_cap_on_a_char_boundary() {
     let out = redact(&s);
     assert!(out.len() <= rf_engine::redact::MAX_INPUT_BYTES && s.starts_with(&out));
     assert_eq!(out.len(), rf_engine::redact::MAX_INPUT_BYTES / 3 * 3);
+}
+
+#[test]
+fn an_object_after_a_secret_name_is_masked_to_its_close_only() {
+    let s = r#"{"token": {"a": [1], "b": {"c": 2}}, "name": "plain-value", "n": [3]}"#;
+    let want = r#"{"token": {"[redacted]": [[redacted]], "[redacted]": {"[redacted]": [redacted]}}, "name": "plain-value", "n": [3]}"#;
+    assert_eq!(redact(s), want);
+    assert_eq!(redact("a } ] b {c} [d]"), "a } ] b {c} [d]", "stray closes outside a secret do nothing");
 }
