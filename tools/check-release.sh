@@ -1,7 +1,7 @@
 #!/bin/bash
 # Release gate for rf-engine (ADR 0005 §5.1, GUARD3 #68 L2). Builds the release binary and checks that
 # the dev-unlock escape hatch is not in it. No signing, no network.
-#   tools/check-release.sh
+#   RF_APP_BUNDLE=<built .app> tools/check-release.sh
 set -euo pipefail
 cd "$(dirname "$0")/../engine-rust"
 fail() { echo "check-release: FAIL: $*" >&2; exit 1; }
@@ -60,4 +60,19 @@ bad=[n for n in ("claude_code","codex_app_server") if n not in k or k[n]["availa
 print("listConnections gated rows:",{n:(k[n]["available"],k[n]["locked"]) for n in k if n!="byok"})
 sys.exit(1 if bad else 0)' <<<"$lc" || fail "listConnections: claude_code/codex_app_server must be available:false, locked:release_gate"
 echo "OK: listConnections shows claude_code and codex_app_server locked (release_gate)"
+# 6. presets.json in the app bundle must be byte-identical to the source (GUARD3 #80 LOW-2). Fail-closed:
+#    RF_APP_BUNDLE=<built .app> is required; 0 or >1 copies, a symlink, or any hash difference fails.
+SRC_PRESETS="$PWD/presets/presets.json"
+[ -n "${RF_APP_BUNDLE:-}" ] || fail "RF_APP_BUNDLE is not set: pass the built .app (apps/macos/scripts/package-app.sh output)"
+[ -d "$RF_APP_BUNDLE" ] || fail "RF_APP_BUNDLE is not a directory: $RF_APP_BUNDLE"
+found="$(find "$RF_APP_BUNDLE" -name presets.json)"
+[ -n "$found" ] || fail "no presets.json inside the app bundle"
+[ "$(wc -l <<<"$found")" -eq 1 ] || fail "more than one presets.json in the bundle"
+[ "$found" = "$RF_APP_BUNDLE/Contents/Resources/presets.json" ] && [ ! -L "$found" ] || fail "presets.json must be a regular file at Contents/Resources: $found"
+want="$(shasum -a 256 < "$SRC_PRESETS" | cut -d' ' -f1)"; got="$(shasum -a 256 < "$found" | cut -d' ' -f1)"
+[ "$got" = "$want" ] || fail "bundle presets.json sha256 $got differs from source $want"
+echo "OK: bundle presets.json sha256 matches source ($want)"
+# 7. the terminal name rf-code is never a file or link inside the bundle (the user links it outside, #76 LOW-2).
+[ -z "$(find "$RF_APP_BUNDLE" -iname 'rf-code*')" ] || fail "rf-code inside the bundle: $(find "$RF_APP_BUNDLE" -iname 'rf-code*' | head -1)"
+echo "OK: no rf-code in the bundle"
 echo "check-release: PASS"
