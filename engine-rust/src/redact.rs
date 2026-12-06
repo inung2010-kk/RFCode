@@ -196,16 +196,34 @@ pub fn redact(s: &str) -> String {
     let (mut after_name, mut after_user) = (false, false);
     // Depth inside an object or array that is the value of a secret name; every word in it is masked.
     let mut nest = 0usize;
+    // Inside that object: the open string's quote, whether its strings use `\"` (escaped JSON in a
+    // shell word), and whether the last word ended in an odd `\`. A close in a string does not count.
+    let (mut quote, mut escaped_mode, mut prev_bs) = (None::<char>, None::<bool>, false);
     let mut rest = s;
     while !rest.is_empty() {
         let sep = rest.find(|c: char| !separator(c)).unwrap_or(rest.len());
         let lead = &rest[..sep];
         out.push_str(lead);
-        for c in lead.chars() {
+        for (i, c) in lead.chars().enumerate() {
+            if nest > 0 && (c == '"' || c == '\'') {
+                let escaped = i == 0 && prev_bs;
+                if escaped == *escaped_mode.get_or_insert(escaped) {
+                    quote = match quote {
+                        None => Some(c),
+                        Some(q) if q == c => None,
+                        q => q,
+                    };
+                }
+                continue;
+            }
             match c {
+                // An open in a string still counts (masks longer, never shorter than counting all).
                 '{' | '[' if nest > 0 || after_name => nest += 1,
-                '}' | ']' if nest > 0 => nest -= 1,
+                '}' | ']' if nest > 0 && quote.is_none() => nest -= 1,
                 _ => {}
+            }
+            if nest == 0 {
+                (quote, escaped_mode) = (None, None);
             }
         }
         rest = &rest[sep..];
@@ -215,15 +233,19 @@ pub fn redact(s: &str) -> String {
         }
         let w = &rest[..end];
         rest = &rest[end..];
+        prev_bs = (w.len() - w.trim_end_matches('\\').len()) % 2 == 1;
         // Inside a secret object every word is masked, but the state below runs as if it were not, so
         // what follows the object is masked at least as before.
         let at = out.len();
-        // A key of an object that is itself the value of a secret name: `{"token": {"value": "v"}}`.
-        let is_key = lead.contains('{') && rest.trim_start_matches(separator).starts_with(':');
         let plain = w == ":" || w == "=" || w.trim_matches(['$', '\\']).is_empty();
         if plain {
             out.push_str(w);
-        } else if after_name && is_key {
+        } else if after_name && (nest > 0 || lead.contains('{')) && rest.trim_start_matches(separator).starts_with(':')
+        {
+            // A key in the secret object: masked, and the name state is kept for after the object.
+            // `nest > 0` only matters for a later key while the name state is still set (after a scheme
+            // value); every word inside is masked below either way, so dropping it changes what is shown
+            // only after such an object. Kept so the name state never depends on where the key sits.
             out.push_str(MASK);
         } else if after_name && !w.starts_with('-') {
             out.push_str(MASK);
