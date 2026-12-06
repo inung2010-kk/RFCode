@@ -5,6 +5,7 @@
 #![cfg(unix)]
 
 use rf_engine::connection::{Kind, Unlocked};
+use rf_engine::provider::claude_code::process::CANCEL_WAIT;
 use rf_engine::provider::claude_code::session::{ClaudeSession, Ended, Start};
 use rf_engine::provider::claude_code::stream::Event;
 use rf_engine::provider::claude_code::Code;
@@ -46,11 +47,12 @@ fn main() {
             "deafhang" => { std::thread::sleep(std::time::Duration::from_secs(15)); }
             "eof" => std::process::exit(0),
             "flood" => {
-                // 64 MiB with no newline, then silence: only the line cap ends the turn.
+                // 64 MiB with no newline, then silence past the test's 60 s guard: only the line cap
+                // ends the turn (closing stdout would end it too, so it stays open).
                 let mut o = std::io::stdout();
                 for _ in 0..1024 { let _ = o.write_all(&[b'x'; 65536]); }
                 let _ = o.flush();
-                std::thread::sleep(std::time::Duration::from_secs(30));
+                std::thread::sleep(std::time::Duration::from_secs(80));
             }
             "deaf" => {
                 say(r##"{"type":"stream_event","event":{"delta":{"type":"text_delta","text":"a"}}}"##);
@@ -201,11 +203,14 @@ fn cancel_interrupts_claude_and_shows_nothing_more() {
     within(|| {
         let f = fake("hang", "hang");
         let mut s = open(&f, &f.h.join("work"));
+        // Timed from a running fake, so a slow start under load is not counted.
+        wait_pid(&f);
         let t = Instant::now();
         let (r, seen) = turn(&mut s, true);
         assert_eq!(r, Ok(Ended::Cancelled));
-        // SIGINT ended it, well before CANCEL_WAIT (5 s) would have.
-        assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
+        // SIGINT ended it: without it the turn ends only at the CANCEL_WAIT deadline, set after `t`,
+        // so any end before CANCEL_WAIT is SIGINT's. No fixed margin below it (GUARD3 #114).
+        assert!(t.elapsed() < CANCEL_WAIT, "{:?}", t.elapsed());
         assert!(seen.is_empty(), "{seen:?}");
         assert!(!s.running());
     })
@@ -278,12 +283,10 @@ fn a_line_without_end_fails_at_the_line_cap() {
     within(|| {
         let f = fake("flood", "flood");
         let mut s = open(&f, &f.h.join("work"));
-        let t = Instant::now();
-        // Without the cap nothing would arrive until this cancel. 15 s, not 3: under a loaded full run
-        // (mutation runs, GUARD3 #109 L3) reading the capped line alone took longer than 3 s.
-        let r = s.turn("hello", &|| t.elapsed() > Duration::from_secs(15), &mut |_| {});
+        // No deadline: the turn waits for the cap's error. Without the cap nothing ends it before the
+        // fake's 80 s, and `within` reports a hang at 60 s (GUARD3 #109 L3, #114).
+        let r = s.turn("hello", &|| false, &mut |_| {});
         assert_eq!(r, Err(Code::Failed));
-        assert!(t.elapsed() < Duration::from_secs(15), "{:?}", t.elapsed());
     })
 }
 
