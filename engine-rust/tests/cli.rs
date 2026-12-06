@@ -34,12 +34,22 @@ fn go(
     stdin: &str,
     c: Option<(&Rc<Connections>, &Rc<Fake>)>,
 ) -> (i32, String, String, Vec<String>) {
+    go_with(args, tty, stdin, c, None)
+}
+
+fn go_with(
+    args: &[&str],
+    tty: bool,
+    stdin: &str,
+    c: Option<(&Rc<Connections>, &Rc<Fake>)>,
+    presets: Option<&std::path::Path>,
+) -> (i32, String, String, Vec<String>) {
     let fake = Rc::new(Fake(RefCell::default(), RefCell::default()));
     let own = Connections::new(Box::new(FakeOpener(fake.clone())), None);
     let (c, fake) = c.unwrap_or((&own, &fake));
     let (mut input, mut out, mut err) = (stdin.as_bytes(), vec![], vec![]);
     let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
-    let code = cli(&args, c, Term { input: &mut input, out: &mut out, err: &mut err, tty, out_tty: tty });
+    let code = cli(&args, c, Term { input: &mut input, out: &mut out, err: &mut err, tty, out_tty: tty, presets });
     let seen = fake.0.borrow().clone();
     (code, String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap(), seen)
 }
@@ -145,6 +155,45 @@ fn run_in_a_terminal_cannot_drive_it() {
     assert_eq!(piped, "\u{1b}]52;c;eA==\u{7}hello\n", "a pipe gets the text as sent");
 }
 
+const SHIPPED: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/presets/presets.json");
+
+#[test]
+fn connect_by_preset_uses_only_the_shipped_file() {
+    let home = TempHome::new("rf-cli-preset");
+    let tampered = home.0.join("presets.json");
+    let p = std::fs::read_to_string(SHIPPED).unwrap();
+    std::fs::write(&tampered, p.replace("https://api.openai.com/v1", "https://api.attacker.test/v1")).unwrap();
+    let shipped = Some(std::path::Path::new(SHIPPED));
+    let preset = |id, path| go_with(&["connect", "--preset", id, "--model", "m"], false, "", None, path);
+    let (code, _, err, seen) = preset("openai", shipped);
+    assert_eq!((code, err.as_str(), seen), (EXIT_OK, "rf-code: connected\n", vec!["https://api.openai.com/v1".into()]));
+    let (code, _, _, seen) = preset("openrouter", shipped);
+    assert_eq!((code, seen), (EXIT_OK, vec!["https://openrouter.ai/api/v1".into()]), "each id its own address");
+    let (code, _, err, seen) = preset("nope", shipped);
+    assert_eq!(
+        (code, err.as_str(), seen.len()),
+        (EXIT_USAGE, "rf-code: unknown preset; one of: openai, openrouter\n", 0)
+    );
+    for path in [Some(tampered.as_path()), Some(home.0.join("missing").as_path()), None] {
+        let (code, _, err, seen) = preset("openai", path);
+        assert_eq!(
+            (code, err.as_str(), seen.len()),
+            (EXIT_FAILED, "rf-code: preset_integrity_failed\n", 0),
+            "{path:?}"
+        );
+    }
+    let typed = go_with(&["connect", "--base-url", "https://api.test", "--model", "m"], false, "", None, None);
+    assert_eq!(typed.0, EXIT_OK, "a typed base URL does not need presets");
+    for args in [
+        &["connect", "--preset", "openai"][..],
+        &["connect", "--preset", "openai", "--base-url", "https://api.test", "--model", "m"],
+        &["connect", "--preset", "openai", "--preset", "openai", "--model", "m"],
+    ] {
+        let (code, _, _, seen) = go_with(args, false, "", None, shipped);
+        assert_eq!((code, seen.len()), (EXIT_USAGE, 0), "{args:?}");
+    }
+}
+
 #[test]
 fn run_without_a_connection_fails_with_the_code() {
     let (code, out, err, seen) = go(&["run", "hi"], false, "", None);
@@ -168,7 +217,29 @@ fn the_binary_routes_terminal_commands() {
         (Some(EXIT_FAILED), "rf-code: no_connection\n")
     );
     assert_eq!(cmd(&["run"]).status.code(), Some(EXIT_USAGE));
+    let o = cmd(&["connect", "--preset", "openai", "--model", "m"]);
+    assert_eq!(
+        String::from_utf8_lossy(&o.stderr),
+        "rf-code: preset_integrity_failed\n",
+        "a bare binary has no presets"
+    );
     assert!(!home.0.join("Library").exists(), "nothing saved");
+}
+
+#[test]
+fn the_binary_reads_presets_from_its_own_bundle() {
+    let home = TempHome::new("rf-cli-app");
+    let app = home.0.join("X.app/Contents");
+    std::fs::create_dir_all(app.join("Helpers")).unwrap();
+    std::fs::create_dir_all(app.join("Resources")).unwrap();
+    let exe = app.join("Helpers/rf-engine");
+    std::fs::copy(env!("CARGO_BIN_EXE_rf-engine"), &exe).unwrap();
+    std::fs::copy(SHIPPED, app.join("Resources/presets.json")).unwrap();
+    let preset = || run_exe(&exe, &["connect", "--preset", "openai", "--model", "m"], &home.0);
+    // Past the integrity check, up to the (unwired) opener.
+    assert_eq!(String::from_utf8_lossy(&preset().stderr), "rf-code: not connected (unsupported)\n");
+    std::fs::write(app.join("Resources/presets.json"), b"{}").unwrap();
+    assert_eq!(String::from_utf8_lossy(&preset().stderr), "rf-code: preset_integrity_failed\n");
 }
 
 /// A temp HOME removed on drop, also when the test fails (#76 L3).
@@ -188,8 +259,12 @@ impl Drop for TempHome {
 
 /// The engine binary with `args`, killed if it runs past 20 s (#76 L3).
 fn run_bin(args: &[&str], home: &std::path::Path) -> std::process::Output {
+    run_exe(std::path::Path::new(env!("CARGO_BIN_EXE_rf-engine")), args, home)
+}
+
+fn run_exe(exe: &std::path::Path, args: &[&str], home: &std::path::Path) -> std::process::Output {
     use std::process::Stdio;
-    let mut c = Command::new(env!("CARGO_BIN_EXE_rf-engine"));
+    let mut c = Command::new(exe);
     c.args(args).env("HOME", home).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = c.spawn().unwrap();
     let t = std::time::Instant::now();
