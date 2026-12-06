@@ -49,6 +49,8 @@ private actor FakeConnectionEngine: ConnectionClient {
         calls.append("disconnect \(kind)")
         return next(.none)
     }
+
+    func login() async throws -> ConnectionStatus? { nil }
 }
 
 @MainActor

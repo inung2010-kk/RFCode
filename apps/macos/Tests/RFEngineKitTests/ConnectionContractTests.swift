@@ -37,6 +37,21 @@ import Testing
         #expect(try await result.keyHint == "0005")
     }
 
+    /// `_rf/login` sends the kind only: no token, no account secret crosses to the engine or back.
+    @Test func loginSendsKindOnly() async throws {
+        let engine = await FakeEngine()
+        let client = EngineConnectionClient(engine.connection)
+        async let started = client.login()
+        let request = try await answer(engine, "{}")
+        #expect(request["method"] as? String == "_rf/login")
+        #expect(request["params"] as? [String: String] == ["kind": "codex_app_server"])
+        #expect(try await started == nil)
+
+        async let refused = client.login()
+        _ = try await answer(engine, #"{"seq":4,"kind":"codex_app_server","state":"error","code":"codex_unavailable"}"#)
+        #expect(try await refused?.code == "codex_unavailable")
+    }
+
     @Test func listAndDisconnectDecode() async throws {
         let engine = await FakeEngine()
         let client = EngineConnectionClient(engine.connection)

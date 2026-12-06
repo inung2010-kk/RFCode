@@ -50,6 +50,9 @@ package protocol ConnectionClient: Sendable {
     /// Sends the key once (§4.1). The caller has already emptied its field.
     func connectKey(_ secret: Redacted<String>) async throws -> ConnectionStatus
     func disconnect(kind: String) async throws -> ConnectionStatus
+    /// `_rf/login` for ChatGPT (ADR 0005 §2.1). Result `{}`: the end arrives as `_rf/connection`. An engine
+    /// that refuses at once answers with a `Status` instead, returned here. No token ever reaches the app.
+    func login() async throws -> ConnectionStatus?
 }
 
 /// `ConnectionClient` over the engine's JSON-RPC connection. Params match ADR 0005 §2.1 exactly; the
@@ -63,6 +66,7 @@ package struct EngineConnectionClient: ConnectionClient {
     private struct SetConnection: Encodable, Sendable { let kind = "byok", params: ByokParams }
     private struct ConnectKey: Encodable, Sendable { let kind = "byok", secret: Redacted<String> }
     private struct Disconnect: Encodable, Sendable { let kind: String }
+    private struct Login: Encodable, Sendable { let kind = "codex_app_server" }
 
     package func listConnections() async throws -> ConnectionList {
         try decode(await connection.request(.listConnections))
@@ -78,6 +82,11 @@ package struct EngineConnectionClient: ConnectionClient {
 
     package func disconnect(kind: String) async throws -> ConnectionStatus {
         try decode(await connection.request(.disconnect, Disconnect(kind: kind)))
+    }
+
+    package func login() async throws -> ConnectionStatus? {
+        let data = try await connection.request(.login, Login())
+        return try? JSONDecoder().decode(ConnectionStatus.self, from: data)
     }
 
     private func decode<T: Decodable>(_ data: Data) throws -> T { try JSONDecoder().decode(T.self, from: data) }
