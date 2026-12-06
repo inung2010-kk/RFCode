@@ -124,19 +124,27 @@ fn names_next(w: &str) -> bool {
 /// One word (no separators): `k=v` pairs, also inside a query (`?a=1&token=x`), `name:value`, URL user
 /// info (`scheme://user:pass@host`) and tokens anywhere in the word.
 fn word(w: &str) -> String {
-    if let Some(c) = w.find(':').filter(|&c| c + 1 < w.len() && !w[c..].starts_with("://")) {
-        if !w[..c].contains('=') && secret_name(&w[..c]) {
-            return format!("{}:{MASK}", &w[..c]);
-        }
-    }
-    if let Some(at) = w.find("://").and_then(|s| w[s + 3..].find('@').map(|a| (s + 3, s + 3 + a))) {
-        let (start, at) = at;
-        if !w[start..at].contains('/') {
-            return format!("{}{MASK}{}", &w[..start], word(&w[at..]));
-        }
-    }
     let mut out = String::with_capacity(w.len());
     let mut rest = w;
+    // A loop, not recursion: `x://@x://@...` must not grow the stack with the input.
+    loop {
+        if let Some(c) = rest.find(':').filter(|&c| c + 1 < rest.len() && !rest[c..].starts_with("://")) {
+            if !rest[..c].contains('=') && secret_name(&rest[..c]) {
+                out.push_str(&rest[..c]);
+                out.push(':');
+                out.push_str(MASK);
+                return out;
+            }
+        }
+        match rest.find("://").and_then(|s| rest[s + 3..].find('@').map(|a| (s + 3, s + 3 + a))) {
+            Some((start, at)) if !rest[start..at].contains('/') => {
+                out.push_str(&rest[..start]);
+                out.push_str(MASK);
+                rest = &rest[at..];
+            }
+            _ => break,
+        }
+    }
     while let Some(eq) = rest.find('=') {
         let key = key_before(rest, eq);
         let end = rest[eq + 1..].find('&').map_or(rest.len(), |i| eq + 1 + i);
@@ -150,9 +158,14 @@ fn word(w: &str) -> String {
     out
 }
 
-/// `s` with secrets masked. A word right after a secret name (`--api-key X`, `Authorization: Bearer X`,
+/// Only this much of the input is read and returned: what is shown is far shorter (ADR 0006 §2), and
+/// this bounds the time and memory any input can take.
+pub const MAX_INPUT_BYTES: usize = 64 * 1024;
+
+/// `s` (its first `MAX_INPUT_BYTES`) with secrets masked. A word right after a secret name (`--api-key X`, `Authorization: Bearer X`,
 /// `TOKEN= X`, `"api_key": "X"`) is masked whole; a lone `:` or `=` between them keeps it so.
 pub fn redact(s: &str) -> String {
+    let s = &s[..(0..=s.len().min(MAX_INPUT_BYTES)).rev().find(|&i| s.is_char_boundary(i)).unwrap_or(0)];
     let mut out = String::with_capacity(s.len());
     let mut after_name = false;
     let mut rest = s;

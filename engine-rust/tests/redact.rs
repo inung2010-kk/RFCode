@@ -102,3 +102,25 @@ fn long_inputs_take_linear_time() {
         assert!(!out.is_empty());
     }
 }
+
+#[test]
+fn nested_user_info_does_not_grow_the_stack() {
+    let run = || {
+        for unit in ["x://@", "a://b@", "s://u:p@h/"] {
+            let out = redact(&unit.repeat(200_000));
+            assert!(out.len() <= 64 * 1024 + 64 * 1024 / unit.len() * MASK.len(), "{unit}");
+        }
+        // One word made of only user info parts, below the input cap: every part is masked.
+        let w = "a://b@".repeat(10_000);
+        assert_eq!(redact(&w), format!("a://{MASK}@").repeat(10_000));
+    };
+    std::thread::Builder::new().stack_size(2 << 20).spawn(run).unwrap().join().unwrap();
+}
+
+#[test]
+fn input_is_read_up_to_its_cap_on_a_char_boundary() {
+    let s = "한".repeat(30_000);
+    let out = redact(&s);
+    assert!(out.len() <= rf_engine::redact::MAX_INPUT_BYTES && s.starts_with(&out));
+    assert_eq!(out.len(), rf_engine::redact::MAX_INPUT_BYTES / 3 * 3);
+}
