@@ -10,6 +10,7 @@ pub mod process;
 #[cfg(unix)]
 pub mod session;
 pub mod stream;
+pub mod work;
 #[cfg(unix)]
 pub mod write_scope;
 
