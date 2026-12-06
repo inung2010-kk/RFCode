@@ -2,7 +2,7 @@
 //! Allow-list: only the types below are read; anything else is dropped, never passed on. The CLI's
 //! own words (result text, error messages) never leave this module.
 
-use super::Code;
+use super::{work, Code};
 use crate::provider::{Delta, MAX_TOOL_ID_BYTES};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -23,6 +23,8 @@ pub enum Event {
     Tool { id: String, name: String, input: String },
     /// A `user` `tool_result` block: the card's result, text cut to `MAX_CARD_BYTES`.
     ToolResult { id: String, is_error: bool, text: String },
+    /// ADR 0006: the `_rf/work` item of the `Tool` or `ToolResult` just before it, for the tools of §3.
+    Work(Value),
     /// `system`/`api_retry`. `code` is set only for the §7 categories.
     Retry { attempt: u64, code: Option<Code> },
     /// `system`/`permission_denied`.
@@ -95,10 +97,15 @@ impl Decoder {
                     if self.open.contains_key(&i) || self.open.len() >= MAX_OPEN_CALLS {
                         return Err(Code::GuardBypassed);
                     }
+                    let work = work::started(&i, &name, &b["input"]).map(Event::Work);
                     self.open.insert(i.clone(), (name.clone(), b["input"].clone()));
-                    Ok(Event::Tool { id: i, name, input: cut(b["input"].to_string()) })
+                    Ok([Some(Event::Tool { id: i, name, input: cut(b["input"].to_string()) }), work])
                 })
-                .collect::<Result<_, Code>>()?,
+                .collect::<Result<Vec<_>, Code>>()?
+                .into_iter()
+                .flatten()
+                .flatten()
+                .collect(),
             ("user", _) => blocks()
                 .filter(|b| b["type"] == "tool_result")
                 .map(|b| {
@@ -112,9 +119,14 @@ impl Decoder {
                     let i = id(&b["tool_use_id"])?;
                     let (name, input) = self.open.remove(&i).ok_or(Code::GuardBypassed)?;
                     self.ledger.check_result(&i, &name, &input)?;
-                    Ok(Event::ToolResult { id: i, is_error, text: cut(text) })
+                    let work = work::finished(&i, &name, &input, is_error, &text).map(Event::Work);
+                    Ok([Some(Event::ToolResult { id: i, is_error, text: cut(text) }), work])
                 })
-                .collect::<Result<_, Code>>()?,
+                .collect::<Result<Vec<_>, Code>>()?
+                .into_iter()
+                .flatten()
+                .flatten()
+                .collect(),
             ("system", Some("api_retry")) => {
                 let code = match s("error") {
                     Some("rate_limit" | "overloaded") => Some(Code::RateLimit),
