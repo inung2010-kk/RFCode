@@ -76,7 +76,7 @@ import Testing
 
     @Test func mockupTextIsVerbatim() throws {
         let ko = try korean()
-        #expect(Self.fromMockup.count == 26 && Self.drafted.count == 16)
+        #expect(Self.fromMockup.count == 28 && Self.drafted.count == 14)
         #expect(Set(Self.fromMockup.keys).isDisjoint(with: Self.drafted.keys))
         for (en, expected) in Self.fromMockup.merging(Self.drafted, uniquingKeysWith: { a, _ in a }) {
             #expect(ko[en] == expected, "\(en)")
