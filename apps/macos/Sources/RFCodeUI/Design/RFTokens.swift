@@ -1,7 +1,8 @@
 import AppKit
 import SwiftUI
 
-/// Design tokens for the opaque work layer (SPEC.md v2 §1–2, SPEC-r2 §1; values from r2/index.html).
+/// Design tokens for the opaque work layer (SPEC.md v2 §1–2, SPEC-r2 §1, redesign A §2:
+/// docs/design/redesign-a/README.md — neutral charcoal dark surfaces, green/orange diff).
 ///
 /// Glass is not a token: the sidebar, the unified toolbar and floating controls use the system's
 /// macOS 27 Liquid Glass (NavigationSplitView, `.glass`/`.glassProminent`). Everything here is an
@@ -14,19 +15,21 @@ public enum RFTokens {
     // MARK: Surfaces — three opaque steps, darkest to lightest in dark mode.
 
     /// Middle column (sessions, files, changes).
-    public static let panel = adaptive(light: 0xF7F7F8, dark: 0x202022)
+    public static let panel = adaptive(light: 0xF7F7F8, dark: 0x1C1C1C)
     /// Work area: thread, composer surroundings, status bar.
-    public static let work = adaptive(light: 0xFFFFFF, dark: 0x1C1C1E)
+    public static let work = adaptive(light: 0xFFFFFF, dark: 0x181818)
     /// Raised blocks inside the work area: tool cards, approval cards, the composer box.
-    public static let raise = adaptive(light: 0xFFFFFF, dark: 0x262628)
+    public static let raise = adaptive(light: 0xFFFFFF, dark: 0x222222)
     /// Monospaced bodies: code, diffs, command output.
-    public static let code = adaptive(light: 0xF8F8F9, dark: 0x18181A)
+    public static let code = adaptive(light: 0xF8F8F9, dark: 0x141414)
 
     // MARK: Ink — primary, secondary, tertiary text.
 
     public static let ink = adaptive(light: 0x1D1D1F, dark: 0xECECEE)
     public static let ink2 = adaptive(light: 0x55555C, dark: 0xB4B4BA)
-    public static let ink3 = adaptive(light: 0x8A8A90, dark: 0x7E7E86)
+    /// Placeholder text only. At least 4.5:1 on every surface, including the composer on `raise`
+    /// (GUARD #89 LOW-1: the redesign value #7E7E86 was 3.95:1 there; light #8A8A90 was 3.21–3.43:1).
+    public static let ink3 = adaptive(light: 0x717177, dark: 0x888890)
 
     // MARK: Lines and selection — separation by 1 px lines and faint fills only, no shadows.
 
@@ -35,12 +38,12 @@ public enum RFTokens {
     public static let selection = adaptive(light: (0x000000, 0.05), dark: (0xFFFFFF, 0.065))
     public static let selectionStrong = adaptive(light: (0x000000, 0.08), dark: (0xFFFFFF, 0.10))
 
-    // MARK: Diff
+    // MARK: Diff — green adds, orange deletes (no red); rows keep their +/− sign, so color is never alone.
 
-    public static let addBackground = adaptive(light: (0xE9F6EC, 1), dark: (0x3FB950, 0.12))
-    public static let addInk = adaptive(light: 0x1A6B2C, dark: 0x8FDC9C)
-    public static let deleteBackground = adaptive(light: (0xFDEEEE, 1), dark: (0xF0645A, 0.12))
-    public static let deleteInk = adaptive(light: 0xA11A1A, dark: 0xFFA39B)
+    public static let addBackground = adaptive(light: (0xEAF4EC, 1), dark: (0x68987A, 0.16))
+    public static let addInk = adaptive(light: 0x1F6B3A, dark: 0x8CC7A0)
+    public static let deleteBackground = adaptive(light: (0xFBEEE3, 1), dark: (0xCD9769, 0.14))
+    public static let deleteInk = adaptive(light: 0x9A4A12, dark: 0xE3A877)
 
     // MARK: Metrics (points)
 
