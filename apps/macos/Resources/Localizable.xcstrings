@@ -233,6 +233,16 @@
         }
       }
     },
+    "Changes": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "변경"
+          }
+        }
+      }
+    },
     "ChatGPT Plan": {
       "localizations": {
         "ko": {
@@ -639,6 +649,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "다음: 기본 URL, API 키, 모델을 입력합니다. 키는 키체인에만 저장됩니다."
+          }
+        }
+      }
+    },
+    "No Changes": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "변경 없음"
           }
         }
       }
@@ -1219,6 +1239,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "이 폴더에는 프로그램을 실행할 수 있는 설정이 있습니다. 신뢰하기 전에는 이 폴더에서 시작하지 않습니다."
+          }
+        }
+      }
+    },
+    "Toggle Inspector": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "검사기 보기/가리기"
+          }
+        }
+      }
+    },
+    "Toggle Inspector (⌥⌘I)": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "검사기 보기/가리기 (⌥⌘I)"
           }
         }
       }

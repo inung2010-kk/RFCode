@@ -64,7 +64,17 @@ public enum RFTokens {
         public static let statusDot: CGFloat = 6
         /// L5: room for two-line session titles under the project (redesign-a README §5).
         public static let sidebarWidth: CGFloat = 248
+        public static let sidebarMinWidth: CGFloat = 220
+        public static let sidebarMaxWidth: CGFloat = 340
         public static let workMinWidth: CGFloat = 480
+        /// L3: the changes inspector (redesign-a README §5).
+        public static let inspectorMinWidth: CGFloat = 420
+        public static let inspectorWidth: CGFloat = 480
+        public static let inspectorMaxWidth: CGFloat = 640
+        /// Below this window width the inspector folds away: sidebar + conversation minimum + inspector minimum.
+        public static let inspectorFoldWidth: CGFloat = sidebarWidth + workMinWidth + inspectorMinWidth
+        /// The window can still shrink to 960 pt; the inspector is folded there.
+        public static let windowMinWidth: CGFloat = 960
         /// Title bar on top of the middle column and the work area.
         public static let columnBarHeight: CGFloat = 44
         public static let statusBarHeight: CGFloat = 24

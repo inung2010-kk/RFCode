@@ -58,22 +58,24 @@ struct ShellSidebar: View {
             .padding(.horizontal, 6)
             .padding(.bottom, 8)
         }
-        .navigationSplitViewColumnWidth(min: 220, ideal: RFTokens.Metric.sidebarWidth, max: 340)
+        .navigationSplitViewColumnWidth(min: RFTokens.Metric.sidebarMinWidth, ideal: RFTokens.Metric.sidebarWidth,
+                                        max: RFTokens.Metric.sidebarMaxWidth)
     }
 }
 
-/// Detail (L2): the selected session's conversation, or an empty state, on the opaque `work` surface with
-/// the status bar under it. The conversation view arrives with S5–S7.
+/// Detail (L2): the selected session's conversation, or an empty state, on the opaque `work` surface.
+/// The status bar sits under this and the inspector (L4, MainWindowView). The conversation arrives with S5–S7.
 struct ShellWorkArea: View {
+    /// Opaque, never glass or clear (GUARD #120 LOW-2; `ShellSurfaceTests` and check-release hold this).
+    static let surface = RFTokens.work
+
     let project: ProjectState
     let session: SessionRow?
-    let connection: ConnectionSummary
 
     var body: some View {
         content
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(RFTokens.work)
-            .safeAreaInset(edge: .bottom, spacing: 0) { ShellStatusBar(connection: connection) }
+            .background(Self.surface)
             .navigationTitle(Text(verbatim: title))
             .navigationSplitViewColumnWidth(min: RFTokens.Metric.workMinWidth, ideal: 712)
     }
@@ -114,7 +116,7 @@ struct ShellWorkArea: View {
     }
 }
 
-/// 24 pt bar under the work area: connection dot and name, current model ("—" when none).
+/// 24 pt bar under the conversation and the inspector (L4): connection dot and name, current model ("—" when none).
 /// Text is ink-2 (7.39:1 light, 8.25:1 dark on `work`); ink-3 stays for placeholders only (SPEC-r2 §2).
 struct ShellStatusBar: View {
     let connection: ConnectionSummary
