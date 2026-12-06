@@ -34,9 +34,9 @@
 | ink / ink2 / ink3 | 그대로 | 그대로 | 글자. ink3은 자리 표시 글자에만 씁니다. |
 | line / line2 / selection / selectionStrong | 그대로 | 그대로 | |
 | addBackground | #E9F6EC → **#EAF4EC** | #3FB950 α0.12 → **#68987A α0.16** | diff 추가 줄 |
-| addInk | #1A6B2C → **#1F6B3A** | #8FDC9C → **#8CC7A0** | 추가 기호와 글자, +수 |
+| addInk | #1A6B2C → **#1F6B3A** | #8FDC9C → **#8CC7A0** | 추가 줄의 `+` 기호, +수 (코드 글자는 syntax.md 3장) |
 | deleteBackground | #FDEEEE → **#FBEEE3** | #F0645A α0.12 → **#CD9769 α0.14** | diff 삭제 줄 |
-| deleteInk | #A11A1A → **#9A4A12** | #FFA39B → **#E3A877** | 삭제 기호와 글자, −수 |
+| deleteInk | #A11A1A → **#9A4A12** | #FFA39B → **#E3A877** | 삭제 줄의 `−` 기호, −수 (코드 글자는 syntax.md 3장) |
 
 대비는 계산값입니다. 실기기에서는 측정하지 않았습니다.
 
