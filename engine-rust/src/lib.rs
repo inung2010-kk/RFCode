@@ -9,6 +9,7 @@ pub mod jsonrpc;
 pub mod presets;
 pub mod prompt;
 pub mod provider;
+pub mod redact;
 pub mod server;
 pub mod sse;
 pub mod tools;
