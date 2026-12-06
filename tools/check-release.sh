@@ -77,4 +77,10 @@ echo "OK: bundle presets.json sha256 matches source ($want)"
 # 7. the terminal name rf-code is never a file or link inside the bundle (the user links it outside, #76 LOW-2).
 [ -z "$(find "$RF_APP_BUNDLE" -iname 'rf-code*')" ] || fail "rf-code inside the bundle: $(find "$RF_APP_BUNDLE" -iname 'rf-code*' | head -1)"
 echo "OK: no rf-code in the bundle"
+# 8. Helpers holds exactly one entry: a regular, executable, non-link file named rf-engine (#76 LOW-2, ADR 0005 §8).
+H="$RF_APP_BUNDLE/Contents/Helpers"
+[ -d "$H" ] || fail "no Contents/Helpers in the bundle"
+[ "$(ls -A "$H")" = "rf-engine" ] || fail "Helpers must contain only rf-engine, found: $(ls -A "$H" | tr '\n' ' ')"
+[ -f "$H/rf-engine" ] && [ ! -L "$H/rf-engine" ] && [ -x "$H/rf-engine" ] || fail "Helpers/rf-engine must be a regular executable file"
+echo "OK: Helpers contains only rf-engine"
 echo "check-release: PASS"
