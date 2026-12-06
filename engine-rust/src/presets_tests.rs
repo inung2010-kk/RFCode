@@ -59,6 +59,9 @@ fn bad_entries_and_files_are_refused() {
         // addresses: http (even loopback), userinfo, query, not a URL
         one(r#"{"id":"a","label":"A","baseUrl":"http://api.example.com/v1"}"#),
         one(r#"{"id":"a","label":"A","baseUrl":"http://127.0.0.1:11434/v1"}"#),
+        one(r#"{"id":"a","label":"A","baseUrl":"http://[::1]:8080/v1"}"#),
+        one(r#"{"id":"a","label":"A","baseUrl":"http://localhost:11434/v1"}"#),
+        one(r#"{"id":"a","label":"A","baseUrl":"HTTP://api.example.com/v1"}"#),
         one(r#"{"id":"a","label":"A","baseUrl":"https://u:p@api.example.com"}"#),
         one(r#"{"id":"a","label":"A","baseUrl":"https://api.example.com/v1?key=x"}"#),
         one(r#"{"id":"a","label":"A","baseUrl":"api.example.com"}"#),
