@@ -85,6 +85,8 @@ fn values_of_secret_names_are_masked() {
         format!("{{\"token\": {{\"a\": \"q\\\"}}\", \"b\": \"{v}\"}}}}"),
         format!("echo '{{\\\"token\\\": {{\\\"a\\\": \\\"}}\\\", \\\"b\\\": \\\"{v}\\\"}}}}'"),
         format!("curl --user=admin:pw-auth {v}"),
+        format!("{{\"token\": {{\"a\": 'x}}', \"b\": \"{v}\"}}}}"),
+        format!("{{\"token\": {{\"a\": \"x\\\\\", \"b\": \"}}\", \"c\": \"{v}\"}}}}"),
         format!("--api-key {{}}, \"{v}\": 1"),
         format!("{{\"token\": {{\"a\": 1}}}} '{{\\\"token\\\": {{\\\"a\\\": \\\"}}\\\", \\\"b\\\": \\\"{v}\\\"}}}}'"),
         format!("curl -u\npassword: {v}"),

@@ -243,6 +243,9 @@ pub fn redact(s: &str) -> String {
         } else if after_name && (nest > 0 || lead.contains('{')) && rest.trim_start_matches(separator).starts_with(':')
         {
             // A key in the secret object: masked, and the name state is kept for after the object.
+            // `nest > 0` only matters for a later key while the name state is still set (after a scheme
+            // value); every word inside is masked below either way, so dropping it changes what is shown
+            // only after such an object. Kept so the name state never depends on where the key sits.
             out.push_str(MASK);
         } else if after_name && !w.starts_with('-') {
             out.push_str(MASK);
