@@ -40,7 +40,7 @@ WorkItem = { id: string,                          // 공급자의 도구 호출 
 | `Bash` | run → test | `command`. 결과에서 cargo test, swift test/XCTest, pytest, jest·vitest 요약을 읽는다 |
 | 그 밖 | 보내지 않음 | Glob·Grep·Task 등은 이번 범위 밖 |
 
-- 결과 본문은 스트림 디코더에서 `MAX_CARD_BYTES`(4 KiB)로 잘린다. 시험 요약은 출력 끝에 있으므로 디코더가 잘린 경우 끝 4 KiB(`tail`)를 따로 넘기고, 시험 읽기는 `tail`을 먼저 본다. 그래도 요약이 없으면 개수를 빼고 보낸다.
+- 카드 본문은 `MAX_CARD_BYTES`(4 KiB)로 잘리지만, 작업 항목은 자르기 **전** 결과 전체(한 줄 상한 `MAX_LINE_BYTES` 안)에서 읽는다. 시험 요약은 출력 끝에 있기 때문이다. 요약이 없으면 개수를 빼고 보낸다.
 - codex_app_server, byok는 아직 도구 카드를 앱에 보내지 않는다(byok 에이전트 루프는 E3). 붙일 때 이 표에 행을 더한다.
 
 ## 4. 비밀 거르기 (`redact`)
@@ -55,12 +55,12 @@ WorkItem = { id: string,                          // 공급자의 도구 호출 
 ## 5. 시험
 
 - `tests/redact.rs`: 위 네 경우를 경로·명령 인자·시험 이름 각각에 넣고 합성 값이 출력에 남지 않는지, 평범한 경로·명령은 바뀌지 않는지 본다. 값은 모두 합성이다.
-- `tests/work.rs`(다음 PR): 기록된 tool_use/tool_result로 `_rf/work` 순서·필드·`kind` 전환을 보고, 비밀이 섞인 `file_path`·`command`·시험 이름이 알림 JSON 어디에도 남지 않는지 본다.
+- `tests/claude_code_work.rs`(PR B): 기록된 tool_use/tool_result로 `_rf/work` 순서·필드·`kind` 전환을 보고, 비밀이 섞인 `file_path`·`command`·시험 이름이 알림 JSON 어디에도 남지 않는지 본다.
 
 ## 6. 작업 나누기
 
 1. PR A(이 문서 + `redact` + 시험): FORGE.
-2. PR B(`work` 변환 + 디코더 `tail` + claude_code 턴에서 발행): FORGE. 턴이 `session/prompt`에 연결되는 시점(Opener)에 알림이 실제로 나간다.
+2. PR B(`claude_code::work` 변환, 디코더가 `Event::Work`를 `Tool`/`ToolResult` 바로 뒤에 낸다): FORGE. `Event::Work`를 `{sessionId, seq, item}`으로 감싸 `_rf/work`로 보내는 것은 claude_code 턴이 `session/prompt`에 연결될 때(Opener) 그 자리에서 한다.
 3. 앱: `_rf/work`를 `WorkTableModel`·`TestRunModel`로 바꾸기: SWIFT.
 
 ## 7. 위험·미확인
