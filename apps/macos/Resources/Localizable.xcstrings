@@ -163,6 +163,16 @@
         }
       }
     },
+    "Added line": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "추가된 줄"
+          }
+        }
+      }
+    },
     "Always On": {
       "localizations": {
         "ko": {
@@ -429,6 +439,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "ChatGPT에 로그인하지 못했습니다."
+          }
+        }
+      }
+    },
+    "Deleted line": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "삭제된 줄"
           }
         }
       }
