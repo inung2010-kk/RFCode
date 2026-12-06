@@ -78,6 +78,15 @@ fn values_of_secret_names_are_masked() {
         format!("api_key {v}\n: next"),
         format!("{{\"token\": \"{v}\":1}}"),
         format!("TOKEN={{{v}}}:x"),
+        format!("{{\"token\": {{\"a\": \"}}\", \"b\": \"{v}\"}}}}"),
+        format!("{{\"token\": [\"]\", \"{v}\"]}}"),
+        format!("{{\"token\": {{\"a\": \"x}}]y\", \"b\": \"{v}\"}}}}"),
+        format!("{{\"token\": {{\"a\": \"it's }}\", \"b\": \"{v}\"}}}}"),
+        format!("{{\"token\": {{\"a\": \"q\\\"}}\", \"b\": \"{v}\"}}}}"),
+        format!("echo '{{\\\"token\\\": {{\\\"a\\\": \\\"}}\\\", \\\"b\\\": \\\"{v}\\\"}}}}'"),
+        format!("curl --user=admin:pw-auth {v}"),
+        format!("--api-key {{}}, \"{v}\": 1"),
+        format!("{{\"token\": {{\"a\": 1}}}} '{{\\\"token\\\": {{\\\"a\\\": \\\"}}\\\", \\\"b\\\": \\\"{v}\\\"}}}}'"),
         format!("curl -u\npassword: {v}"),
         format!("--password {{{v}}}:z"),
         format!("password: {{{v} : 1}}"),
@@ -167,4 +176,6 @@ fn an_object_after_a_secret_name_is_masked_to_its_close_only() {
     let want = r#"{"token": {"[redacted]": [[redacted]], "[redacted]": {"[redacted]": [redacted]}}, "name": "plain-value", "n": [3]}"#;
     assert_eq!(redact(s), want);
     assert_eq!(redact("a } ] b {c} [d]"), "a } ] b {c} [d]", "stray closes outside a secret do nothing");
+    let s = r#"{"token": {"a": "}", "b": 2}, "name": "plain-value"}"#;
+    assert!(redact(s).ends_with(r#"}, "name": "plain-value"}"#), "{}", redact(s));
 }
