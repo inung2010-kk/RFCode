@@ -94,6 +94,10 @@ mod tests {
             "https://%61pi.example.com",
             "https://[::2",
             "https://[fe80::1]",
+            // GATES 13: only `[::1]` itself among IPv6 literals; other spellings of it are refused.
+            "http://[::ffff:127.0.0.1]",
+            "http://[0:0:0:0:0:0:0:1]",
+            "http://[::1%25lo0]",
             "javascript://x",
         ] {
             assert_eq!(classify(u), None, "{u}");
@@ -117,6 +121,13 @@ mod tests {
             ("http://127.0.0.1.example.com", Http),
             ("http://0x7f.0.0.1", Http),
             ("http://128.0.0.1", Http),
+            // GATES 13: a name is never loopback, whatever it resolves to (no DNS here).
+            ("http://LOCALHOST", Http),
+            ("http://localhost.:8080", Http),
+            ("http://127.0.0.1.", Http),
+            ("http://127.0.0.1.nip.io", Http),
+            ("http://2130706433", Http),
+            ("http://localhost.localdomain", Http),
         ] {
             assert_eq!(classify(u), Some(want), "{u}");
         }
