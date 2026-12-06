@@ -2,9 +2,9 @@ import AppKit
 import SwiftUI
 import OSLog
 
-/// Main window: three columns (SPEC v2 §2, SPEC-r2 §1). Sidebar and unified toolbar are system
-/// Liquid Glass; the middle column and work area are opaque token surfaces with 1 px lines.
-/// Sessions and chat arrive in S5–S7; until then only the empty states exist.
+/// Main window: two columns (redesign-a README §5 L1·L2, CEO 12-06). The sidebar lists the project with its
+/// sessions; the detail holds the conversation. Sidebar and unified toolbar are system Liquid Glass; the
+/// detail is an opaque token surface. Real sessions and chat arrive in S5–S7.
 public struct MainWindowView: View {
     private static let logger = Logger(subsystem: "roadfinancial.co.kr.rfcode", category: "Windowing")
 
@@ -14,6 +14,7 @@ public struct MainWindowView: View {
     @AppStorage(ConnectionMethod.onboardingDoneKey) private var onboardingDone = false
     @AppStorage(ConnectionMethod.storageKey) private var methodRaw = ""
     @Environment(\.openSettings) private var openSettings
+    @State private var selection: SessionRow.ID?
 
     public init(project: ProjectState = .noProject, connection: ConnectionSummary = .none) {
         self.project = project
@@ -22,11 +23,9 @@ public struct MainWindowView: View {
 
     public var body: some View {
         NavigationSplitView {
-            ShellSidebar(connection: connection)
-        } content: {
-            ShellMiddleColumn(project: project)
+            ShellSidebar(project: project, connection: connection, selection: $selection)
         } detail: {
-            ShellWorkArea(project: project, connection: connection)
+            ShellWorkArea(project: project, session: project.session(selection), connection: connection)
                 .toolbar {
                     ToolbarItem(placement: .primaryAction) {
                         SettingsLink {
@@ -65,5 +64,11 @@ public struct MainWindowView: View {
 #Preview("No sessions") {
     MainWindowView(project: .noSessions(folderName: "sample-project"),
                    connection: .connected(name: "Sample API", model: "sample-model"))
+}
+#Preview("Sessions") {
+    MainWindowView(project: .sessions(folderName: "sample-project", [
+        SessionRow(id: "a", title: "Sample session with a title long enough to wrap onto a second line"),
+        SessionRow(id: "b", title: "Second sample session"),
+    ]))
 }
 #endif

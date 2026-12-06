@@ -693,16 +693,6 @@
         }
       }
     },
-    "No project open.": {
-      "localizations": {
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "열린 프로젝트가 없습니다."
-          }
-        }
-      }
-    },
     "No projects yet": {
       "localizations": {
         "ko": {
@@ -1039,16 +1029,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "세션"
-          }
-        }
-      }
-    },
-    "Sessions, files, and changes appear here.": {
-      "localizations": {
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "세션·파일·변경이 여기에 표시됩니다."
           }
         }
       }

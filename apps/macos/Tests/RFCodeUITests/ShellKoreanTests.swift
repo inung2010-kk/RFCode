@@ -49,13 +49,11 @@ import Testing
             "작업 공간을 쓸 수 있게 되면 폴더 접근 설정이 여기에 표시됩니다.",
         "Model selection will be available after connecting a provider.":
             "공급자를 연결하면 모델을 고를 수 있습니다.",
-        "No project open.": "열린 프로젝트가 없습니다.",
         "Open Settings (⌘,)": "설정 열기 (⌘,)",
         "RF Code is a native macOS workspace for coding with AI.":
             "RF Code는 AI와 함께 코딩하는 macOS 전용 작업 공간입니다.",
         "RF Code works inside a folder you trust.": "RF Code는 신뢰한 폴더 안에서만 작업합니다.",
         "Restarting": "다시 시작 중",
-        "Sessions, files, and changes appear here.": "세션·파일·변경이 여기에 표시됩니다.",
         "Settings…": "설정…",
         "Status": "상태",
         "Unavailable until the engine restarts.": "엔진이 다시 시작될 때까지 쓸 수 없습니다.",
@@ -78,7 +76,7 @@ import Testing
 
     @Test func mockupTextIsVerbatim() throws {
         let ko = try korean()
-        #expect(Self.fromMockup.count == 28 && Self.drafted.count == 16)
+        #expect(Self.fromMockup.count == 28 && Self.drafted.count == 14)
         #expect(Set(Self.fromMockup.keys).isDisjoint(with: Self.drafted.keys))
         for (en, expected) in Self.fromMockup.merging(Self.drafted, uniquingKeysWith: { a, _ in a }) {
             #expect(ko[en] == expected, "\(en)")
