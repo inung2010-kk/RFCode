@@ -1,6 +1,16 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "%lld failed": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld개 실패"
+          }
+        }
+      }
+    },
     "%lld files": {
       "localizations": {
         "en": {
@@ -109,6 +119,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "%lld줄 삭제"
+          }
+        }
+      }
+    },
+    "%lld passed": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld개 통과"
           }
         }
       }
@@ -302,6 +322,16 @@
         }
       }
     },
+    "Failed": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "실패"
+          }
+        }
+      }
+    },
     "Folder access controls will appear here when workspaces are available.": {},
     "General": {},
     "In Use": {
@@ -375,6 +405,16 @@
     },
     "No project open.": {},
     "No projects yet": {},
+    "No tests ran": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "실행된 시험 없음"
+          }
+        }
+      }
+    },
     "Not Available": {
       "localizations": {
         "ko": {
@@ -410,6 +450,16 @@
     "Open Settings (⌘,)": {},
     "Open a Folder to Start": {},
     "OpenAI-compatible endpoint": {},
+    "Passed": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "통과"
+          }
+        }
+      }
+    },
     "Permissions": {},
     "Plain http sends your key unencrypted. Use https unless this is a local server.": {
       "localizations": {
