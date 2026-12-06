@@ -67,7 +67,7 @@ fn each_result_is_checked_with_its_own_call_and_full_input() {
     let big = json!({ "content": "a".repeat(MAX_CARD_BYTES * 2) });
     d.line(tool_use("toolu_a", "Write", &big).as_bytes()).unwrap();
     let out = d.line(tool_result("toolu_a").as_bytes()).unwrap();
-    assert!(matches!(&out[..], [Ev::ToolResult { id, .. }] if id == "toolu_a"));
+    assert!(matches!(&out[..], [Ev::ToolResult { id, .. }, Ev::Work(_)] if id == "toolu_a"));
     let full = big.to_string().len();
     assert!(full > MAX_CARD_BYTES);
     d.line(RESULT.as_bytes()).unwrap();
@@ -115,7 +115,7 @@ fn the_real_bridge_on_the_stream() {
     hook("toolu_a", "Bash", &ls);
     let reordered: Value = serde_json::from_str(r#"{ "description": "x", "command": "ls" }"#).unwrap();
     d.line(tool_use("toolu_a", "Bash", &reordered).as_bytes()).unwrap();
-    assert_eq!(d.line(tool_result("toolu_a").as_bytes()).unwrap().len(), 1);
+    assert!(matches!(&d.line(tool_result("toolu_a").as_bytes()).unwrap()[..], [Ev::ToolResult { .. }, Ev::Work(_)]));
     // Not hooked, other input, other tool: the session ends.
     for (id, name, input) in [
         ("toolu_b", "Bash", ls.clone()),
