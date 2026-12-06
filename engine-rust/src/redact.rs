@@ -70,11 +70,14 @@ fn piece(p: &str) -> String {
         return MASK.into();
     }
     let mut out = String::with_capacity(p.len());
-    let mut i = 0;
+    let (mut i, mut run) = (0, 0);
     while i < p.len() {
+        // `run` is where the token run holding `i` ends; it is found once per run, so this is linear.
+        if i >= run {
+            run = p[i..].find(|c| !token_char(c)).map_or(p.len(), |n| i + n).max(i + 1);
+        }
         let boundary = i == 0 || !p[..i].ends_with(|c: char| c.is_ascii_alphanumeric());
-        let run = p[i..].find(|c| !token_char(c)).map_or(p.len(), |n| i + n);
-        if boundary && secret_value(&p[i..run]) && PREFIXES.iter().any(|x| p[i..].starts_with(x)) {
+        if boundary && PREFIXES.iter().any(|x| p[i..].starts_with(x)) && secret_value(&p[i..run]) {
             out.push_str(MASK);
             i = run;
             continue;
@@ -104,9 +107,28 @@ fn pieces(s: &str) -> String {
         .collect()
 }
 
-/// One word (no separators): `k=v` pairs, also inside a query (`?a=1&token=x`), URL user info
-/// (`scheme://user:pass@host`) and tokens anywhere in the word.
+/// The name of the `k=v` pair ending at `eq`: after the last query or fragment mark.
+fn key_before(w: &str, eq: usize) -> &str {
+    &w[w[..eq].rfind(['?', '&', ';', '#']).map_or(0, |i| i + 1)..eq]
+}
+
+/// Whether the value comes in the next word: a bare secret name (`--api-key`, `Authorization:`) or one
+/// ending in `=` (`TOKEN="v"`, `TOKEN= v`).
+fn names_next(w: &str) -> bool {
+    match w.strip_suffix('=') {
+        Some(k) => secret_name(key_before(k, k.len())),
+        None => !w.contains('=') && secret_name(w),
+    }
+}
+
+/// One word (no separators): `k=v` pairs, also inside a query (`?a=1&token=x`), `name:value`, URL user
+/// info (`scheme://user:pass@host`) and tokens anywhere in the word.
 fn word(w: &str) -> String {
+    if let Some(c) = w.find(':').filter(|&c| c + 1 < w.len() && !w[c..].starts_with("://")) {
+        if !w[..c].contains('=') && secret_name(&w[..c]) {
+            return format!("{}:{MASK}", &w[..c]);
+        }
+    }
     if let Some(at) = w.find("://").and_then(|s| w[s + 3..].find('@').map(|a| (s + 3, s + 3 + a))) {
         let (start, at) = at;
         if !w[start..at].contains('/') {
@@ -116,20 +138,20 @@ fn word(w: &str) -> String {
     let mut out = String::with_capacity(w.len());
     let mut rest = w;
     while let Some(eq) = rest.find('=') {
-        let key_start = rest[..eq].rfind(['?', '&', ';']).map_or(0, |i| i + 1);
+        let key = key_before(rest, eq);
         let end = rest[eq + 1..].find('&').map_or(rest.len(), |i| eq + 1 + i);
         out.push_str(&pieces(&rest[..eq]));
         out.push('=');
         let v = &rest[eq + 1..end];
-        out.push_str(&if !v.is_empty() && secret_name(&rest[key_start..eq]) { MASK.into() } else { pieces(v) });
+        out.push_str(&if !v.is_empty() && secret_name(key) { MASK.into() } else { pieces(v) });
         rest = &rest[end..];
     }
     out.push_str(&pieces(rest));
     out
 }
 
-/// `s` with secrets masked. A word right after a secret name (`--api-key X`, `Authorization: Bearer X`)
-/// is masked whole.
+/// `s` with secrets masked. A word right after a secret name (`--api-key X`, `Authorization: Bearer X`,
+/// `TOKEN= X`, `"api_key": "X"`) is masked whole; a lone `:` or `=` between them keeps it so.
 pub fn redact(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut after_name = false;
@@ -143,8 +165,12 @@ pub fn redact(s: &str) -> String {
             continue;
         }
         let w = &rest[..end];
-        out.push_str(&if after_name && !w.starts_with('-') { MASK.into() } else { word(w) });
-        after_name = !w.contains('=') && secret_name(w);
+        if w == ":" || w == "=" {
+            out.push_str(w);
+        } else {
+            out.push_str(&if after_name && !w.starts_with('-') { MASK.into() } else { word(w) });
+            after_name = names_next(w);
+        }
         rest = &rest[end..];
     }
     out

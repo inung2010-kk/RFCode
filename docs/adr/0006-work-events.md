@@ -47,7 +47,8 @@ WorkItem = { id: string,                          // 공급자의 도구 호출 
 
 표시용 필터다. 비밀 보관을 막는 장치가 아니며, 모자라게 거르기보다 많이 거르는 쪽을 택한다. 걸린 부분은 `[redacted]`로 바꾸고 나머지(구분자 포함)는 그대로 둔다.
 
-- 이름이 비밀인 값: `KEY`·`TOKEN`·`SECRET`·`PASSWORD`·`PASSWD`·`AUTHORIZATION`·`BEARER`·`CREDENTIAL`·`COOKIE`를 (대소문자 무시) 포함하는 이름의 `NAME=v`, `--name v`, `--name=v`, `name: v`, 쿼리 `?token=v&...`.
+- 이름이 비밀인 값: `KEY`·`TOKEN`·`SECRET`·`PASSWORD`·`PASSWD`·`AUTHORIZATION`·`BEARER`·`CREDENTIAL`·`COOKIE`를 (대소문자 무시) 포함하는 이름의 `NAME=v`, `NAME="v"`, `NAME= v`, `--name v`, `--name=v`, `name: v`, `name:v`, JSON `"name": "v"`, 쿼리·조각 `?token=v&...`, `#token=v`. 이름이 `=`·`:`로 끝나거나 단독 `:`·`=`가 사이에 있어도 다음 낱말을 가린다.
+- 처리 시간은 입력 길이에 비례한다(1 MiB 입력 1초 안, 시험으로 확인).
 - 알려진 형식: `sk-`, `ghp_`, `github_pat_`, `xoxb-`, `AKIA`, `AIza`, `eyJ`(JWT) 등 접두사로 시작하는 12자 이상 낱말.
 - 긴 덩어리: 32자 이상이며 영문·숫자가 섞이고 `/`·`.`이 없는 낱말(16진 키, base64). 경로와 파일 이름은 `/`·`.` 때문에 걸리지 않는다.
 - URL 사용자 정보: `scheme://user:pass@host`의 `user:pass`.
