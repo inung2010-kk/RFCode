@@ -67,13 +67,13 @@ fn every_locked_path_refuses_before_the_opener() {
 #[test]
 fn an_unlocked_kind_is_built_on_set_and_on_every_turn() {
     let (c, built) = conns(None);
-    let (s, changed) = c.set(Some(json!({"kind": "byok", "params": {"presetId": "openai", "model": "m"}})));
+    let (s, changed) = c.set(Some(json!({"kind": "preset", "params": {"presetId": "openai", "model": "m"}})));
     assert!(changed);
-    assert_eq!(s, json!({"seq": 1, "kind": "byok", "state": "ready", "model": "m"}));
+    assert_eq!(s, json!({"seq": 1, "kind": "preset", "state": "ready", "model": "m"}));
     assert!(c.picker()().is_ok());
     assert!(c.picker()().is_ok());
     assert_eq!(built.get(), 3);
-    let (s, changed) = c.disconnect(Some(json!({"kind": "byok"})));
+    let (s, changed) = c.disconnect(Some(json!({"kind": "preset"})));
     assert_eq!((s, changed), (json!({"seq": 2, "kind": null, "state": "none"}), true));
     assert_eq!(c.picker()().err(), Some("no_connection"));
 }
@@ -88,6 +88,11 @@ fn bad_params_are_refused_and_change_nothing() {
         json!({"kind": "byok", "params": {"presetId": "p", "model": 1}}),
         json!({"kind": "byok", "params": {"presetId": "p", "model": "m", "x": "y"}}),
         json!({"kind": "byok", "params": {"presetId": "p", "model": "m"}, "extra": 1}),
+        // E13c: a preset is its own kind; `byok` takes only `{baseUrl, model}` and `preset` only `{presetId, model}`.
+        json!({"kind": "byok", "params": {"presetId": "openai", "model": "m"}}),
+        json!({"kind": "preset", "params": {"baseUrl": "https://api.example.com/v1", "model": "m"}}),
+        json!({"kind": "preset", "params": {"presetId": "openai"}}),
+        json!({"kind": "preset", "params": {"presetId": "openai", "baseUrl": "https://x", "model": "m"}}),
         json!({"kind": "nope", "params": {}}),
         json!([]),
     ] {
@@ -123,7 +128,7 @@ fn tmp(tag: &str) -> PathBuf {
     d
 }
 
-const BYOK: &str = r#"{"kind":"byok","params":{"presetId":"openai","model":"m"}}"#;
+const BYOK: &str = r#"{"kind":"byok","params":{"baseUrl":"https://api.example.com/v1","model":"m"}}"#;
 
 /// GUARD3 #69 M1-2: a failed save is `storage_failed`, and a failed disconnect keeps the active connection.
 #[test]
@@ -306,19 +311,19 @@ fn a_preset_is_kept_by_id_and_its_address_is_looked_up_on_every_build() {
     let seen = Seen::default();
     let log = seen.0.clone();
     let c = Connections::with_presets(Box::new(seen), Some(path.clone()), Some(presets.clone()));
-    let set = |id: &str| c.set(Some(json!({"kind": "byok", "params": {"presetId": id, "model": "m"}})));
+    let set = |id: &str| c.set(Some(json!({"kind": "preset", "params": {"presetId": id, "model": "m"}})));
     for (id, code) in [("nope", "invalid_params"), ("OpenAI", "invalid_params")] {
         assert_eq!((set(id).0["code"].as_str(), set(id).1), (Some(code), false), "{id}");
     }
     assert!(log.borrow().is_empty() && !path.exists());
 
     let (s, changed) = set("openai");
-    assert_eq!((s, changed), (json!({"seq": 1, "kind": "byok", "state": "ready", "model": "m"}), true));
+    assert_eq!((s, changed), (json!({"seq": 1, "kind": "preset", "state": "ready", "model": "m"}), true));
     assert!(c.picker()().is_ok());
     let want = json!({"baseUrl": "https://api.openai.com/v1", "model": "m"});
     assert_eq!(log.borrow().iter().map(|m| Value::Object(m.clone())).collect::<Vec<_>>(), [want.clone(), want]);
     let saved = std::fs::read_to_string(&path).unwrap();
-    assert_eq!(saved, r#"{"kind":"byok","params":{"model":"m","presetId":"openai"}}"#);
+    assert_eq!(saved, r#"{"kind":"preset","params":{"model":"m","presetId":"openai"}}"#);
     assert!(!c.list().to_string().contains("https"));
 
     // The file changes under a running engine: the next turn and the next start refuse; the choice is kept.
@@ -331,7 +336,8 @@ fn a_preset_is_kept_by_id_and_its_address_is_looked_up_on_every_build() {
     assert_eq!(std::fs::read_to_string(&path).unwrap(), saved);
     // Outside a `.app` there are no presets at all; a direct base URL still works.
     let bare = Connections::with_presets(Box::new(Counting::default()), None, None);
-    assert_eq!(bare.set(serde_json::from_str(BYOK).ok()).0["code"], "preset_integrity_failed");
+    let preset = json!({"kind": "preset", "params": {"presetId": "openai", "model": "m"}});
+    assert_eq!(bare.set(Some(preset)).0["code"], "preset_integrity_failed");
     let direct = json!({"kind": "byok", "params": {"baseUrl": "https://api.example.com/v1", "model": "m"}});
     assert_eq!(bare.set(Some(direct)).0["state"], "ready");
     std::fs::remove_dir_all(&d).unwrap();
@@ -366,5 +372,41 @@ fn signed_in_reads_only_the_accounts_file_flag() {
         let open = row["kind"] == "codex_app_server" && row["locked"].is_null();
         assert_eq!(row.get("signedIn").is_some(), open, "{row}");
     }
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+/// E13c (#82 LOW): a preset saved by E13b as `byok {presetId, model}` starts as `preset`, and the file is
+/// rewritten in the new form once. A direct BYOK and anything that fails the check are not touched by it.
+#[test]
+fn an_old_byok_preset_is_migrated_to_the_preset_kind() {
+    let d = tmp("migrate");
+    let path = d.join("engine/connection.json");
+    write_private(&path, br#"{"kind":"byok","params":{"presetId":"openai","model":"m"}}"#).unwrap();
+    let (c, built) = conns(Some(path.clone()));
+    assert_eq!(c.status(), json!({"seq": 0, "kind": "preset", "state": "ready", "model": "m"}));
+    assert_eq!(built.get(), 1);
+    let new = r#"{"kind":"preset","params":{"model":"m","presetId":"openai"}}"#;
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), new);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+    // Starting again reads the new form as it is.
+    assert_eq!(conns(Some(path.clone())).0.status()["kind"], "preset");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), new);
+    // An unknown id is still migrated (the choice is kept) and reports the build error.
+    write_private(&path, br#"{"kind":"byok","params":{"presetId":"gone","model":"m"}}"#).unwrap();
+    assert_eq!(conns(Some(path.clone())).0.status()["code"], "invalid_params");
+    assert!(std::fs::read_to_string(&path).unwrap().starts_with(r#"{"kind":"preset""#));
+    // A direct BYOK is kept as `byok`; a byok with both fields fails the check and is removed (#74 L1).
+    let direct = br#"{"kind":"byok","params":{"baseUrl":"https://api.example.com/v1","model":"m"}}"#;
+    write_private(&path, direct).unwrap();
+    assert_eq!(conns(Some(path.clone())).0.status()["kind"], "byok");
+    assert_eq!(std::fs::read(&path).unwrap(), direct);
+    write_private(&path, br#"{"kind":"byok","params":{"presetId":"openai","baseUrl":"https://x","model":"m"}}"#)
+        .unwrap();
+    let (c, built) = conns(Some(path.clone()));
+    assert_eq!((c.status()["state"].as_str(), built.get(), path.exists()), (Some("none"), 0, false));
     std::fs::remove_dir_all(&d).unwrap();
 }

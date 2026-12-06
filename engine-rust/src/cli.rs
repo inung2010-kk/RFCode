@@ -121,7 +121,7 @@ fn connect(args: &[String], c: &Connections, input: &mut dyn BufRead, err: &mut 
 
 /// A preset by id: `Connections` resolves and checks it, so only `{presetId, model}` is sent and saved.
 fn connect_preset(id: &str, model: &str, c: &Connections, err: &mut dyn Write) -> i32 {
-    let (s, _) = c.set(Some(json!({"kind": "byok", "params": {"presetId": id, "model": model}})));
+    let (s, _) = c.set(Some(json!({"kind": "preset", "params": {"presetId": id, "model": model}})));
     match s["code"].as_str() {
         Some(code @ "preset_integrity_failed") => {
             let _ = writeln!(err, "rf-code: {code}");

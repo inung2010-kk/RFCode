@@ -1,0 +1,30 @@
+<!doctype html><html><head><meta charset="utf-8"><title>redesign A · syntax (PR 6)</title>
+<!-- Mockup only (headless capture). ?theme=light|dark. Code, names and paths are fictional. Contrast numbers are computed, not measured. -->
+<style>
+body{margin:0;font:13px -apple-system,"SF Pro Text",sans-serif;padding:20px}
+.mono{font-family:"SF Mono",Menlo,monospace;font-size:12px;line-height:20px}
+.box{border:1px solid var(--line);border-radius:10px;overflow:hidden;margin-bottom:14px}
+.hd{background:var(--panel);padding:6px 12px;font-size:11px;color:var(--ink3);border-bottom:1px solid var(--line)}
+.ln{display:flex;white-space:pre}.ln .g{width:34px;text-align:right;color:var(--ink3);padding-right:8px}.ln .s{width:16px}
+.add{background:var(--add)}.add .s{color:var(--addInk)}.del{background:var(--del)}.del .s{color:var(--delInk)}
+.kw{color:var(--kw)}.str{color:var(--str)}.fn{color:var(--fn)}.ty{color:var(--ty)}.cm{color:var(--cm);font-style:italic}
+table{border-collapse:collapse;font-size:12px}td,th{border:1px solid var(--line);padding:4px 8px;text-align:left}
+</style></head><body><div id="r"></div><script>
+const P={"light": {"bg": {"code": "#F8F8F9", "work": "#FFFFFF", "add": "#EAF4EC", "del": "#FBEEE3"}, "ink": "#1D1D1F", "ink3": "#8A8A90", "addInk": "#1F6B3A", "delInk": "#9A4A12", "line": "rgba(0,0,0,.07)", "panel": "#F7F7F8"}, "dark": {"bg": {"code": "#141414", "work": "#181818", "raise": "#222222", "add": "#212924", "del": "#2E2620"}, "ink": "#ECECEE", "ink3": "#7E7E86", "addInk": "#8CC7A0", "delInk": "#E3A877", "line": "rgba(255,255,255,.07)", "panel": "#1C1C1C"}}, S={"keyword": {"light": "#945F31", "dark": "#CD9769"}, "string": {"light": "#846731", "dark": "#C6A567"}, "fn": {"light": "#944CB5", "dark": "#B888CE"}, "type": {"light": "#546B9B", "dark": "#8698BD"}, "comment": {"light": "#4F745D", "dark": "#6B9A7D"}}, th=new URLSearchParams(location.search).get('theme')==='dark'?'dark':'light', p=P[th];
+const r=document.documentElement.style;
+r.setProperty('--line',p.line);r.setProperty('--panel',p.panel);r.setProperty('--ink3',p.ink3);r.setProperty('--add',p.bg.add);r.setProperty('--del',p.bg.del);r.setProperty('--addInk',p.addInk);r.setProperty('--delInk',p.delInk);
+for(const [k,v] of [['kw','keyword'],['str','string'],['fn','fn'],['ty','type'],['cm','comment']]) r.setProperty('--'+k,S[v][th]);
+document.body.style.background=p.bg.work;document.body.style.color=p.ink;
+const L=(t,g,s,c)=>`<div class="ln ${t||''}"><span class="g">${g}</span><span class="s">${s}</span><span>${c}</span></div>`;
+const code=[
+ ['', '12',' ','<span class="cm">// Rename layers that match the token map</span>'],
+ ['', '13',' ','<span class="kw">import</span> { <span class="ty">TokenMatch</span> } <span class="kw">from</span> <span class="str">"./tokens"</span>'],
+ ['del','14','−','<span class="kw">const</span> limit: <span class="ty">number</span> = <span class="str">"40"</span>'],
+ ['add','14','+','<span class="kw">const</span> limit: <span class="ty">number</span> = 40 <span class="cm">// was a string</span>'],
+ ['add','15','+','<span class="kw">export function</span> <span class="fn">findMatch</span>(name: <span class="ty">string</span>): <span class="ty">TokenMatch</span> {'],
+ ['', '16',' ','  <span class="kw">return</span> map.<span class="fn">find</span>(m =&gt; m.key === name)'],
+ ['', '17',' ','}']];
+const box=(bgName,label)=>`<div class="box"><div class="hd">${label}</div><div class="mono" style="background:${p.bg[bgName]};padding:6px 0">${code.map(c=>L(...c)).join('')}</div></div>`;
+let rows=Object.keys(S).map(k=>`<tr><td><span style="color:${S[k][th]}" class="mono">■ ${k}</span></td><td class="mono">${S[k][th]}</td></tr>`).join('');
+document.getElementById('r').innerHTML=`<div style="font-weight:600;margin-bottom:10px">Syntax colors · ${th}</div>${box('code','inspector · code background')}<table>${rows}</table>`;
+</script></body></html>

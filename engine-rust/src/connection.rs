@@ -12,15 +12,18 @@ use std::{cell::Cell, cell::RefCell, path::PathBuf, rc::Rc};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Byok,
+    /// A shipped preset by id (E13c, #82 LOW): its own kind, so a preset is never saved as a BYOK connection.
+    Preset,
     CodexAppServer,
     ClaudeCode,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 3] = [Kind::Byok, Kind::CodexAppServer, Kind::ClaudeCode];
+    pub const ALL: [Kind; 4] = [Kind::Byok, Kind::Preset, Kind::CodexAppServer, Kind::ClaudeCode];
     pub fn name(self) -> &'static str {
         match self {
             Kind::Byok => "byok",
+            Kind::Preset => "preset",
             Kind::CodexAppServer => "codex_app_server",
             Kind::ClaudeCode => "claude_code",
         }
@@ -28,6 +31,7 @@ impl Kind {
     fn label(self) -> &'static str {
         match self {
             Kind::Byok => "API key",
+            Kind::Preset => "Preset",
             Kind::CodexAppServer => "ChatGPT",
             Kind::ClaudeCode => "Claude Code",
         }
@@ -38,7 +42,8 @@ impl Kind {
     /// `_rf/setConnection` params (§2.1): the allowed fields and whether each is required.
     fn fields(self) -> &'static [(&'static str, bool)] {
         match self {
-            Kind::Byok => &[("presetId", false), ("baseUrl", false), ("model", true)],
+            Kind::Byok => &[("baseUrl", true), ("model", true)],
+            Kind::Preset => &[("presetId", true), ("model", true)],
             Kind::CodexAppServer => &[("localId", true), ("model", false)],
             Kind::ClaudeCode => &[("model", false)],
         }
@@ -205,11 +210,11 @@ impl Connections {
         self.build(&self.open_kind(kind)?, &params)
     }
 
-    /// E13b (RF-ENGINE-ARCH §3.6): a BYOK `{presetId, model}` is saved and kept as it is; the address is
-    /// looked up in `presets.json` (integrity checked, E13a) on every build, so it never reaches the store,
+    /// E13b/E13c (RF-ENGINE-ARCH §3.6): a `preset` `{presetId, model}` is saved and kept as it is; the address
+    /// is looked up in `presets.json` (integrity checked, E13a) on every build, so it never reaches the store,
     /// a Status or the app, and the opener gets `{baseUrl, model}` like a direct connection.
     fn resolve(&self, kind: Kind, params: &Map<String, Value>) -> Result<Map<String, Value>, &'static str> {
-        let Some(id) = params.get("presetId").filter(|_| kind == Kind::Byok) else { return Ok(params.clone()) };
+        let Some(id) = params.get("presetId").filter(|_| kind == Kind::Preset) else { return Ok(params.clone()) };
         let presets = crate::presets::load(self.presets.as_deref()).map_err(|e| e.code())?;
         let preset = presets.get(id.as_str().unwrap_or_default()).ok_or("invalid_params")?;
         let mut out = params.clone();
@@ -339,8 +344,13 @@ impl Connections {
         let f = std::fs::File::open(path).ok()?;
         let mut text = String::new();
         let read = std::io::Read::read_to_string(&mut std::io::Read::take(f, MAX_STORE_BYTES), &mut text);
-        let checked = read.ok().and_then(|_| parse_set(serde_json::from_str(&text).ok()));
-        let checked = checked.and_then(|(kind, params)| Some((kind, check_params(kind, params)?)));
+        let parsed = read.ok().and_then(|_| parse_set(serde_json::from_str(&text).ok()));
+        let checked = parsed.map(migrate).and_then(|(m, kind, params)| Some((m, kind, check_params(kind, params)?)));
+        // E13c: a migrated value is written back in the new form once (a failed write is retried next start).
+        if let Some((true, kind, params)) = &checked {
+            self.save(Some((*kind, params)));
+        }
+        let checked = checked.map(|(_, kind, params)| (kind, params));
         // GUARD3 #74 L1: a saved value that fails the check (say, a baseUrl with userinfo from an older build)
         // is removed, not kept in plain text. A locked but valid kind is kept (L1b).
         if checked.is_none() {
@@ -389,6 +399,13 @@ fn parse_set(p: Option<Value>) -> Option<(Kind, Map<String, Value>)> {
     Some((kind, params))
 }
 
+/// E13c: a value saved before `preset` was its own kind, `byok {presetId, model}` (E13b), is read as
+/// `preset {presetId, model}`; `true` when it changed. Anything else is left to `check_params` as it is.
+fn migrate((kind, params): (Kind, Map<String, Value>)) -> (bool, Kind, Map<String, Value>) {
+    let old = kind == Kind::Byok && params.contains_key("presetId") && !params.contains_key("baseUrl");
+    (old, if old { Kind::Preset } else { kind }, params)
+}
+
 /// The `kind` of an object whose fields are all in `allowed`.
 fn only_kind(p: Option<&Value>, allowed: &[&str]) -> Option<Kind> {
     let o = p?.as_object()?;
@@ -405,10 +422,6 @@ fn check_params(kind: Kind, params: Map<String, Value>) -> Option<Map<String, Va
         v.as_str().filter(|s| !s.is_empty() && s.len() <= MAX_FIELD_BYTES)?;
     }
     if fields.iter().any(|(f, req)| *req && !params.contains_key(*f)) {
-        return None;
-    }
-    // BYOK: a preset or a base URL, not both (RF-ENGINE-ARCH §3.6).
-    if kind == Kind::Byok && params.contains_key("presetId") == params.contains_key("baseUrl") {
         return None;
     }
     // GUARD3 #69 L2: no userinfo or query in a base URL that is saved in plain text.
