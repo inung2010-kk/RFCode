@@ -15,17 +15,26 @@ public struct MainWindowView: View {
     @AppStorage(ConnectionMethod.storageKey) private var methodRaw = ""
     @Environment(\.openSettings) private var openSettings
     @State private var selection: SessionRow.ID?
+    @State private var inspector = InspectorPresentation()
+    @State private var windowID = UUID()
+    private let changes: [ChangedFile]
 
-    public init(project: ProjectState = .noProject, connection: ConnectionSummary = .none) {
+    public init(project: ProjectState = .noProject, connection: ConnectionSummary = .none, changes: [ChangedFile] = []) {
         self.project = project
         self.connection = connection
+        self.changes = changes
     }
 
     public var body: some View {
         NavigationSplitView {
             ShellSidebar(project: project, connection: connection, selection: $selection)
         } detail: {
-            ShellWorkArea(project: project, session: project.session(selection), connection: connection)
+            ShellWorkArea(project: project, session: project.session(selection))
+                .inspector(isPresented: Binding(get: { inspector.isShown }, set: { inspector.setShown($0) })) {
+                    ShellInspector(changes: changes)
+                }
+                // L4: one status bar under the conversation and the inspector (not the sidebar).
+                .safeAreaInset(edge: .bottom, spacing: 0) { ShellStatusBar(connection: connection) }
                 .toolbar {
                     ToolbarItem(placement: .primaryAction) {
                         SettingsLink {
@@ -33,11 +42,21 @@ public struct MainWindowView: View {
                         }
                         .help("Open Settings (⌘,)")
                     }
+                    ToolbarItem(placement: .primaryAction) {
+                        Button { inspector.toggle() } label: {
+                            Label("Changes", systemImage: "sidebar.right")
+                        }
+                        .disabled(!inspector.fits)
+                        .help(Text("Toggle Inspector (⌥⌘I)"))
+                    }
                 }
+                .focusedSceneValue(\.toggleInspector,
+                                   inspector.fits ? InspectorToggle(window: windowID) { inspector.toggle() } : nil)
         }
         // The system owns the sidebar and toolbar material. Keep the content flat.
         .navigationSplitViewStyle(.balanced)
-        .frame(minWidth: 960, minHeight: 480)
+        .frame(minWidth: RFTokens.Metric.windowMinWidth, minHeight: 480)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { inspector.windowWidth = $0 }
         .sheet(isPresented: showsOnboarding) {
             OnboardingSheet(onContinue: { method in
                 methodRaw = method.rawValue
@@ -69,6 +88,9 @@ public struct MainWindowView: View {
     MainWindowView(project: .sessions(folderName: "sample-project", [
         SessionRow(id: "a", title: "Sample session with a title long enough to wrap onto a second line"),
         SessionRow(id: "b", title: "Second sample session"),
-    ]))
+    ]), changes: [
+        ChangedFile(path: "Sources/Sample.swift", diff: "@@ -1,2 +1,2 @@\n let a = 1\n-let b = 2\n+let b = 3"),
+        ChangedFile(path: "README.md", diff: "@@ -1 +1 @@\n-Sample\n+Sample text"),
+    ])
 }
 #endif

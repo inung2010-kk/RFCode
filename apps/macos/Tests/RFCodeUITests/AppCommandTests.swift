@@ -4,7 +4,8 @@ import Testing
 @Suite struct AppCommandTests {
     /// PRD §5-5 menu table, items this app defines itself.
     @Test func shortcutsMatchPRD() {
-        let prd: [AppCommand: String] = [.newSession: "⌘N", .openFolder: "⌘O", .stopResponse: "⌘."]
+        let prd: [AppCommand: String] = [.newSession: "⌘N", .openFolder: "⌘O", .stopResponse: "⌘.",
+                                            .toggleInspector: "⌥⌘I"]
         #expect(Set(AppCommand.allCases) == Set(prd.keys))
         for command in AppCommand.allCases {
             #expect(command.shortcut.description == prd[command], "\(command)")
@@ -12,7 +13,7 @@ import Testing
     }
 
     @Test func placeholdersAreDisabledInS1a() {
-        #expect(AppCommand.allCases.allSatisfy { !$0.isEnabled })
+        #expect(AppCommand.allCases.filter(\.isEnabled) == [.toggleInspector])
     }
 
     @Test func noShortcutCollides() {

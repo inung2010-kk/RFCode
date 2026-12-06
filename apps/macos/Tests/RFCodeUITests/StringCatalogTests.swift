@@ -22,7 +22,7 @@ import Testing
                "Report Issue…", "Restart Engine", "Restarting the engine…", "Unavailable until the engine restarts."]
             + ShellStrings.keys + ConnectionStrings.keys
             + ConnectionSettingsView.catalogKeys + ChatGPTDisplay.catalogKeys + WorkTableStrings.keys
-            + DiffLineStrings.keys
+            + DiffLineStrings.keys + InspectorStrings.keys
         #expect(Set(keys).subtracting(strings.keys).isEmpty, "missing: \(Set(keys).subtracting(strings.keys))")
     }
 }

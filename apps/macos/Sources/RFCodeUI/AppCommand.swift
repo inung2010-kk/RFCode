@@ -30,6 +30,7 @@ public enum AppCommand: String, CaseIterable, Sendable {
     case newSession = "New Session"
     case openFolder = "Open Folder…"
     case stopResponse = "Stop Response"
+    case toggleInspector = "Toggle Inspector"
 
     /// String Catalog key (English source text).
     public var titleKey: String { rawValue }
@@ -39,11 +40,13 @@ public enum AppCommand: String, CaseIterable, Sendable {
         case .newSession: ShortcutSpec("n", [.command])
         case .openFolder: ShortcutSpec("o", [.command])
         case .stopResponse: ShortcutSpec(".", [.command])
+        case .toggleInspector: ShortcutSpec("i", [.option, .command])
         }
     }
 
-    /// Placeholders in S1a. Sessions (S6) and folders (S7) turn them on.
-    public var isEnabled: Bool { false }
+    /// Placeholders in S1a. Sessions (S6) and folders (S7) turn them on. The inspector toggle (L3) works now;
+    /// the menu still greys it while the window is too narrow (no focused action).
+    public var isEnabled: Bool { self == .toggleInspector }
 
     public static let systemShortcuts: [String: ShortcutSpec] = [
         "Settings…": ShortcutSpec(",", [.command]),
@@ -55,7 +58,22 @@ public enum AppCommand: String, CaseIterable, Sendable {
     ]
 }
 
+/// The key window's inspector toggle. Equal by window identity so the menu doesn't redraw on every update;
+/// the action writes through the window's `@State`, which stays the same storage.
+struct InspectorToggle: Equatable {
+    let window: UUID
+    let action: @MainActor () -> Void
+    static func == (a: Self, b: Self) -> Bool { a.window == b.window }
+}
+
+extension FocusedValues {
+    /// `nil` when there is no window or it is too narrow for the inspector.
+    @Entry var toggleInspector: InspectorToggle?
+}
+
 public struct RFCodeCommands: Commands {
+    @FocusedValue(\.toggleInspector) private var toggleInspector
+
     public init() {}
 
     public var body: some Commands {
@@ -64,6 +82,11 @@ public struct RFCodeCommands: Commands {
             item(.openFolder)
         }
         SidebarCommands()
+        CommandGroup(after: .sidebar) {
+            Button(LocalizedStringKey(AppCommand.toggleInspector.titleKey)) { toggleInspector?.action() }
+                .keyboardShortcut(AppCommand.toggleInspector.shortcut.keyboardShortcut)
+                .disabled(toggleInspector == nil)
+        }
         CommandMenu("Session") {
             item(.stopResponse)
         }
