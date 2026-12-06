@@ -1,6 +1,118 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "%lld files": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld file"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld files"
+                }
+              }
+            }
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "파일 %lld개"
+          }
+        }
+      }
+    },
+    "%lld lines": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld line"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld lines"
+                }
+              }
+            }
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld줄"
+          }
+        }
+      }
+    },
+    "%lld lines added": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld line added"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld lines added"
+                }
+              }
+            }
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld줄 추가"
+          }
+        }
+      }
+    },
+    "%lld lines removed": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld line removed"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld lines removed"
+                }
+              }
+            }
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld줄 삭제"
+          }
+        }
+      }
+    },
     "API Key": {},
     "API Key Connection": {},
     "About": {},
@@ -169,6 +281,16 @@
     },
     "Do you trust the files in “%@”?": {},
     "Don’t Trust": {},
+    "Edited": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "고침"
+          }
+        }
+      }
+    },
     "Engine stopped": {},
     "Enter a full http or https URL.": {
       "localizations": {
@@ -314,6 +436,16 @@
     "RF Code is a native macOS workspace for coding with AI.": {},
     "RF Code works inside a folder you trust.": {},
     "RF Code’s engine stopped unexpectedly.": {},
+    "Read": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "읽음"
+          }
+        }
+      }
+    },
     "Reopen Browser": {
       "localizations": {
         "ko": {
@@ -590,6 +722,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "브라우저에서 로그인을 기다리는 중…"
+          }
+        }
+      }
+    },
+    "Work": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "작업"
           }
         }
       }
