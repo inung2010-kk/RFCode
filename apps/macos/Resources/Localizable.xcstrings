@@ -154,6 +154,16 @@
       }
     },
     "About": {},
+    "Added line": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "추가된 줄"
+          }
+        }
+      }
+    },
     "Always On": {},
     "Always on. This can’t be turned off.": {},
     "App preferences will be available in a future update.": {},
@@ -384,6 +394,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "ChatGPT에 로그인하지 못했습니다."
+          }
+        }
+      }
+    },
+    "Deleted line": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "삭제된 줄"
           }
         }
       }
