@@ -4,7 +4,7 @@
   "CFBundleExecutable": "__EXECUTABLE__",
   "CFBundleIdentifier": "__BUNDLE_ID__",
   "CFBundleInfoDictionaryVersion": "6.0",
-  "CFBundleLocalizations": ["en"],
+  "CFBundleLocalizations": ["en", "ko"],
   "CFBundleName": "__APP_NAME__",
   "CFBundlePackageType": "APPL",
   "CFBundleShortVersionString": "__VERSION__",

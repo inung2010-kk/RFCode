@@ -58,6 +58,14 @@ import Testing
         }
     }
 
+    /// PIXEL §4/§5: keys that differ only in case (1/3 has the Title Case ones) read the same in Korean.
+    @Test func caseTwinsMatch() throws {
+        let ko = try korean()
+        for (upper, lower) in [("No Connection", "No connection"), ("Not Connected", "Not connected")] {
+            #expect(ko[upper] != nil && ko[upper] == ko[lower], "\(upper)")
+        }
+    }
+
     /// PIXEL §0/§5: no subscription upsell or server-relay wording in any ko value of this part.
     @Test func noForbiddenWords() throws {
         let ko = try korean()

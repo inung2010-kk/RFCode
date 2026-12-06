@@ -84,7 +84,8 @@ SwiftUI 앱 ──stdio JSON-RPC(ACP + _rfcode/chatgpt/*)── rf-engine (Rust)
 ### 4.2 메타데이터(파일, 비밀 아님)
 
 - 위치: 엔진 데이터 폴더 `chatgpt/accounts.json`, 0600, 임시 파일 + `rename` 원자적 쓰기.
-- 내용: `host_id`, 계정 배열 `{local_id, label, email, sub, client_id, plan_enabled, created_at}`, `active_local_id`.
+- 내용: `host_id`, 계정 배열 `{local_id, label, email, sub, client_id, plan_enabled, signed_in, created_at}`, `active_local_id`.
+- `signed_in`: 로그인 저장(키체인 쓰기 성공) 때 true, `signOut`의 로컬 토큰 삭제나 재로그인이 필요해 토큰을 버릴 때 false. 같은 계정 잠금(§5.4) 안에서 쓴다. 앱의 `listConnections` `signedIn`(ADR 0005 §2.3)은 이 값만 본다.
 - 앱에는 `local_id`·`label`·`email`·`plan_enabled`·활성 여부만 보낸다. `sub`·`client_id`는 엔진 밖으로 내보내지 않는다(불필요).
 
 ### 4.3 계정별 Codex 홈

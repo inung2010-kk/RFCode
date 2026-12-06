@@ -157,7 +157,10 @@ fn a_change_sends_one_connection_notification_equal_to_the_status() {
         &h,
         None,
         &[
-            ("_rf/setConnection", json!({"kind": "byok", "params": {"presetId": "p", "model": "m"}})),
+            (
+                "_rf/setConnection",
+                json!({"kind": "byok", "params": {"baseUrl": "https://api.example.com/v1", "model": "m"}}),
+            ),
             ("_rf/disconnect", json!({"kind": "byok"})),
             ("_rf/disconnect", json!({"kind": "byok"})),
         ],
@@ -171,5 +174,28 @@ fn a_change_sends_one_connection_notification_equal_to_the_status() {
     assert_eq!(r[0]["seq"], 1);
     assert_eq!(r[1], json!({"seq": 2, "kind": null, "state": "none"}));
     assert_eq!(notes, vec![r[0].clone(), r[1].clone()]);
+    std::fs::remove_dir_all(&h).unwrap();
+}
+
+/// #81 LOW-2 through the binary: with codex unlocked (dev only), its row says `signedIn` from the data
+/// folder's `chatgpt/accounts.json`; no other row has it, and no account detail is in the output.
+#[cfg(feature = "dev-unlock")]
+#[test]
+fn signed_in_shows_on_the_open_chatgpt_row_only() {
+    let h = home("signed");
+    let file = store(&h).with_file_name("chatgpt/accounts.json");
+    let list = |h: &Path| run(h, Some("codex_app_server"), &[("_rf/listConnections", json!({}))]);
+    assert_eq!(kind_row(&list(&h).0[0], "codex_app_server")["signedIn"], false);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, r#"{"accounts":[{"local_id":"acct-1","email":"a@example.com","signed_in":true}]}"#).unwrap();
+    let (r, text) = list(&h);
+    assert_eq!(kind_row(&r[0], "codex_app_server")["signedIn"], true);
+    for k in ["byok", "claude_code"] {
+        assert_eq!(kind_row(&r[0], k).get("signedIn"), None, "{k}");
+    }
+    assert!(!text.contains("acct-1") && !text.contains("example.com"));
+    // Locked again (claude unlocked instead): no `signedIn` even though the file says so.
+    let (r, _) = run(&h, Some("claude_code"), &[("_rf/listConnections", json!({}))]);
+    assert_eq!(kind_row(&r[0], "codex_app_server").get("signedIn"), None);
     std::fs::remove_dir_all(&h).unwrap();
 }

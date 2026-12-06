@@ -45,9 +45,8 @@ pub struct Preset {
 }
 
 impl Preset {
-    /// The https address. Crate only: it is never sent to the app. Used by the preset branch of
-    /// `_rf/setConnection` (E13b) and `rf-code connect --preset` (E17b), not yet wired.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// The https address. Crate only: it is never sent to the app. Used by `rf-code connect --preset` (E17b)
+    /// and, later, the preset branch of `_rf/setConnection` (E13b).
     pub(crate) fn base_url(&self) -> &str {
         &self.base_url
     }

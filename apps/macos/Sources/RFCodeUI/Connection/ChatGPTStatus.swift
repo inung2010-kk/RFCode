@@ -7,6 +7,8 @@ import SwiftUI
 /// the engine has no sign-in signal yet.
 package enum ChatGPTState: Equatable, Sendable {
     case notConnected, signingIn, ready(limitReached: Bool), error(ChatGPTError), locked
+    /// Before the first `_rf/listConnections` answer: neutral, nothing shown or read (GUARD #81 LOW-1).
+    case loading
 
     package static let kind = "codex_app_server"
 
@@ -58,6 +60,7 @@ package enum StatusMark: Equatable, Sendable { case none, lock, dot(StatusTone) 
 /// What the settings row, card and status bar show for one state (SPEC §3, §4).
 package struct ChatGPTDisplay: Equatable {
     package var mark: StatusMark
+    package var isLoading = false
     /// Settings row text (also what VoiceOver reads); status bar text, nil when ChatGPT isn't shown there.
     package var rowKey: String, statusBarKey: String?
     /// Card text, or the error box's bold line and explanation (`isAlert`, announced once).
@@ -92,6 +95,8 @@ package struct ChatGPTDisplay: Equatable {
             }
             (mark, rowKey, statusBarKey, titleKey, detailKey) = (.dot(.error), short, short, title, detail)
             (isAlert, actions, defaultAction) = (true, [action], action)
+        case .loading:
+            (mark, rowKey, statusBarKey, titleKey, detailKey, isLoading) = (.none, "", nil, nil, nil, true)
         case .locked:
             (mark, rowKey, statusBarKey, detailKey) = (.lock, "Not Available", nil, nil)
             titleKey = "ChatGPT plan isn’t available in this version of RF Code."
@@ -112,32 +117,71 @@ package struct ChatGPTDisplay: Equatable {
         + ChatGPTAction.allCases.filter { !$0.showsBlossom }.map(\.titleKey) + [accessibilityKey, "Signing in"]
 }
 
+/// Only the OpenAI authorize page may be opened from an engine-sent URL (ADR 0003 §3). Judged on the parsed
+/// URL, no DNS. The URL is never logged or kept: it carries `state` and `code_challenge`.
+package enum ChatGPTSignInURL {
+    package static func isAllowed(_ text: String) -> Bool {
+        // The fixed prefix already rules out other schemes, hosts, ports and userinfo; the parsed host is
+        // checked again as ARCH asked, and the URL must parse whole with no fragment.
+        guard text.hasPrefix("https://auth.openai.com/api/accounts/authorize?"),
+              let url = URLComponents(string: text, encodingInvalidCharacters: false),
+              url.host == "auth.openai.com", url.fragment == nil else { return false }
+        return true
+    }
+}
+
 /// Reads the ChatGPT row of `_rf/listConnections` and later `_rf/connection` statuses (stale seqs dropped).
 @MainActor @Observable
 package final class ChatGPTConnectionModel {
     private let client: (any ConnectionClient)?
     package private(set) var list: ConnectionList?
     package private(set) var status: ConnectionStatus?
-    /// Set while a sign-in request is in flight. No sign-in request exists until E-C3 lands in the app.
+    /// Set from "Continue" until a status for the sign-in arrives or the user cancels.
     package private(set) var signingIn = false
+    private var loaded = false
 
     package init(client: (any ConnectionClient)?) { self.client = client }
 
-    package var state: ChatGPTState { .resolve(list: list, status: status, signingIn: signingIn) }
-    /// No sign-in request in `ConnectionClient` yet, so "Continue with ChatGPT" stays hidden.
-    package var canSignIn: Bool { false }
-    /// The card's requests aren't in `ConnectionClient` yet: all disabled (Continue hidden) until E-C3 is wired.
-    package func isEnabled(_ action: ChatGPTAction) -> Bool { action == .continueWithChatGPT && canSignIn }
+    package var state: ChatGPTState {
+        client != nil && !loaded ? .loading : .resolve(list: list, status: status, signingIn: signingIn)
+    }
+    /// Continue needs an engine; the state already hides it where it doesn't belong.
+    package var canSignIn: Bool { client != nil }
+    /// Reopen, switch, usage, sign out and retry need `_rf/chatgpt/*` requests and the `openUrl` notice,
+    /// which aren't in the app's method list yet (Transport): disabled. Cancel only stops waiting here.
+    package func isEnabled(_ action: ChatGPTAction) -> Bool {
+        switch action {
+        case .continueWithChatGPT: canSignIn && !signingIn
+        case .cancel: signingIn
+        default: false
+        }
+    }
 
     package func refresh() async {
+        defer { loaded = true }
         guard let client, let new = try? await client.listConnections() else { return }
         list = new
         apply(new.active)
     }
 
+    /// Starts sign-in. The token stays in the engine (ADR 0003 §2); the app only learns the outcome.
+    package func signIn() async {
+        guard let client, isEnabled(.continueWithChatGPT) else { return }
+        signingIn = true
+        do {
+            if let refused = try await client.login() { apply(refused) }
+        } catch {
+            signingIn = false
+        }
+    }
+
+    package func cancelSignIn() { signingIn = false }
+
     package func apply(_ new: ConnectionStatus) {
         if let status, new.seq <= status.seq { return }
         status = new
+        // Any newer status for ChatGPT, or a refusal that locks it, ends the wait.
+        if new.kind == ChatGPTState.kind || new.code == "connection_locked" { signingIn = false }
     }
 }
 
@@ -147,6 +191,7 @@ struct ChatGPTStatusLabel: View {
 
     var body: some View {
         HStack(spacing: 6) {
+            if display.isLoading { ProgressView().controlSize(.mini) }
             switch display.mark {
             case .dot(let tone): StatusDot(tone)
             case .lock: Image(systemName: "lock.fill").foregroundStyle(display.statusInk).accessibilityHidden(true)
@@ -155,6 +200,7 @@ struct ChatGPTStatusLabel: View {
             Text(LocalizedStringKey(display.rowKey)).font(.caption).foregroundStyle(display.statusInk)
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text("ChatGPT Plan, \(Text(LocalizedStringKey(display.rowKey)))"))
+        .accessibilityLabel(display.isLoading ? Text("ChatGPT Plan")
+                            : Text("ChatGPT Plan, \(Text(LocalizedStringKey(display.rowKey)))"))
     }
 }

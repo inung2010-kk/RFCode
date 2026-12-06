@@ -53,6 +53,8 @@ pub const LOCKS: &[(Kind, &str)] =
 pub const LOCKED: &str = "connection_locked";
 const MAX_FIELD_BYTES: usize = 256;
 const MAX_STORE_BYTES: u64 = 16 * 1024;
+/// ADR 0003 §4.2 `chatgpt/accounts.json`, read for `signedIn` only.
+const MAX_ACCOUNTS_BYTES: u64 = 64 * 1024;
 
 pub fn is_locked(kind: Kind) -> bool {
     LOCKS.iter().any(|(k, _)| *k == kind) && !dev_unlocked(kind)
@@ -149,6 +151,8 @@ struct Active {
 pub struct Connections {
     opener: Box<dyn Opener>,
     store: Option<PathBuf>,
+    /// `presets.json` (E13a): the app bundle's, by the engine's realpath; `None` outside a `.app`.
+    presets: Option<PathBuf>,
     seq: Cell<u64>,
     active: RefCell<Option<Active>>,
 }
@@ -163,10 +167,16 @@ impl Connections {
     /// Restores the saved active connection through `open_kind` (§5.1): a locked kind starts as `none`
     /// and the saved value stays, so a build where it is unlocked restores it again.
     pub fn new(opener: Box<dyn Opener>, store: Option<PathBuf>) -> Rc<Self> {
-        let c = Connections { opener, store, seq: Cell::new(0), active: RefCell::new(None) };
+        let presets = std::env::current_exe().ok().and_then(|e| crate::presets::bundle_path(&e));
+        Self::with_presets(opener, store, presets)
+    }
+
+    /// `new` with the presets file given (tests, and an engine that is not in a `.app`).
+    pub fn with_presets(opener: Box<dyn Opener>, store: Option<PathBuf>, presets: Option<PathBuf>) -> Rc<Self> {
+        let c = Connections { opener, store, presets, seq: Cell::new(0), active: RefCell::new(None) };
         if let Some((kind, params)) = c.load() {
             if let Ok(o) = c.open_kind(kind) {
-                let state = o.model(&params).map(drop);
+                let state = c.build(&o, &params).map(drop);
                 *c.active.borrow_mut() = Some(Active { kind, params, state });
             }
         }
@@ -192,7 +202,24 @@ impl Connections {
             None => return Err("no_connection"),
             Some(a) => (a.kind, a.params.clone()),
         };
-        self.open_kind(kind)?.model(&params)
+        self.build(&self.open_kind(kind)?, &params)
+    }
+
+    /// E13b (RF-ENGINE-ARCH §3.6): a BYOK `{presetId, model}` is saved and kept as it is; the address is
+    /// looked up in `presets.json` (integrity checked, E13a) on every build, so it never reaches the store,
+    /// a Status or the app, and the opener gets `{baseUrl, model}` like a direct connection.
+    fn resolve(&self, kind: Kind, params: &Map<String, Value>) -> Result<Map<String, Value>, &'static str> {
+        let Some(id) = params.get("presetId").filter(|_| kind == Kind::Byok) else { return Ok(params.clone()) };
+        let presets = crate::presets::load(self.presets.as_deref()).map_err(|e| e.code())?;
+        let preset = presets.get(id.as_str().unwrap_or_default()).ok_or("invalid_params")?;
+        let mut out = params.clone();
+        out.remove("presetId");
+        out.insert("baseUrl".into(), preset.base_url().into());
+        Ok(out)
+    }
+
+    fn build(&self, opened: &Opened, params: &Map<String, Value>) -> Result<Rc<dyn Model>, &'static str> {
+        opened.model(&self.resolve(opened.kind, params)?)
     }
 
     pub fn status(&self) -> Value {
@@ -226,8 +253,13 @@ impl Connections {
             .iter()
             .map(|&k| {
                 let locked = is_locked(k);
-                json!({"kind": k.name(), "available": !locked,
-                       "locked": if locked { Some("release_gate") } else { None }, "label": k.label()})
+                let mut row = json!({"kind": k.name(), "available": !locked,
+                       "locked": if locked { Some("release_gate") } else { None }, "label": k.label()});
+                // ADR 0005 §2.3: the ChatGPT row only, and only when open (a locked kind's store is not read).
+                if k == Kind::CodexAppServer && self.open_kind(k).is_ok() {
+                    row["signedIn"] = self.chatgpt_signed_in().into();
+                }
+                row
             })
             .collect();
         json!({"kinds": kinds, "active": self.status()})
@@ -243,7 +275,12 @@ impl Connections {
         let Some(params) = check_params(kind, params) else {
             return (self.refusal(Some(kind), "invalid_params"), false);
         };
-        let mut state = opened.model(&params).map(drop);
+        // A preset that is unknown or fails the integrity check refuses the request: nothing saved or changed.
+        let resolved = match self.resolve(kind, &params) {
+            Ok(r) => r,
+            Err(code) => return (self.refusal(Some(kind), code), false),
+        };
+        let mut state = opened.model(&resolved).map(drop);
         if state.is_ok() && !self.save(Some((kind, &params))) {
             state = Err("storage_failed");
         }
@@ -274,6 +311,22 @@ impl Connections {
                 Ok(_) => self.refusal(Some(k), "unsupported"),
             },
         }
+    }
+
+    /// `signedIn` (ADR 0005 §2.3, #81 LOW-2): an account in the engine data folder's `chatgpt/accounts.json`
+    /// (ADR 0003 §4.2, not a secret) with `signed_in: true`. The file only: no keychain, no network, no
+    /// token, name or count leaves this function. Missing, too large or unreadable is false.
+    fn chatgpt_signed_in(&self) -> bool {
+        let Some(dir) = self.store.as_ref().and_then(|p| p.parent()) else { return false };
+        let Ok(f) = std::fs::File::open(dir.join("chatgpt/accounts.json")) else { return false };
+        let mut text = String::new();
+        let read = std::io::Read::read_to_string(&mut std::io::Read::take(f, MAX_ACCOUNTS_BYTES + 1), &mut text);
+        if read.is_err() || text.len() as u64 > MAX_ACCOUNTS_BYTES {
+            return false;
+        }
+        let file: Option<Value> = serde_json::from_str(&text).ok();
+        let accounts = file.as_ref().and_then(|v| v.get("accounts")?.as_array());
+        accounts.is_some_and(|a| a.iter().any(|x| x.get("signed_in") == Some(&Value::Bool(true))))
     }
 
     fn load(&self) -> Option<(Kind, Map<String, Value>)> {
