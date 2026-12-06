@@ -49,6 +49,16 @@ import Testing
         #expect(roles(#""a\"b" x"#, .swift).map(\.1) == [#""a\"b""#, "x"])
     }
 
+    /// GUARD #102 LOW-1: Swift `'` is not a string quote; only TS backtick strings run across lines.
+    @Test func stringBoundariesByLanguage() {
+        #expect(role(of: "a", in: "x = 'a' + b", .swift) == .plain)
+        #expect(SyntaxHighlighter.runs("let s = \"a\nb\"", language: .swift).first { $0.text.contains("b") }?.role != .string)
+        let ts = SyntaxHighlighter.runs("const s = `a\nb` + c", language: .typescript)
+        #expect(ts.first { $0.text.contains("\nb") }?.role == .string)
+        #expect(ts.last?.role == .plain)
+        #expect(ts.first { $0.text.contains("`") }?.text == "`a\nb`")
+    }
+
     @Test func unterminatedStringStopsAtLineEnd() {
         let runs = SyntaxHighlighter.runs("let s = \"open\nlet t", language: .swift)
         #expect(runs.first { $0.role == .string }?.text == "\"open")

@@ -44,6 +44,23 @@ import Testing
         #expect(DiffLine.parse("@@ -1 +1 @@\r\n+x\r").map(\.text) == ["@@ -1 +1 @@", "x"])
     }
 
+    /// GUARD #103 HIGH-1: untrusted headers never trap — empty starts, missing numbers, or starts near Int.max.
+    @Test(arguments: ["@@ - + @@\n+a", "@@ -1 + @@\n+a", "@@ -,1 +1 @@\n+a",
+                      "@@ -1 +9223372036854775807 @@\n+a\n+b", "@@ -9223372036854775807 +1 @@\n-a\n-b",
+                      "@@ -1 +10000001 @@\n+a", "@@ -+1 +1 @@\n+a", "@@ -1, +1 @@\n+a",
+                      "@@ -1,2,3 +1 @@\n+a", "@@ -99999999999999999999 +1 @@\n+a", "@@ -１ +1 @@\n+a"])
+    func malformedHeadersAreSkippedWithoutCrashing(diff: String) {
+        #expect(DiffLine.parse(diff).isEmpty)
+    }
+
+    @Test func largestAcceptedStartStillCounts() {
+        let lines = DiffLine.parse("@@ -10000000 +10000000 @@\n-a\n+b\n c")
+        #expect(lines.map(\.oldNumber) == [nil, 10_000_000, nil, 10_000_001])
+        #expect(lines.map(\.newNumber) == [nil, nil, 10_000_000, 10_000_001])
+        // A good hunk after a bad one is still read.
+        #expect(DiffLine.parse("@@ - + @@\n+x\n@@ -1 +1 @@\n+y").map(\.text) == ["@@ -1 +1 @@", "y"])
+    }
+
     /// §3: the sign carries add/delete color; code text never uses addInk/deleteInk.
     @Test(arguments: [false, true]) func diffInkOnlyOnTheSign(dark: Bool) throws {
         let lines = DiffLine.parse(Self.sample)

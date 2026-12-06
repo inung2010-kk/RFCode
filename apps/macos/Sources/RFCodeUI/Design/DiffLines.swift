@@ -42,13 +42,25 @@ package struct DiffLine: Hashable, Sendable {
         return out
     }
 
-    /// `@@ -12,4 +12,6 @@ title` → (12, 12). Counts are optional ("-3 +3").
+    /// Largest start line accepted. Diff text comes from the engine or a model (untrusted), so a header must never
+    /// crash the parser: with starts capped here, `+= 1` per row can't overflow (GUARD #103 HIGH-1).
+    package static let maxStartLine = 10_000_000
+
+    /// `@@ -12,4 +12,6 @@ title` → (12, 12). Counts are optional ("-3 +3"). Malformed or out-of-range → nil.
     private static func hunkStarts(_ header: String) -> (Int, Int)? {
         let parts = header.split(separator: " ")
         guard parts.count >= 3, parts[1].hasPrefix("-"), parts[2].hasPrefix("+"),
-              let o = Int(parts[1].dropFirst().split(separator: ",")[0]),
-              let n = Int(parts[2].dropFirst().split(separator: ",")[0]) else { return nil }
+              let o = start(parts[1].dropFirst()), let n = start(parts[2].dropFirst()) else { return nil }
         return (o, n)
+    }
+
+    /// "12" or "12,4" → 12. Digits only (no sign, no empty parts), at most `maxStartLine`; never traps.
+    private static func start(_ range: Substring) -> Int? {
+        let fields = range.split(separator: ",", omittingEmptySubsequences: false)
+        guard (1...2).contains(fields.count),
+              fields.allSatisfy({ !$0.isEmpty && $0.count <= 9 && $0.allSatisfy { ("0"..."9").contains($0) } }),
+              let value = fields.first.flatMap({ Int($0) }), value <= maxStartLine else { return nil }
+        return value
     }
 
     /// The `+`/`−` sign shown in the gutter; colored with addInk/deleteInk only (§3.2).
