@@ -77,6 +77,51 @@ import Testing
         }
     }
 
+    // MARK: Syntax (syntax.md §1–§2)
+
+    private static let syntax = [("keyword", RFTokens.syntaxKeyword), ("string", RFTokens.syntaxString),
+                                 ("function", RFTokens.syntaxFunction), ("type", RFTokens.syntaxType),
+                                 ("comment", RFTokens.syntaxComment)]
+
+    @Test func syntaxMatchesTheSpec() throws {
+        let light = try Self.syntax.map { try rgba($0.1, dark: false) }
+        let dark = try Self.syntax.map { try rgba($0.1, dark: true) }
+        #expect(light == [[0x94, 0x5F, 0x31, 1000], [0x84, 0x67, 0x31, 1000], [0x94, 0x4C, 0xB5, 1000],
+                          [0x54, 0x6B, 0x9B, 1000], [0x4F, 0x74, 0x5D, 1000]])
+        #expect(dark == [[0xCD, 0x97, 0x69, 1000], [0xC6, 0xA5, 0x67, 1000], [0xB8, 0x88, 0xCE, 1000],
+                         [0x86, 0x98, 0xBD, 1000], [0x6B, 0x9A, 0x7D, 1000]])
+    }
+
+    /// Every syntax color reads at 4.5:1 or more on each place code shows: code, work, raise, panel (hunk rows),
+    /// and both diff rows composited over `code` — light and dark.
+    @Test(arguments: [false, true]) func syntaxReadsOnEveryCodeSurface(dark: Bool) throws {
+        for (name, color) in Self.syntax {
+            for (surface, bg) in Self.surfaces {
+                let ratio = try contrast(color, on: bg, dark: dark)
+                #expect(ratio >= 4.5, "\(name) on \(surface) \(dark ? "dark" : "light"): \(ratio)")
+            }
+            for (row, tint) in [("add", RFTokens.addBackground), ("delete", RFTokens.deleteBackground)] {
+                let ratio = try contrast(color, on: RFTokens.code, tint: tint, dark: dark)
+                #expect(ratio >= 4.5, "\(name) on \(row) row \(dark ? "dark" : "light"): \(ratio)")
+            }
+        }
+    }
+
+    @Test func syntaxRolesMapToTokensAndFallBackToInk() throws {
+        let expected: [SyntaxRole: Color] = [.keyword: RFTokens.syntaxKeyword, .string: RFTokens.syntaxString,
+                                             .function: RFTokens.syntaxFunction, .type: RFTokens.syntaxType,
+                                             .comment: RFTokens.syntaxComment, .plain: RFTokens.ink]
+        for role in SyntaxRole.allCases {
+            for dark in [false, true] {
+                let want = try rgba(try #require(expected[role]), dark: dark)
+                #expect(try rgba(role.color(increaseContrast: false), dark: dark) == want, "\(role)")
+                // Increase Contrast: syntax color off, `ink` only (§4).
+                #expect(try rgba(role.color(increaseContrast: true), dark: dark) == rgba(RFTokens.ink, dark: dark))
+            }
+            #expect(role.isItalic == (role == .comment))
+        }
+    }
+
     /// The charcoal surfaces are neutral (no blue cast against the glass sidebar) and keep their order.
     @Test func darkSurfacesAreNeutralAndOrdered() throws {
         let steps = try [RFTokens.code, RFTokens.work, RFTokens.panel, RFTokens.raise].map { try rgba($0, dark: true) }
