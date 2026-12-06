@@ -62,9 +62,8 @@ public enum RFTokens {
     public enum Metric {
         public static let hairline: CGFloat = 1
         public static let statusDot: CGFloat = 6
-        public static let sidebarWidth: CGFloat = 232
-        public static let middleMinWidth: CGFloat = 240
-        public static let middleWidth: CGFloat = 300
+        /// L5: room for two-line session titles under the project (redesign-a README §5).
+        public static let sidebarWidth: CGFloat = 248
         public static let workMinWidth: CGFloat = 480
         /// Title bar on top of the middle column and the work area.
         public static let columnBarHeight: CGFloat = 44
