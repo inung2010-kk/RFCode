@@ -19,9 +19,22 @@ impl Opener for Counting {
     }
 }
 
+const SHIPPED: &[u8] = include_bytes!("../presets/presets.json");
+
+/// The shipped presets file, once per test process (E13b): a preset connection needs it.
+fn shipped() -> PathBuf {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    let p = std::env::temp_dir().join(format!("rf-conn-presets-{}/presets.json", std::process::id()));
+    ONCE.call_once(|| {
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, SHIPPED).unwrap();
+    });
+    p
+}
+
 fn conns(store: Option<PathBuf>) -> (Rc<Connections>, Rc<Cell<u32>>) {
     let n = Rc::new(Cell::new(0));
-    (Connections::new(Box::new(Counting(n.clone())), store), n)
+    (Connections::with_presets(Box::new(Counting(n.clone())), store, Some(shipped())), n)
 }
 
 fn force_active(c: &Connections, kind: Kind) {
@@ -54,7 +67,7 @@ fn every_locked_path_refuses_before_the_opener() {
 #[test]
 fn an_unlocked_kind_is_built_on_set_and_on_every_turn() {
     let (c, built) = conns(None);
-    let (s, changed) = c.set(Some(json!({"kind": "byok", "params": {"presetId": "p", "model": "m"}})));
+    let (s, changed) = c.set(Some(json!({"kind": "byok", "params": {"presetId": "openai", "model": "m"}})));
     assert!(changed);
     assert_eq!(s, json!({"seq": 1, "kind": "byok", "state": "ready", "model": "m"}));
     assert!(c.picker()().is_ok());
@@ -110,7 +123,7 @@ fn tmp(tag: &str) -> PathBuf {
     d
 }
 
-const BYOK: &str = r#"{"kind":"byok","params":{"presetId":"p","model":"m"}}"#;
+const BYOK: &str = r#"{"kind":"byok","params":{"presetId":"openai","model":"m"}}"#;
 
 /// GUARD3 #69 M1-2: a failed save is `storage_failed`, and a failed disconnect keeps the active connection.
 #[test]
@@ -271,4 +284,87 @@ fn the_engine_opener_builds_only_claude_code_and_its_turn_says_unsupported() {
     }
     let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
     assert!(matches!(rt.block_on(NotWired.open("x")), Err(OpenError::NotWired)));
+}
+
+/// Records what the opener was given.
+#[derive(Default)]
+struct Seen(Rc<RefCell<Vec<Map<String, Value>>>>);
+impl Opener for Seen {
+    fn build(&self, _: &Unlocked, params: &Map<String, Value>) -> Result<Rc<dyn Model>, &'static str> {
+        self.0.borrow_mut().push(params.clone());
+        Ok(Rc::new(Never))
+    }
+}
+
+/// E13b (#82 LOW): a preset is saved as `{presetId, model}`; its address is looked up on every build and
+/// never saved or shown. Unknown ids and a failed integrity check refuse, and a turn or restore reports it.
+#[test]
+fn a_preset_is_kept_by_id_and_its_address_is_looked_up_on_every_build() {
+    let d = tmp("preset");
+    let (path, presets) = (d.join("engine/connection.json"), d.join("presets.json"));
+    std::fs::write(&presets, SHIPPED).unwrap();
+    let seen = Seen::default();
+    let log = seen.0.clone();
+    let c = Connections::with_presets(Box::new(seen), Some(path.clone()), Some(presets.clone()));
+    let set = |id: &str| c.set(Some(json!({"kind": "byok", "params": {"presetId": id, "model": "m"}})));
+    for (id, code) in [("nope", "invalid_params"), ("OpenAI", "invalid_params")] {
+        assert_eq!((set(id).0["code"].as_str(), set(id).1), (Some(code), false), "{id}");
+    }
+    assert!(log.borrow().is_empty() && !path.exists());
+
+    let (s, changed) = set("openai");
+    assert_eq!((s, changed), (json!({"seq": 1, "kind": "byok", "state": "ready", "model": "m"}), true));
+    assert!(c.picker()().is_ok());
+    let want = json!({"baseUrl": "https://api.openai.com/v1", "model": "m"});
+    assert_eq!(log.borrow().iter().map(|m| Value::Object(m.clone())).collect::<Vec<_>>(), [want.clone(), want]);
+    let saved = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(saved, r#"{"kind":"byok","params":{"model":"m","presetId":"openai"}}"#);
+    assert!(!c.list().to_string().contains("https"));
+
+    // The file changes under a running engine: the next turn and the next start refuse; the choice is kept.
+    std::fs::write(&presets, [SHIPPED, b"\n"].concat()).unwrap();
+    assert_eq!(c.picker()().err(), Some("preset_integrity_failed"));
+    assert_eq!(set("openrouter").0["code"], "preset_integrity_failed");
+    let (again, built) =
+        (Connections::with_presets(Box::new(Counting::default()), Some(path.clone()), Some(presets)), 0);
+    assert_eq!((again.status()["code"].as_str(), built), (Some("preset_integrity_failed"), 0));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), saved);
+    // Outside a `.app` there are no presets at all; a direct base URL still works.
+    let bare = Connections::with_presets(Box::new(Counting::default()), None, None);
+    assert_eq!(bare.set(serde_json::from_str(BYOK).ok()).0["code"], "preset_integrity_failed");
+    let direct = json!({"kind": "byok", "params": {"baseUrl": "https://api.example.com/v1", "model": "m"}});
+    assert_eq!(bare.set(Some(direct)).0["state"], "ready");
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+/// #81 LOW-2: `signedIn` comes from `chatgpt/accounts.json` next to the store, and only `signed_in: true`.
+#[test]
+fn signed_in_reads_only_the_accounts_file_flag() {
+    let d = tmp("signed");
+    let (c, _) = conns(Some(d.join("engine/connection.json")));
+    let file = d.join("engine/chatgpt/accounts.json");
+    assert!(!c.chatgpt_signed_in());
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let pad = " ".repeat(MAX_ACCOUNTS_BYTES as usize);
+    for (text, want) in [
+        (r#"{"accounts":[{"local_id":"a","signed_in":false},{"local_id":"b","signed_in":true}]}"#.to_string(), true),
+        (r#"{"accounts":[{"local_id":"a","signed_in":false}]}"#.into(), false),
+        (r#"{"accounts":[{"local_id":"a"}]}"#.into(), false),
+        (r#"{"accounts":[{"signed_in":"true"}]}"#.into(), false),
+        (r#"{"accounts":[]}"#.into(), false),
+        ("not json".into(), false),
+        (format!(r#"{{"accounts":[{{"signed_in":true}}]}}{pad}"#), false),
+    ] {
+        std::fs::write(&file, &text).unwrap();
+        assert_eq!(c.chatgpt_signed_in(), want, "{}", &text[..text.len().min(80)]);
+    }
+    assert!(!conns(None).0.chatgpt_signed_in());
+    // A locked ChatGPT row has no `signedIn`, even when the file says so; other rows never have it.
+    std::fs::write(&file, r#"{"accounts":[{"signed_in":true}]}"#).unwrap();
+    let list = c.list();
+    for row in list["kinds"].as_array().unwrap() {
+        let open = row["kind"] == "codex_app_server" && row["locked"].is_null();
+        assert_eq!(row.get("signedIn").is_some(), open, "{row}");
+    }
+    std::fs::remove_dir_all(&d).unwrap();
 }

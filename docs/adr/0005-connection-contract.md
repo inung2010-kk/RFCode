@@ -37,9 +37,11 @@
 
 | kind | params | 규칙 |
 |---|---|---|
-| `byok` | `{presetId, model}` 또는 `{baseUrl, model}` | 프리셋이면 `baseUrl` 금지(RF-ENGINE-ARCH §3.6). 키는 따로 `_rf/connectKey` |
+| `byok` | `{presetId, model}` 또는 `{baseUrl, model}` | 프리셋이면 `baseUrl` 금지(RF-ENGINE-ARCH §3.6). 키는 따로 `_rf/connectKey`. 프리셋 처리는 아래 E13b |
 | `codex_app_server` | `{localId, model?}` | 로그인된 계정만. 없으면 `error/chatgpt_signin_required` |
 | `claude_code` | `{model?}` | 비밀 없음. 사용자가 터미널에서 로그인한 Claude Code를 탐지(ADR 0002 §5) |
+
+프리셋(E13b, #82 LOW): 저장은 `{presetId, model}` 그대로 하고 주소는 저장하지 않는다. 엔진은 build할 때마다(고르기, 시작 복원, 매 턴) 앱 번들의 `presets.json`을 무결성 확인(E13a) 뒤 읽어 주소를 찾는다. 주소는 Status·응답·저장 파일에 나가지 않는다. 고를 때 모르는 id는 `invalid_params`, 무결성 실패(번들 밖 실행 포함)는 `preset_integrity_failed`로 거절하고 아무것도 바꾸지 않는다. 복원·턴에서 실패하면 같은 코드로 `error`가 되고 저장 값은 남는다. 터미널 `rf-code connect --preset`도 같은 `{presetId, model}`로 고른다.
 
 ### 2.2 엔진 → UI (알림)
 
@@ -50,12 +52,14 @@
 
 ```
 Kind   = { kind, available: bool, locked: null | "release_gate" | "unsupported_platform",
-           label }                     // label: 표시용 짧은 이름, 비밀·경로 없음
+           label,                      // label: 표시용 짧은 이름, 비밀·경로 없음
+           signedIn?: bool }           // codex_app_server 행이 잠기지 않았을 때만
 Status = { seq, kind: null | kind, state: "none" | "ready" | "error",
            code?: string,              // state=error일 때만, §3 목록
            model?: string, account?: string, keyHint?: string }
 ```
 
+- `signedIn`(#81 LOW-2): 활성 여부와 별개로 ChatGPT에 로그인된 계정이 있는지. 엔진 데이터 폴더 `chatgpt/accounts.json`(ADR 0003 §4.2)에 `signed_in: true`인 계정이 하나라도 있으면 true. 그 파일만 보고 키체인·네트워크는 보지 않는다(서버 쪽 폐기는 실제로 쓸 때 `chatgpt_*` 오류로 드러남). 잠긴 행에는 넣지 않고(잠긴 종류의 저장소를 읽지 않음), 다른 행에는 없다. 앱은 없으면 false. 계정 이름·메일·ID·토큰·개수는 넣지 않는다.
 - `account`: codex는 계정 표시 이름(ADR 0003 `label`), 나머지 없음. 메일 주소는 넣지 않는다(화면이 필요하면 `_rf/chatgpt/accounts/list`).
 - `keyHint`: BYOK 키 끝 4자리. 키가 12자 미만이면 없음.
 - `_rf/disconnect`: `byok`는 키체인 항목 삭제, `codex_app_server`는 ADR 0003 §9 로그아웃(원격 폐기 포함)과 같지 **않다** — 끊기는 활성 연결만 내리고 계정 토큰은 남긴다. 토큰 삭제는 `_rf/chatgpt/accounts/signOut`. `claude_code`는 사용자 자격 증명을 건드리지 않는다(ADR 0002 §6).
