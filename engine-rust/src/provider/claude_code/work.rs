@@ -10,6 +10,8 @@ pub const MAX_CASES: usize = 200;
 /// Byte limits of a shown `path` or `command`, and of a test case `name` (ADR 0006 §2).
 pub const MAX_SHOWN_BYTES: usize = 1024;
 pub const MAX_NAME_BYTES: usize = 256;
+/// A provider call id longer than this is not sent (the app keys rows by it; cutting could join two).
+pub const MAX_ID_BYTES: usize = 128;
 
 /// `s` redacted, then cut to `max` bytes on a char boundary. In this order: a cut first could split a
 /// secret so that the part left no longer looks like one.
@@ -33,6 +35,9 @@ fn kind(tool: &str) -> Option<&'static str> {
 
 /// The item when the call starts, `None` for a tool outside ADR 0006 §3.
 pub fn started(id: &str, tool: &str, input: &Value) -> Option<Value> {
+    if id.is_empty() || id.len() > MAX_ID_BYTES {
+        return None;
+    }
     let mut item = Map::new();
     item.insert("id".into(), id.into());
     item.insert("kind".into(), kind(tool)?.into());
@@ -64,9 +69,11 @@ pub fn finished(id: &str, tool: &str, input: &Value, is_error: bool, text: &str)
         }
         "Bash" => {
             if let Some(t) = tests(text) {
-                // A test run that failed still ran: its counts are the result (ADR 0006 §2).
+                // A test run that failed still ran: its counts are the result (ADR 0006 §2). An error with
+                // no failed test (a later build error, `cargo test && false`) stays `failed`, never green.
                 o.insert("kind".into(), "test".into());
-                o.insert("state".into(), "done".into());
+                let explained = matches!(t.counts, Some((_, f)) if f > 0);
+                o.insert("state".into(), if is_error && !explained { "failed" } else { "done" }.into());
                 if let Some((passed, failed)) = t.counts {
                     o.insert("passed".into(), passed.into());
                     o.insert("failed".into(), failed.into());
