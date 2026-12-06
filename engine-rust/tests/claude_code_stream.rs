@@ -4,7 +4,7 @@
 use rf_engine::provider::claude_code::stream::{Decoder, Event as Ev, Ledger, MAX_CARD_BYTES, MAX_LINE_BYTES};
 use rf_engine::provider::claude_code::Code;
 use rf_engine::provider::Delta;
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::sync::Arc;
 
 const SID: &str = "6f1c2a7e-3b4d-4e5f-8a9b-0c1d2e3f4a5b";
@@ -62,9 +62,13 @@ fn replay_text_tools_retry_result_and_unknown_types() {
         text("Hel"),
         text("lo"),
         Ev::Tool { id: "toolu_1".into(), name: "Bash".into(), input: r#"{"command":"ls"}"#.into() },
+        Ev::Work(json!({"id": "toolu_1", "kind": "run", "state": "running", "command": "ls"})),
         Ev::Tool { id: "toolu_2".into(), name: "Read".into(), input: "{}".into() },
+        Ev::Work(json!({"id": "toolu_2", "kind": "read", "state": "running"})),
         Ev::ToolResult { id: "toolu_1".into(), is_error: false, text: "a\nb".into() },
+        Ev::Work(json!({"id": "toolu_1", "kind": "run", "state": "done", "command": "ls"})),
         Ev::ToolResult { id: "toolu_2".into(), is_error: true, text: "no".into() },
+        Ev::Work(json!({"id": "toolu_2", "kind": "read", "state": "failed"})),
         Ev::Retry { attempt: 2, code: Some(Code::RateLimit) },
         Ev::Denied,
         Ev::Delta(Delta::Usage { input: 12, output: 3 }),
@@ -159,7 +163,7 @@ fn limits_and_bad_lines() {
         r#"{{"type":"user","message":{{"content":[{{"type":"tool_result","tool_use_id":"t","content":"{big}"}}]}}}}"#
     );
     let use_t = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t","name":"Bash","input":{}}]}}"#;
-    let Ev::ToolResult { text, .. } = &run(&[&ok, use_t, &tr]).unwrap()[2] else { panic!() };
+    let Ev::ToolResult { text, .. } = &run(&[&ok, use_t, &tr]).unwrap()[3] else { panic!() };
     assert!(text.len() <= MAX_CARD_BYTES && text.len() > MAX_CARD_BYTES - 3 && text.chars().all(|c| c == '가'));
     let tool = |id: &str, name: &str| {
         format!(
