@@ -7,7 +7,7 @@
 
 ## 1. 결정
 
-1. 연결 종류(`kind`)는 3개다: `byok`, `codex_app_server`, `claude_code`. 엔진이 종류 목록·상태·잠금의 **유일한 기준**이다. 앱은 엔진이 준 값만 그린다.
+1. 연결 종류(`kind`)는 4개다: `byok`, `preset`(E13c), `codex_app_server`, `claude_code`. 엔진이 종류 목록·상태·잠금의 **유일한 기준**이다. 앱은 엔진이 준 값만 그린다.
 2. 상태는 3개다: `none`(연결 없음), `ready`(준비됨), `error`(오류, 코드 1개). 엔진 프로세스 자체의 재시작·정지는 지금처럼 앱 쪽 `ConnectionSummary.restarting/stopped`가 맡고 이 계약에 넣지 않는다.
 3. 비밀은 엔진만 가진다. 앱→엔진은 사용자가 입력한 순간 JSON-RPC(stdin) 1회, 엔진→자식 프로세스는 env 1개뿐이다. argv·로그·파일·응답에는 비밀이 없다(§4).
 4. 출시 차단 조건이 열린 종류는 **엔진이 거절**한다(release 빌드에서 앱이 풀 방법 없음). 앱은 잠긴 행을 보여 주기만 한다(§5).
@@ -37,11 +37,16 @@
 
 | kind | params | 규칙 |
 |---|---|---|
-| `byok` | `{presetId, model}` 또는 `{baseUrl, model}` | 프리셋이면 `baseUrl` 금지(RF-ENGINE-ARCH §3.6). 키는 따로 `_rf/connectKey`. 프리셋 처리는 아래 E13b |
+| `byok` | `{baseUrl, model}` | 사용자가 입력한 주소. `presetId` 금지. 키는 따로 `_rf/connectKey` |
+| `preset` | `{presetId, model}` | 동봉 프리셋(RF-ENGINE-ARCH §3.6). `baseUrl` 금지. 처리는 아래 E13b·E13c |
 | `codex_app_server` | `{localId, model?}` | 로그인된 계정만. 없으면 `error/chatgpt_signin_required` |
 | `claude_code` | `{model?}` | 비밀 없음. 사용자가 터미널에서 로그인한 Claude Code를 탐지(ADR 0002 §5) |
 
-프리셋(E13b, #82 LOW): 저장은 `{presetId, model}` 그대로 하고 주소는 저장하지 않는다. 엔진은 build할 때마다(고르기, 시작 복원, 매 턴) 앱 번들의 `presets.json`을 무결성 확인(E13a) 뒤 읽어 주소를 찾는다. 주소는 Status·응답·저장 파일에 나가지 않는다. 고를 때 모르는 id는 `invalid_params`, 무결성 실패(번들 밖 실행 포함)는 `preset_integrity_failed`로 거절하고 아무것도 바꾸지 않는다. 복원·턴에서 실패하면 같은 코드로 `error`가 되고 저장 값은 남는다. 터미널 `rf-code connect --preset`도 같은 `{presetId, model}`로 고른다.
+프리셋(E13b·E13c, #82 LOW): 프리셋은 `byok`와 다른 종류 `preset`이다(E13c). 저장은 `{kind:"preset", params:{presetId, model}}` 그대로 하고 주소는 저장하지 않는다. 엔진은 build할 때마다(고르기, 시작 복원, 매 턴) 앱 번들의 `presets.json`을 무결성 확인(E13a) 뒤 읽어 주소를 찾는다. 주소는 Status·응답·저장 파일에 나가지 않는다. 고를 때 모르는 id는 `invalid_params`, 무결성 실패(번들 밖 실행 포함)는 `preset_integrity_failed`로 거절하고 아무것도 바꾸지 않는다. 복원·턴에서 실패하면 같은 코드로 `error`가 되고 저장 값은 남는다. 터미널 `rf-code connect --preset`도 같은 `preset {presetId, model}`로 고른다.
+
+옛 저장분 이전(E13c): E13b까지는 프리셋이 `{kind:"byok", params:{presetId, model}}`로 저장됐다. 엔진은 시작 복원 때 `byok`이면서 `presetId`만 있고 `baseUrl`이 없는 값을 `preset`으로 읽고, 새 형태로 한 번 다시 쓴다(0600, 원자적 교체). 쓰기에 실패하면 이번 실행은 이전된 값으로 동작하고 다음 시작에 다시 쓴다. `presetId`와 `baseUrl`이 함께 있는 값은 검사에서 거절돼 저장이 지워진다(#74 L1과 같음). 앱이 `_rf/setConnection`에 `byok {presetId}`를 보내면 `invalid_params`다(이전은 저장 파일에만 적용).
+
+키(설계, BYOK 키 구현 E-C2 때 적용): 키체인 항목은 `byok`(사용자 주소)와 `preset`의 `presetId`별로 나눈다. 한 목적지에 준 키가 다른 목적지로 가지 않게 하기 위해서다. `_rf/connectKey`의 `kind`는 `byok`·`preset` 중 지금 고른 종류를 따른다.
 
 ### 2.2 엔진 → UI (알림)
 
@@ -134,6 +139,7 @@ claude_code: ADR 0002 §7의 `claude_code_*` 그대로.
 | `claude_code` | 게이트 1(#57 L1 check_result·end_turn 스트림 연결), 게이트 2(T13 실계정 지문 일치, CEO 승인), 게이트 3(B1 쓰기 경로 검사 병합) | 세 항목 모두 체크 |
 | `codex_app_server` | ADR 0003 §10 대상 조건(소스 공개 / interest form / 1.0 제외 중 CEO 결정) | CEO 결정 (a) 또는 (b) |
 | `byok` | 없음 | — |
+| `preset` | 없음 | — |
 
 - 게이트 문서에 `codex_app_server` 항목이 없다. ATLAS가 ADR 0003 §10을 게이트 문서에 추가하는 것을 제안한다.
 
@@ -179,6 +185,7 @@ claude_code: ADR 0002 §7의 `claude_code_*` 그대로.
 - ADR 0003 §9: `_rfcode/chatgpt/login/start` → `_rf/login {kind:"codex_app_server", localId?}`, 로그인 끝 알림 → `_rf/connection`. 계정 관리(`accounts/list`, `setActive`, `rename`, `signOut`)는 이름공간만 `_rf/chatgpt/`로 바꾼다. `login/cancel`은 `_rf/chatgpt/login/cancel`.
 - RF-ENGINE-ARCH §2.2: 연결 상태 알림을 `_rf/auth`가 아니라 `_rf/connection`으로 둔다. `_rf/auth`·`_rf/accounts`는 U1(RF Code 요금제)용으로 남긴다.
 - 첫 실행 선택지(PRD F1 "2개")는 이 문서에서 3행(잠긴 행 포함)이 된다. 행 수·순서·잠긴 행 표시는 NOVA·PIXEL이 정한다.
+- E13c(#82 LOW): 프리셋을 `byok`에서 떼어 `preset` 종류로 둔다(제목의 "3종"은 연결 방식 3가지 — API 키·ChatGPT·Claude Code — 를 뜻하고, API 키 방식이 `byok`·`preset` 두 kind로 나뉜다). `listConnections.kinds`는 4행이 되고 `preset` 행 label은 `Preset`이다. 앱은 kind 이름으로 행을 찾으므로 기존 화면은 영향이 없다.
 
 ## 9. CEO 결정 필요
 
