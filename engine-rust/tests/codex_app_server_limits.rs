@@ -22,9 +22,13 @@ fn codex() -> Unlocked {
     Unlocked::for_tests(Kind::CodexAppServer)
 }
 
+/// The one time bound of these tests (#114 L2): "at once", against timeouts set to twice or more of it.
+const SOON: Duration = Duration::from_secs(4);
+
+/// `kill(pid, 0)` says ESRCH: no such process (reaped, not a zombie we still hold, not alive).
 fn gone(pid: &str) -> bool {
-    let st = std::process::Command::new("/bin/kill").args(["-0", pid]).stderr(std::process::Stdio::null()).status();
-    !st.unwrap().success()
+    let out = std::process::Command::new("/bin/kill").args(["-0", pid.trim()]).output().unwrap();
+    !out.status.success() && String::from_utf8_lossy(&out.stderr).contains("No such process")
 }
 
 /// (1) A reply of exactly `MAX_LINE_BYTES` (newline included) passes whole; one byte more ends the stream.
@@ -43,7 +47,9 @@ fn the_line_cap_is_exact() {
     let (exe, pin, home) = setup("cap-over", &script);
     let mut p = Proc::spawn(&codex(), &exe, &pin, &home, &Tok, parent_env()).unwrap();
     p.send(&json!({"id": 1, "method": "ping"})).unwrap();
-    assert_eq!(p.recv(Some(Duration::from_secs(20))), Err(Error::Unavailable), "one byte over");
+    let e = p.recv(Some(SOON * 5));
+    assert_eq!(e, Err(Error::Unavailable), "one byte over");
+    assert_eq!(leaks(&format!("{e:?}")), 0);
     assert_eq!(p.recv(Some(Duration::from_secs(1))), Err(Error::Unavailable), "and nothing after it");
 }
 
@@ -55,10 +61,12 @@ fn an_endless_line_is_read_only_up_to_the_cap() {
     let mut p = Proc::spawn(&codex(), &exe, &pin, &home, &Tok, parent_env()).unwrap();
     p.send(&json!({"id": 1, "method": "ping"})).unwrap();
     let t = Instant::now();
-    assert_eq!(p.recv(Some(Duration::from_secs(8))), Err(Error::Unavailable));
-    assert!(t.elapsed() < Duration::from_secs(4), "ended by the cap, not the timeout: {:?}", t.elapsed());
+    let e = p.recv(Some(SOON * 2));
+    assert_eq!(e, Err(Error::Unavailable));
+    assert_eq!(leaks(&format!("{e:?}")), 0);
+    assert!(t.elapsed() < SOON, "ended by the cap, not the timeout: {:?}", t.elapsed());
     let mut wrote = file(&exe, "wrote");
-    while wrote.is_empty() && t.elapsed() < Duration::from_secs(10) {
+    while wrote.is_empty() && t.elapsed() < SOON * 2 {
         std::thread::sleep(Duration::from_millis(20));
         wrote = file(&exe, "wrote");
     }
@@ -78,7 +86,7 @@ fn stderr_flood_turn() {
     }
     let (exe, pin, home) = setup("err-flood", &format!("{HELLO}on turn/start\nerrflood {FLOOD}\n{DELTA}{DONE}"));
     let mut s = AppServer::start(&codex(), &exe, &pin, &home, &Tok, parent_env()).unwrap();
-    s.set_turn_idle_timeout(Duration::from_secs(5));
+    s.set_turn_idle_timeout(SOON);
     let th = s.thread_start("gpt-test", &home).unwrap();
     let mut events = Vec::new();
     let r = s.turn(&th, "hi", &mut |d| events.push(format!("{d:?}")));
@@ -107,25 +115,34 @@ fn a_stderr_flood_neither_blocks_nor_leaks() {
 }
 
 /// (3) The child exits after `turn/started` with no `turn/completed`: the turn ends `Unavailable` at once
-/// (not at the idle timeout), the session stays broken, and after shutdown no process is left.
+/// (not at the idle timeout), the session is marked broken (the next turn fails before a byte is sent, #114 L1),
+/// and after shutdown the leader and a grandchild that ignores SIGTERM are both gone (ESRCH).
 #[test]
 fn a_child_that_dies_mid_turn_ends_the_turn_and_leaves_nothing() {
-    let script = format!("{HELLO}on turn/start\npid\nkid\n{STARTED}{DELTA}exit\n");
+    let script = format!("{HELLO}on turn/start\npid\nkidhard\ntap\n{STARTED}{DELTA}exit\n");
     let (exe, pin, home) = setup("mid-exit", &script);
     let _guard = KidGuard(exe.clone());
     let mut s = AppServer::start(&codex(), &exe, &pin, &home, &Tok, parent_env()).unwrap();
-    s.set_turn_idle_timeout(Duration::from_secs(10));
+    s.set_turn_idle_timeout(SOON * 3);
     let th = s.thread_start("gpt-test", &home).unwrap();
     let (mut text, t) = (Vec::new(), Instant::now());
-    let r = s.turn(&th, "hi", &mut |d| text.push(format!("{d:?}")));
-    assert_eq!(r, Err(Error::Unavailable));
-    assert!(t.elapsed() < Duration::from_secs(5), "ended by the exit, not the idle timeout: {:?}", t.elapsed());
+    let e = s.turn(&th, "hi", &mut |d| text.push(format!("{d:?}")));
+    assert_eq!(e, Err(Error::Unavailable));
+    assert_eq!(leaks(&format!("{e:?}")), 0);
+    assert!(t.elapsed() < SOON, "ended by the exit, not the idle timeout: {:?}", t.elapsed());
     assert_eq!(text.len(), 1, "the delta before the exit only");
-    assert_eq!(s.thread_start("gpt-test", &home), Err(Error::Unavailable), "broken, no new request");
+    let t = Instant::now();
+    assert_eq!(s.turn(&th, "again", &mut |_| panic!("no event")), Err(Error::Unavailable));
+    assert!(t.elapsed() < SOON, "the next turn fails at once: {:?}", t.elapsed());
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(file(&exe, "tap"), "", "nothing more was written to the dead child");
     s.shutdown();
     let (leader, kid) = (file(&exe, "pid"), file(&exe, "kid"));
     assert!(!leader.is_empty() && !kid.is_empty());
-    std::thread::sleep(Duration::from_millis(300)); // launchd reaps the orphan
+    let t = Instant::now();
+    while !(gone(&leader) && gone(&kid)) && t.elapsed() < SOON {
+        std::thread::sleep(Duration::from_millis(50)); // launchd reaps the orphaned grandchild
+    }
     assert!(gone(&leader), "the leader is reaped");
-    assert!(gone(&kid), "the grandchild is killed with the group");
+    assert!(gone(&kid), "the grandchild that ignores SIGTERM is killed with the group");
 }

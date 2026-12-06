@@ -5,7 +5,8 @@
 //! `<exe>.env`, every line we write to `<exe>.in`. Limits: `line <n>` writes one JSON reply of exactly n bytes
 //! (newline included), `flood <n>` up to n bytes with no newline (bytes written before the pipe broke go to
 //! `<exe>.wrote`), `errflood <n>` n bytes of `ACCESS_TOKEN` lines to stderr (`<exe>.errwrote`), `pid` writes
-//! its own pid to `<exe>.pid`, `exit` exits at once.
+//! its own pid to `<exe>.pid`, `exit` exits at once, `tap` starts a grandchild that copies what we write
+//! after that to `<exe>.tap` (it holds our stdin, so writes still land once we are gone).
 #![allow(dead_code)]
 
 use sha2::{Digest, Sha256};
@@ -39,6 +40,9 @@ fn main() {
                 let sh = format!("{trap}exec /bin/sleep 300");
                 let k = std::process::Command::new("/bin/sh").args(["-c", &sh]).stdout(std::process::Stdio::null()).spawn().unwrap();
                 std::fs::write(p("kid"), k.id().to_string()).unwrap();
+            } else if on && s == "tap" {
+                let sh = format!("exec /bin/cat > '{}'", p("tap"));
+                std::process::Command::new("/bin/sh").args(["-c", &sh]).stdout(std::process::Stdio::null()).spawn().unwrap();
             } else if on && s == "pid" {
                 std::fs::write(p("pid"), std::process::id().to_string()).unwrap();
             } else if on && s == "exit" {
@@ -88,13 +92,19 @@ impl rf_engine::provider::codex_app_server::AccessToken for Tok {
 fn mock_bin() -> &'static Path {
     static BIN: OnceLock<PathBuf> = OnceLock::new();
     BIN.get_or_init(|| {
-        let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("mock-codex-src");
+        // Built in a directory of this process's own, then renamed into place whole: test binaries and the
+        // child test processes they start (#114 M1) never write, build or copy one file at the same time.
+        let tmp = Path::new(env!("CARGO_TARGET_TMPDIR"));
+        let dir = tmp.join(format!("mock-codex-src-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("mock.rs"), MOCK).unwrap();
         let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".into());
         let ok = std::process::Command::new(rustc).args(["-O", "-o", "mock", "mock.rs"]).current_dir(&dir).status();
         assert!(ok.unwrap().success());
-        dir.join("mock")
+        let bin = tmp.join(format!("mock-codex-{}", std::process::id()));
+        fs::rename(dir.join("mock"), &bin).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+        bin
     })
 }
 
