@@ -1,0 +1,80 @@
+//! ADR 0006 §4/§5: what the app is shown of a path, a command or a test name carries no key or token.
+//! Every value here is synthetic.
+
+use rf_engine::redact::{redact, MASK};
+
+const SECRETS: &[&str] = &[
+    "sk-ant-api03-FAKEfakeFAKEfake0123",
+    "sk-proj-0000fake0000fake0000",
+    "ghp_FAKE0123456789abcdefFAKE",
+    "github_pat_11FAKE0000000000",
+    "xoxb-0000-1111-fakefakefake",
+    "AKIAFAKEFAKEFAKE0000",
+    "AIzaFAKE-fake_FAKE-0000fake",
+    "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.fake",
+    "0123456789abcdef0123456789abcdef01234567",
+    "Zm9vYmFyZm9vYmFyZm9vYmFyZm9vYmFy0000",
+];
+
+fn clean(shown: &str, secret: &str) {
+    let out = redact(shown);
+    assert!(!out.contains(secret), "{secret:?} left in {out:?}");
+    assert!(out.contains(MASK), "{out:?}");
+}
+
+#[test]
+fn known_formats_and_long_runs_are_masked_in_every_place() {
+    for s in SECRETS {
+        clean(s, s);
+        clean(&format!("curl -s https://api.test/v1 -d '{s}'"), s);
+        clean(&format!("/work/keys/{s}/config.json"), s);
+        clean(&format!("tests::login_with_{s}"), s);
+        clean(&format!("tests::login({s})"), s);
+    }
+}
+
+#[test]
+fn values_of_secret_names_are_masked() {
+    let v = "hunter2pass";
+    for shown in [
+        format!("OPENAI_API_KEY={v} cargo run"),
+        format!("env GH_TOKEN={v} gh pr list"),
+        format!("tool --api-key {v} --verbose"),
+        format!("tool --api-key={v}"),
+        format!("tool --password {v}"),
+        format!("curl -H 'Authorization: Bearer {v}' https://api.test"),
+        format!("curl -H \"X-Api-Key: {v}\" https://api.test"),
+        format!("curl 'https://api.test/x?a=1&access_token={v}&b=2'"),
+        format!("git clone https://user:{v}@git.test/repo.git"),
+        format!("/tmp/run?secret={v}"),
+        format!("mysql --user=root --password={v} db"),
+    ] {
+        clean(&shown, v);
+    }
+}
+
+#[test]
+fn the_rest_stays_as_it_was() {
+    let out = redact("curl -H 'Authorization: Bearer abc123def' 'https://api.test/x?a=1&token=t0k&b=2'");
+    assert_eq!(out, format!("curl -H 'Authorization: {MASK} {MASK}' 'https://api.test/x?a=1&token={MASK}&b=2'"));
+    for plain in [
+        "cargo test --test cli -- --exact stdio_main",
+        "src/provider/claude_code/stream.rs",
+        "Sources/RFCodeUI/Thread/WorkTable.swift",
+        "/work/project/src/tokenizer.rs src/main.rs",
+        "tests::keychain_reads_nothing",
+        "git log --oneline -5 && ls -la",
+        "npm test -- --runInBand",
+        "RUST_LOG=debug cargo run",
+        "",
+        "  spaced  out  ",
+        "한글 경로/파일.txt",
+        "d41d8cd98f00b204e9800998ecf8427e.txt",
+        "RFCodeUITests.testMigrationOfPresetsSavedIn2026Builds",
+        "testMigrationOfPresetsSavedIn2026Builds",
+        "tests::e17b_preset_by_id_is_saved_without_its_address_v2",
+        "disk-usage-of-the-whole-task-runner",
+    ] {
+        assert_eq!(redact(plain), plain);
+    }
+}
