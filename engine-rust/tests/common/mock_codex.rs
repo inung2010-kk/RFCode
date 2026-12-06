@@ -2,7 +2,10 @@
 //! Codex or calls OpenAI. `<exe>.script` drives it: `on <method>` (or `on reply` for our answers)
 //! starts a block, `> <json>` writes a line with `{ID}` set to the incoming id, `hang` sleeps 30 s, `nap` 0.3 s,
 //! `kid` starts a grandchild `sleep 300` (`kidhard`: one that ignores SIGTERM) and writes its pid to `<exe>.kid`. Argv and env go to
-//! `<exe>.env`, every line we write to `<exe>.in`.
+//! `<exe>.env`, every line we write to `<exe>.in`. Limits: `line <n>` writes one JSON reply of exactly n bytes
+//! (newline included), `flood <n>` up to n bytes with no newline (bytes written before the pipe broke go to
+//! `<exe>.wrote`), `errflood <n>` n bytes of `ACCESS_TOKEN` lines to stderr (`<exe>.errwrote`), `pid` writes
+//! its own pid to `<exe>.pid`, `exit` exits at once.
 #![allow(dead_code)]
 
 use sha2::{Digest, Sha256};
@@ -36,6 +39,29 @@ fn main() {
                 let sh = format!("{trap}exec /bin/sleep 300");
                 let k = std::process::Command::new("/bin/sh").args(["-c", &sh]).stdout(std::process::Stdio::null()).spawn().unwrap();
                 std::fs::write(p("kid"), k.id().to_string()).unwrap();
+            } else if on && s == "pid" {
+                std::fs::write(p("pid"), std::process::id().to_string()).unwrap();
+            } else if on && s == "exit" {
+                std::process::exit(0);
+            } else if let (true, Some(n)) = (on, s.strip_prefix("line ")) {
+                let (head, tail) = (format!("{{\"id\":{id},\"result\":{{\"pad\":\""), "\"}}\n");
+                let pad = n.parse::<usize>().unwrap() - head.len() - tail.len();
+                out.write_all(format!("{head}{}{tail}", "a".repeat(pad)).as_bytes()).unwrap();
+                out.flush().unwrap();
+            } else if let (true, Some(n)) = (on, s.strip_prefix("flood ")) {
+                let (n, chunk, mut w) = (n.parse::<usize>().unwrap(), [b'a'; 1 << 16], 0);
+                while w < n && out.write_all(&chunk).and_then(|_| out.flush()).is_ok() {
+                    w += chunk.len();
+                }
+                std::fs::write(p("wrote"), w.to_string()).unwrap();
+            } else if let (true, Some(n)) = (on, s.strip_prefix("errflood ")) {
+                let t = format!("{}\n", std::env::var("ACCESS_TOKEN").unwrap_or_default()).repeat(1000);
+                let (n, mut w, mut err) = (n.parse::<usize>().unwrap(), 0, std::io::stderr());
+                while w < n {
+                    err.write_all(t.as_bytes()).unwrap();
+                    w += t.len();
+                }
+                std::fs::write(p("errwrote"), w.to_string()).unwrap();
             } else if on && s == "nap" {
                 std::thread::sleep(std::time::Duration::from_millis(300));
             } else if on && s == "hang" {
