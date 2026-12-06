@@ -14,7 +14,8 @@ import Testing
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path
         defer { try? FileManager.default.removeItem(atPath: dir) }
         let script = """
-        set -e; A="\(dir)/RF Code.app"; mkdir -p "$A/Contents/MacOS" "$A/Contents/Helpers"
+        set -e; A="\(dir)/RF Code.app"; mkdir -p "$A/Contents/MacOS" "$A/Contents/Helpers" "$A/Contents/Resources"
+        cp ../../engine-rust/presets/presets.json "$A/Contents/Resources/presets.json"
         sed -e 's|__APP_NAME__|RF Code|g; s|__BUNDLE_ID__|roadfinancial.co.kr.rfcode|g; s|__VERSION__|0|g; s|__BUILD__|0|g; s|__EXECUTABLE__|RFCode|g' \
             packaging/Info.json > "$A/Contents/Info.plist"; plutil -convert xml1 "$A/Contents/Info.plist"
         cp /usr/bin/true "$A/Contents/MacOS/RFCode"
@@ -98,6 +99,18 @@ import Testing
         #expect(try verify(engineEntitlements: extra.path).hasPrefix("verify-bundle: engine entitlements: com.apple.security.cs.allow-jit com.apple"))
         #expect(try verify(#"codesign -f -o runtime -s - --entitlements packaging/rf-engine.entitlements "$A" 2>/dev/null"#)
             == "verify-bundle: app entitlements: com.apple.security.cs.allow-jit")
+    }
+
+    /// #80 LOW-2 / #76 LOW-2: Resources/presets.json must equal the source; no rf-code in the bundle. Each case re-signs
+    /// the app after the change so the presets/name check itself fires (not the seal check).
+    @Test func presetsAndExecutableNameAreChecked() throws {
+        let resign = #"; codesign -f -o runtime -s - --entitlements packaging/RFCode.entitlements "$A" 2>/dev/null"#
+        let r = #""$A/Contents/Resources/presets.json""#
+        #expect(try verify("rm \(r)" + resign).hasPrefix("verify-bundle: presets.json missing"))
+        #expect(try verify("echo ' ' >> \(r)" + resign).hasPrefix("verify-bundle: presets.json differs"))
+        #expect(try verify(": > \(r)" + resign).hasPrefix("verify-bundle: presets.json differs"))
+        #expect(try verify("rm \(r); ln -s ../../../engine-rust/presets/presets.json \(r)").hasPrefix("verify-bundle: symlink in bundle"))
+        #expect(try verify(#"touch "$A/Contents/Resources/rf-code""# + resign).hasPrefix("verify-bundle: rf-code inside the bundle"))
     }
 
     /// GUARD (다): nothing extra in Helpers or MacOS, no symlinks anywhere.

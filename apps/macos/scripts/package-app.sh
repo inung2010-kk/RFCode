@@ -58,7 +58,9 @@ xcrun xcstringstool compile Resources/Localizable.xcstrings --output-directory "
 # Approved OpenAI Blossom marks for "Continue with ChatGPT", copied unmodified (SPEC-r2 §2).
 cp Resources/Brand/OAI_OpenAI-Blossom_Black.svg Resources/Brand/OAI_OpenAI-Blossom_White.svg "$APP/Contents/Resources/"
 
-# presets.json + SHA-256 check: added when the engine ships presets (method to be fixed with FORGE).
+# presets.json: the engine reads Contents/Resources/presets.json by its own realpath and checks it against the
+# hash it embeds (presets.rs). Copied unmodified; verify-bundle.sh and tools/check-release.sh compare SHA-256.
+cp "$ROOT/../../engine-rust/presets/presets.json" "$APP/Contents/Resources/presets.json"
 
 # The only codesign call in this script (verify-bundle.sh --lint enforces it). Refuses --deep:
 # it would replace the engine's entitlements with the app's.

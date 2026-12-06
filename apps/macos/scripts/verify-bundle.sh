@@ -65,6 +65,11 @@ done
 # Nothing extra: Helpers = rf-engine, MacOS = the executable, no symlinks anywhere.
 [[ "$(ls -A "$APP/Contents/Helpers")" == "rf-engine" ]] || fail "unexpected file in Helpers: $(ls -A "$APP/Contents/Helpers" | tr '\n' ' ')"
 [[ "$(ls -A "$APP/Contents/MacOS")" == "$(basename "$EXE")" ]] || fail "unexpected file in MacOS: $(ls -A "$APP/Contents/MacOS" | tr '\n' ' ')"
+# presets.json is byte-identical to the source; the executable name rf-code never appears in the bundle (#76 LOW-2).
+SRC_PRESETS="$(dirname "$0")/../../../engine-rust/presets/presets.json"
+[[ -f "$APP/Contents/Resources/presets.json" && ! -L "$APP/Contents/Resources/presets.json" ]] || fail "presets.json missing from Resources"
+[[ "$(shasum -a 256 < "$APP/Contents/Resources/presets.json")" == "$(shasum -a 256 < "$SRC_PRESETS")" ]] || fail "presets.json differs from engine-rust/presets/presets.json"
+[[ -z "$(find "$APP" -iname 'rf-code*')" ]] || fail "rf-code inside the bundle: $(find "$APP" -iname 'rf-code*' | head -1)"
 codesign --verify --strict --deep "$APP" 2>&1 || fail "nested signatures"
 lint "$(dirname "$0")/package-app.sh"
 echo "verify-bundle: ok"
