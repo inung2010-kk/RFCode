@@ -49,8 +49,8 @@ WorkItem = { id: string,                          // 공급자의 도구 호출 
 
 표시용 필터다. 비밀 보관을 막는 장치가 아니며, 모자라게 거르기보다 많이 거르는 쪽을 택한다. 걸린 부분은 `[redacted]`로 바꾸고 나머지(구분자 포함)는 그대로 둔다.
 
-- 이름이 비밀인 값: `KEY`·`TOKEN`·`SECRET`·`PASSWORD`·`PASSWD`·`AUTHORIZATION`·`BEARER`·`CREDENTIAL`·`COOKIE`를 (대소문자 무시) 포함하는 이름의 `NAME=v`, `NAME="v"`, `NAME= v`, `--name v`, `--name=v`, `name: v`, `name:v`, JSON `"name": "v"`, 쿼리·조각 `?token=v&...`, `#token=v`. 이름이 `=`·`:`로 끝나거나 단독 `:`·`=`가 사이에 있어도 다음 낱말을 가린다. 이름 뒤에 남은 셸 따옴표(`TOKEN=$'v'`, `TOKEN=\"v\"`, `\"api_key\": \"v\"`)도 같다. 인증 방식 낱말(`Basic`·`Bearer`·`Digest`·`Token`) 뒤의 낱말도 가린다(`Authorization: Basic v`). 비밀 이름 바로 뒤의 중첩 객체(`{"token": {"value": "v"}}`)는 그 안의 첫 값을 가린다.
-- 비밀 플래그: 낱말 `AUTH`·`PASS`·`PWD`·`PW`를 가진 긴 플래그(`--auth v`, `--pass v`, `--pwd=v`, `--pass-in v`)의 값. `-u`·`--user`·`--proxy-user`·`-U` 뒤 `user:pass`의 `pass`.
+- 이름이 비밀인 값: `KEY`·`TOKEN`·`SECRET`·`PASSWORD`·`PASSWD`·`AUTHORIZATION`·`BEARER`·`CREDENTIAL`·`COOKIE`를 (대소문자 무시) 포함하는 이름의 `NAME=v`, `NAME="v"`, `NAME= v`, `--name v`, `--name=v`, `name: v`, `name:v`, JSON `"name": "v"`, 쿼리·조각 `?token=v&...`, `#token=v`. 이름이 `=`·`:`로 끝나거나 단독 `:`·`=`가 사이에 있어도 다음 낱말을 가린다. 이름 뒤에 남은 셸 따옴표(`TOKEN=$'v'`, `TOKEN=\"v\"`, `\"api_key\": \"v\"`)도 같다. 인증 방식 낱말(`Basic`·`Bearer`·`Digest`·`Token`) 뒤의 낱말도 가린다(`Authorization: Basic v`). 비밀 이름 바로 뒤의 중첩 객체(`{"token": {"value": "v"}}`)는 그 안의 첫 값을 가린다. 키로 보는 것은 `{` 바로 뒤 낱말뿐이다(`password v : x`, `{"token": "v":1}`의 `v`는 가린다). 가린 낱말이 다시 비밀 이름이면 다음 낱말도 가린다(`--api-key KEY v`).
+- 비밀 플래그: 낱말 `AUTH`·`PASS`·`PWD`·`PW`를 가진 긴 플래그(`--auth v`, `--pass v`, `--pwd=v`, `--pass-in v`)의 값. `-u`·`--user`·`--proxy-user`·`-U` 뒤(또는 `--user=`) `user:pass`의 `pass`.
 - 처리 시간은 입력 길이에 비례한다(1 MiB 입력 1초 안, 시험으로 확인).
 - 알려진 형식: `sk-`, `ghp_`, `github_pat_`, `xoxb-`, `AKIA`, `AIza`, `eyJ`(JWT) 등 접두사로 시작하는 12자 이상 낱말.
 - 긴 덩어리: 32자 이상이며 영문·숫자가 섞이고 `/`·`.`이 없는 낱말(16진 키, base64). 경로와 파일 이름은 `/`·`.` 때문에 걸리지 않는다.
@@ -70,7 +70,8 @@ WorkItem = { id: string,                          // 공급자의 도구 호출 
 ## 7. 위험·미확인
 
 - 거르기는 형식 기반이라 짧고 평범하게 생긴 비밀(예: 8자 비밀번호를 위치 인자로 넘긴 경우)은 놓칠 수 있다. 출력 본문을 보내지 않는 것이 1차 방어다.
-- 다음 형태는 가리지 못한다(LOW, 표시 1 KiB·출력 본문 미전송으로 완화). 짧은 플래그 `-p v`·`-p<pw>`·`-k v`·`-N v`: 도구마다 뜻이 달라(`cargo test -p 패키지`) 가리면 평범한 명령이 망가진다. 중첩 객체가 두 단계 이상이고 비밀 이름이 바깥에만 있는 경우(`{"auth": {"a": {"b": "v"}}}`의 `"v"`는 이름 `auth`가 `AUTH` 낱말 규칙에 걸리지 않음). 위치 인자로만 넘긴 짧은 비밀.
+- 다음 형태는 가리지 못한다(LOW, 표시 1 KiB·출력 본문 미전송으로 완화). 짧은 플래그 `-p v`·`-p<pw>`·`-k v`·`-N v`: 도구마다 뜻이 달라(`cargo test -p 패키지`) 가리면 평범한 명령이 망가진다. 중첩 객체가 두 단계 이상이고 비밀 이름이 바깥에만 있는 경우(`{"auth": {"a": {"b": "v"}}}`의 `"v"`는 이름 `auth`가 `AUTH` 낱말 규칙에 걸리지 않음). 위치 인자로만 넘긴 짧은 비밀. `-u admin: v`(콜론 뒤 공백). `--token --x v`처럼 비밀 플래그 바로 뒤에 다른 플래그가 오는 경우.
+- 과잉 마스킹(표시만 영향, 안전한 쪽): `-u`는 명령을 가리지 않으므로 `docker run -u 1000:1000`, `chown -u root:wheel`의 `:` 뒤도 가린다. `--pass-through`, `--pw-check`처럼 `PASS`·`PW` 낱말을 가진 플래그의 값도 가린다.
 - `redact`는 입력의 앞 64 KiB만 읽고 돌려준다(시간·메모리 상한). URL 사용자 정보는 재귀 없이 반복문으로 처리해 입력이 스택을 키우지 않는다.
 - 시험 요약 형식은 도구 버전마다 다를 수 있다. 읽지 못하면 개수 없이 보낸다(틀린 숫자보다 낫다).
 
@@ -87,6 +88,7 @@ WorkItem = { id: string,                          // 공급자의 도구 호출 
   3. `_rf/work`는 같은 도구의 `session/update`(tool_call 카드) **바로 뒤**에 간다. 두 알림을 묶는 키는 없다(카드와 행은 따로 그린다).
   4. `seq`는 엔진 프로세스 안에서 늘어나기만 한다. 앱은 같은 `(sessionId, id)`에서 이미 받은 것 이하의 `seq`를 버린다. 엔진이 다시 시작하면 그 대화의 진행 중 행은 `failed`로 그린다.
   5. 끝 알림 없이 그 대화의 `session/prompt` 응답(어떤 `stopReason`이든)이나 오류가 오면 남은 `running` 행은 `failed`로 그린다.
+- 위 순서 2·3·4(`seq` 단조 증가, `session/update` 바로 뒤)는 내보내는 Opener PR이 지킬 약속이며 그 PR의 시험으로 확인한다. 지금 코드에서 근거는 디코더가 같은 블록에서 `Tool`/`ToolResult` 다음에 `Work`를 낸다는 것까지다.
 - 상한(엔진이 지킨다, 앱은 넘는 값을 받으면 잘라 그린다)
 
 | 필드 | 상한 |
@@ -97,7 +99,7 @@ WorkItem = { id: string,                          // 공급자의 도구 호출 
 | 알림 한 줄 | 전송 상한 8 MiB(`Limits.maxLineBytes`) 안. 위 상한으로 실제로는 약 60 KiB 이하 |
 
 - 개수: `passed`·`failed`는 **전체** 개수이고 `cases`는 앞 200개까지만 담긴다. 앱의 `TestRunModel`은 지금 개수를 `cases`에서 세므로, 200개를 넘는 실행이나 이름을 읽지 못한 실행(개수만 있음)을 위해 개수를 따로 받도록 바꿔야 한다. `passed`·`failed`가 없으면 개수를 모르는 것이다("No tests ran"과 다르다).
-- 비밀값: 엔진이 내보내기 전에 모든 문자열 필드를 `redact`한다(§4). 가려진 자리는 정확히 `[redacted]`다. 앱은 이 문자열을 다시 거르지 않아도 되며, 로그에 남길 때는 기존 `Redacted` 규칙을 따른다. 출력 본문은 오지 않는다.
+- 비밀값: 엔진이 내보내기 전에 `path`·`command`·`cases[].name`을 `redact`한다(§4). `id`는 공급자가 만든 도구 id라 거르지 않는다. 가려진 자리는 정확히 `[redacted]`다. 앱은 이 문자열을 다시 거르지 않아도 되며, 로그에 남길 때는 기존 `Redacted` 규칙을 따른다. 출력 본문은 오지 않는다.
 - 앱 모델과 다른 점(SWIFT가 정할 것)
   - `WorkItem.id`는 지금 `Int`다. 엔진 `id`는 문자열이므로 `(sessionId, id)`를 키로 쓴다.
   - `WorkItem.Action`은 `read`·`edited`만 있다. `run` 행을 표에 넣을지는 화면 결정(PIXEL)이고, 넣지 않으면 `run` 항목은 버리고 `test`로 바뀐 항목만 `TestRun` 칸으로 보낸다.

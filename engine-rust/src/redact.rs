@@ -40,6 +40,13 @@ const USER_FLAGS: &[&str] = &["-u", "--user", "--proxy-user", "-U"];
 /// Auth schemes after a secret name: the word after them is the secret (`Authorization: Basic v`).
 const SCHEMES: &[&str] = &["BASIC", "BEARER", "DIGEST", "TOKEN"];
 
+/// `--user=admin:pw` → `Some("--user=admin")`: the part before the password.
+fn user_eq(w: &str) -> Option<&str> {
+    let (flag, v) = w.split_once('=')?;
+    let c = v.find(':')?;
+    (USER_FLAGS.contains(&flag) && c + 1 < v.len()).then(|| &w[..flag.len() + 1 + c])
+}
+
 fn separator(c: char) -> bool {
     c.is_whitespace() || "'\"`,;()[]{}<>|".contains(c)
 }
@@ -190,7 +197,8 @@ pub fn redact(s: &str) -> String {
     let mut rest = s;
     while !rest.is_empty() {
         let sep = rest.find(|c: char| !separator(c)).unwrap_or(rest.len());
-        out.push_str(&rest[..sep]);
+        let lead = &rest[..sep];
+        out.push_str(lead);
         rest = &rest[sep..];
         let end = rest.find(separator).unwrap_or(rest.len());
         if end == 0 {
@@ -199,12 +207,18 @@ pub fn redact(s: &str) -> String {
         let w = &rest[..end];
         rest = &rest[end..];
         // A key of an object that is itself the value of a secret name: `{"token": {"value": "v"}}`.
-        let is_key = rest.trim_start_matches(separator).starts_with(':');
+        // Only right after `{`: `password v : x` and `{"token": "v":1}` still mask `v`.
+        let is_key = lead.contains('{') && rest.trim_start_matches(separator).starts_with(':');
         if w == ":" || w == "=" || w.trim_matches(['$', '\\']).is_empty() || (after_name && is_key) {
             out.push_str(w);
         } else if after_name && !w.starts_with('-') {
             out.push_str(MASK);
-            after_name = SCHEMES.iter().any(|x| w.eq_ignore_ascii_case(x));
+            after_name = SCHEMES.iter().any(|x| w.eq_ignore_ascii_case(x)) || names_next(w);
+        } else if let Some(user) = user_eq(w) {
+            out.push_str(user);
+            out.push(':');
+            out.push_str(MASK);
+            after_name = false;
         } else if after_user && !w.starts_with('-') && w.contains(':') {
             out.push_str(&word(&w[..w.find(':').unwrap_or(0)]));
             out.push(':');
