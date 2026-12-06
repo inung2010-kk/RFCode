@@ -1,6 +1,6 @@
 //! E17a terminal mode (RF-ENGINE-ARCH §3.3, §3.6). Fakes only: a fake model, temp HOMEs, no network.
 
-use rf_engine::cli::{main as cli, Term, EXIT_FAILED, EXIT_OK, EXIT_REFUSED, EXIT_USAGE};
+use rf_engine::cli::{main as cli, stdio_main, Term, EXIT_FAILED, EXIT_OK, EXIT_REFUSED, EXIT_USAGE};
 use rf_engine::connection::{Connections, Opener, Unlocked};
 use rf_engine::prompt::{Model, Opening};
 use serde_json::{Map, Value};
@@ -45,11 +45,11 @@ fn go_with(
     presets: Option<&std::path::Path>,
 ) -> (i32, String, String, Vec<String>) {
     let fake = Rc::new(Fake(RefCell::default(), RefCell::default()));
-    let own = Connections::new(Box::new(FakeOpener(fake.clone())), None);
+    let own = Connections::with_presets(Box::new(FakeOpener(fake.clone())), None, presets.map(Into::into));
     let (c, fake) = c.unwrap_or((&own, &fake));
     let (mut input, mut out, mut err) = (stdin.as_bytes(), vec![], vec![]);
     let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
-    let code = cli(&args, c, Term { input: &mut input, out: &mut out, err: &mut err, tty, out_tty: tty, presets });
+    let code = cli(&args, c, Term { input: &mut input, out: &mut out, err: &mut err, tty, out_tty: tty });
     let seen = fake.0.borrow().clone();
     (code, String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap(), seen)
 }
@@ -238,6 +238,23 @@ fn the_binary_reads_presets_from_its_own_bundle() {
     let preset = || run_exe(&exe, &["connect", "--preset", "openai", "--model", "m"], &home.0);
     // Past the integrity check, up to the (unwired) opener.
     assert_eq!(String::from_utf8_lossy(&preset().stderr), "rf-code: not connected (unsupported)\n");
+    // #82 L1: by realpath. An `rf-code` link outside the bundle (#76 L2) reaches the bundle's file...
+    let link = home.0.join("bin/rf-code");
+    std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&exe, &link).unwrap();
+    let o = run_exe(&link, &["connect", "--preset", "openai", "--model", "m"], &home.0);
+    assert_eq!(String::from_utf8_lossy(&o.stderr), "rf-code: not connected (unsupported)\n", "link outside");
+    // ...and a bundle whose `rf-engine` is a link to an engine outside any bundle has no presets.
+    let loose = home.0.join("loose/rf-engine");
+    std::fs::create_dir_all(loose.parent().unwrap()).unwrap();
+    std::fs::copy(&exe, &loose).unwrap();
+    let y = home.0.join("Y.app/Contents");
+    std::fs::create_dir_all(y.join("Helpers")).unwrap();
+    std::fs::create_dir_all(y.join("Resources")).unwrap();
+    std::fs::copy(SHIPPED, y.join("Resources/presets.json")).unwrap();
+    std::os::unix::fs::symlink(&loose, y.join("Helpers/rf-engine")).unwrap();
+    let o = run_exe(&y.join("Helpers/rf-engine"), &["connect", "--preset", "openai", "--model", "m"], &home.0);
+    assert_eq!(String::from_utf8_lossy(&o.stderr), "rf-code: preset_integrity_failed\n", "link inside");
     std::fs::write(app.join("Resources/presets.json"), b"{}").unwrap();
     assert_eq!(String::from_utf8_lossy(&preset().stderr), "rf-code: preset_integrity_failed\n");
 }
@@ -276,4 +293,34 @@ fn run_exe(exe: &std::path::Path, args: &[&str], home: &std::path::Path) -> std:
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     child.wait_with_output().unwrap()
+}
+
+/// #78 L1, #82 L2: `stdio_main` (what main.rs runs) asks stdout itself. This test runs again as a child
+/// under `script`, so stdout is a pseudo-terminal (no window); an answer trying OSC 52 comes out replaced.
+#[test]
+fn stdio_main_cleans_answers_on_a_terminal_stdout() {
+    if std::env::var_os("RF_CLI_PTY_CHILD").is_some() {
+        let fake = Rc::new(Fake(RefCell::default(), RefCell::default()));
+        let c = Connections::with_presets(Box::new(FakeOpener(fake)), None, None);
+        let set = rf_engine::cli::main(
+            &["connect".into(), "--base-url".into(), "https://api.test".into(), "--model".into(), "m".into()],
+            &c,
+            Term { input: &mut &b""[..], out: &mut vec![], err: &mut vec![], tty: false, out_tty: false },
+        );
+        assert_eq!(set, EXIT_OK);
+        std::process::exit(stdio_main(&["run".into(), "esc".into()], &c));
+    }
+    // Under `script` stdin and stderr are the terminal too; only the piped run's stdout is not.
+    let under_pty = |pipe: &str| {
+        let mut c = Command::new("/usr/bin/script");
+        let me = std::env::current_exe().unwrap();
+        c.args(["-q", "/dev/null", "/bin/sh", "-c", &format!("\"$0\" --exact $1 {pipe}")]).arg(me);
+        c.arg("stdio_main_cleans_answers_on_a_terminal_stdout").env("RF_CLI_PTY_CHILD", "1");
+        let child = c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+        String::from_utf8(within(move || child.wait_with_output().unwrap()).stdout).unwrap()
+    };
+    let text = under_pty("");
+    assert!(text.contains("\u{fffd}]52;c;eA==\u{fffd}hello") && !text.contains('\u{1b}'), "{text:?}");
+    let piped = under_pty("| /bin/cat");
+    assert!(piped.contains("\u{1b}]52;c;eA==\u{7}hello"), "a piped stdout gets the text as sent: {piped:?}");
 }

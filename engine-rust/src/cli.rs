@@ -6,18 +6,19 @@
 //!   allow-all flag and no key argument (keys never go on a command line, §3.6).
 //! - A plain http base URL needs a yes typed in a terminal; without a terminal it is refused. Only a literal
 //!   loopback IP skips that (`connection_url::classify`, GATES 12-03/12-04).
-//! - `connect --preset <id>` (E17b, §3.6 terminal mode, v1.3.1 LOW-1): the address comes from the signed
-//!   `presets.json` next to the engine (`presets::bundle_path`, by realpath), accepted only if its SHA-256 is
-//!   the one built into this binary. Otherwise every preset is refused with `preset_integrity_failed`; a typed
-//!   `--base-url` is not affected. The preset address then takes the same `classify` path as a typed one.
+//! - `connect --preset <id>` (E17b, §3.6 terminal mode, v1.3.1 LOW-1): sent as `{presetId, model}` through
+//!   `Connections::set`, the same preset branch as the app (E13b, GUARD3 #82 L3). The address comes only from
+//!   the integrity-checked `presets.json` of the engine's own bundle (by realpath) and is never saved; a failed
+//!   check refuses every preset with `preset_integrity_failed`. A typed `--base-url` is not affected.
+//! - The command is `rf-code` in every message whatever `argv[0]` is: the bundle holds only
+//!   `Contents/Helpers/rf-engine`, and a terminal reaches it through an `rf-code` link outside the bundle
+//!   (#76 L2), which `presets::bundle_path` follows.
 
 use crate::connection::{register, Connections};
 use crate::connection_url::{classify, BaseUrl};
 use crate::io::{Engine, Limits};
-use crate::presets;
 use serde_json::{json, Value};
 use std::io::{BufRead, Write};
-use std::path::Path;
 use std::rc::Rc;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
@@ -40,14 +41,21 @@ pub struct Term<'a> {
     pub tty: bool,
     /// stdout is a terminal: model text goes out through `printable` (GUARD3 #76 L1).
     pub out_tty: bool,
-    /// Where this engine's `presets.json` is, if it runs from an app bundle (`presets::bundle_path`).
-    pub presets: Option<&'a Path>,
+}
+
+/// `main` on the process's own stdio, each stream asked whether it is a terminal (#78 L1, #82 L2).
+pub fn stdio_main(args: &[String], c: &Rc<Connections>) -> i32 {
+    use std::io::IsTerminal;
+    let tty = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
+    let out_tty = std::io::stdout().is_terminal();
+    let (mut input, mut out, mut err) = (std::io::stdin().lock(), std::io::stdout(), std::io::stderr());
+    main(args, c, Term { input: &mut input, out: &mut out, err: &mut err, tty, out_tty })
 }
 
 /// `args` starts at the command (`run` or `connect`). Returns the exit code.
 pub fn main(args: &[String], c: &Rc<Connections>, t: Term) -> i32 {
     let code = match args.split_first() {
-        Some((cmd, rest)) if cmd == "connect" => connect(rest, c, t.input, t.err, t.tty, t.presets),
+        Some((cmd, rest)) if cmd == "connect" => connect(rest, c, t.input, t.err, t.tty),
         Some((cmd, rest)) if cmd == "run" && !rest.is_empty() && !rest[0].starts_with('-') => {
             run(&rest.join(" "), c, t.out, t.out_tty, t.err)
         }
@@ -60,14 +68,7 @@ pub fn main(args: &[String], c: &Rc<Connections>, t: Term) -> i32 {
 }
 
 /// `None`: a usage error.
-fn connect(
-    args: &[String],
-    c: &Connections,
-    input: &mut dyn BufRead,
-    err: &mut dyn Write,
-    tty: bool,
-    presets: Option<&Path>,
-) -> Option<i32> {
+fn connect(args: &[String], c: &Connections, input: &mut dyn BufRead, err: &mut dyn Write, tty: bool) -> Option<i32> {
     let (mut url, mut model, mut preset) = (None, None, None);
     let mut it = args.iter();
     while let Some(flag) = it.next() {
@@ -82,25 +83,9 @@ fn connect(
         }
     }
     let model = model?;
-    let loaded;
     let url = match (url, preset) {
         (Some(url), None) => url.as_str(),
-        (None, Some(id)) => {
-            loaded = match presets::load(presets) {
-                Ok(p) => p,
-                Err(e) => {
-                    let _ = writeln!(err, "rf-code: {}", e.code());
-                    return Some(EXIT_FAILED);
-                }
-            };
-            let Some(p) = loaded.get(id) else {
-                let list = loaded.list();
-                let ids: Vec<&str> = list.as_array()?.iter().filter_map(|p| p["id"].as_str()).collect();
-                let _ = writeln!(err, "rf-code: unknown preset; one of: {}", ids.join(", "));
-                return Some(EXIT_USAGE);
-            };
-            p.base_url()
-        }
+        (None, Some(id)) => return Some(connect_preset(id, model, c, err)),
         _ => return None,
     };
     match classify(url) {
@@ -132,6 +117,27 @@ fn connect(
     }
     let (s, _) = c.set(Some(json!({"kind": "byok", "params": {"baseUrl": url, "model": model}})));
     Some(report(&s, err))
+}
+
+/// A preset by id: `Connections` resolves and checks it, so only `{presetId, model}` is sent and saved.
+fn connect_preset(id: &str, model: &str, c: &Connections, err: &mut dyn Write) -> i32 {
+    let (s, _) = c.set(Some(json!({"kind": "byok", "params": {"presetId": id, "model": model}})));
+    match s["code"].as_str() {
+        Some(code @ "preset_integrity_failed") => {
+            let _ = writeln!(err, "rf-code: {code}");
+            EXIT_FAILED
+        }
+        Some("invalid_params") => {
+            let list = c.preset_list().unwrap_or_default();
+            let ids: Vec<&str> = list.as_array().into_iter().flatten().filter_map(|p| p["id"].as_str()).collect();
+            if ids.contains(&id) {
+                return report(&s, err);
+            }
+            let _ = writeln!(err, "rf-code: unknown preset; one of: {}", ids.join(", "));
+            EXIT_USAGE
+        }
+        _ => report(&s, err),
+    }
 }
 
 fn report(status: &Value, err: &mut dyn Write) -> i32 {
