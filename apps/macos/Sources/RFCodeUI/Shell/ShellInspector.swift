@@ -18,22 +18,28 @@ public struct ChangedFile: Identifiable, Equatable, Sendable {
     var name: String { path.split(separator: "/").last.map(String.init) ?? path }
 }
 
-/// Whether the inspector shows (L3). The person's choice (⌥⌘I, toolbar) is kept; a window narrower than
-/// `inspectorFoldWidth` only folds it, and it comes back when the window is wide enough again.
+/// Whether the inspector shows (L3). The person's choice (`wanted`) changes only through `toggle()` (⌥⌘I,
+/// toolbar). A window too narrow for sidebar + conversation + inspector folds it; it comes back when there is room.
 struct InspectorPresentation: Equatable {
     var wanted = true
     var windowWidth: CGFloat = RFTokens.Metric.inspectorFoldWidth
+    /// The sidebar as it is now (measured; 0 while hidden), not the 248 pt default (GUARD #123 LOW-2).
+    var sidebarWidth: CGFloat = RFTokens.Metric.sidebarWidth
 
-    var fits: Bool { windowWidth >= RFTokens.Metric.inspectorFoldWidth }
+    var foldWidth: CGFloat { sidebarWidth + RFTokens.Metric.workMinWidth + RFTokens.Metric.inspectorMinWidth }
+    var fits: Bool { windowWidth >= foldWidth }
     var isShown: Bool { wanted && fits }
 
-    /// The binding for `.inspector`. Showing it while folded is ignored (there is no room); hiding it is a choice.
-    mutating func setShown(_ shown: Bool) {
-        if shown && !fits { return }
-        wanted = shown
+    mutating func toggle() {
+        guard fits else { return }
+        wanted = !isShown
     }
 
-    mutating func toggle() { setShown(!isShown) }
+    /// The `.inspector` binding's setter. The system may write `false` when it runs out of room; that is not the
+    /// person's choice, so it never clears `wanted`. Only a `true` with room counts.
+    mutating func systemSet(_ shown: Bool) {
+        if shown && fits { wanted = true }
+    }
 }
 
 /// L3 inspector: file tabs on `panel` and a read-only diff on `code`. Opaque, never glass (README §3).
