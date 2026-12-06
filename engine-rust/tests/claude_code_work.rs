@@ -110,3 +110,27 @@ fn no_key_or_token_reaches_an_item() {
     assert_eq!(all.len(), 8);
     assert!(all.iter().any(|i| i["kind"] == "test" && i["cases"].as_array().is_some_and(|c| c.len() == 2)));
 }
+
+#[test]
+fn shown_strings_are_cut_after_redacting() {
+    // A secret across the cut: cutting first would leave its head, too short to look like a key.
+    let path = format!("{}/{KEY}", "x".repeat(1015));
+    let cmd = format!("echo {} --token {PASS}", "x".repeat(1100));
+    let name = format!("{}_{PAT}", "a".repeat(300));
+    let out = format!("test {name} ... ok\ntest result: ok. 1 passed; 0 failed;");
+    let mut all = items("Read", json!({"file_path": path}), false, "x");
+    all.extend(items("Read", json!({"file_path": "한".repeat(400)}), false, "x"));
+    all.extend(items("Bash", json!({"command": cmd}), false, &out));
+    for i in &all {
+        for (k, max) in [("path", 1024), ("command", 1024)] {
+            assert!(i[k].as_str().is_none_or(|s| s.len() <= max), "{k}");
+        }
+    }
+    let shown = serde_json::to_string(&all).unwrap();
+    for s in [KEY, PAT, PASS, "sk-ant", "ghp_", "FAKE", "hunter"] {
+        assert!(!shown.contains(s), "{s}");
+    }
+    let n = all.last().unwrap()["cases"][0]["name"].as_str().unwrap().to_owned();
+    assert!(n.len() <= 256 && n.starts_with("aaa"), "{n}");
+    assert_eq!(all[3]["path"].as_str().unwrap().len(), 1023, "cut on a char boundary of the 3-byte '한'");
+}

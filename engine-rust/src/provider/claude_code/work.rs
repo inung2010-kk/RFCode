@@ -2,10 +2,25 @@
 //! goes through `redact`; the tool's output itself is never part of an item, only counts read from it.
 
 use crate::redact::redact;
+
 use serde_json::{json, Map, Value};
 
 /// At most this many test cases go in one item (ADR 0006 §2).
 pub const MAX_CASES: usize = 200;
+/// Byte limits of a shown `path` or `command`, and of a test case `name` (ADR 0006 §2).
+pub const MAX_SHOWN_BYTES: usize = 1024;
+pub const MAX_NAME_BYTES: usize = 256;
+
+/// `s` redacted, then cut to `max` bytes on a char boundary. In this order: a cut first could split a
+/// secret so that the part left no longer looks like one.
+fn shown(s: &str, max: usize) -> String {
+    let mut r = redact(s);
+    if r.len() > max {
+        let end = (0..=max).rev().find(|&i| r.is_char_boundary(i)).unwrap_or(0);
+        r.truncate(end);
+    }
+    r
+}
 
 fn kind(tool: &str) -> Option<&'static str> {
     match tool {
@@ -22,7 +37,7 @@ pub fn started(id: &str, tool: &str, input: &Value) -> Option<Value> {
     item.insert("id".into(), id.into());
     item.insert("kind".into(), kind(tool)?.into());
     item.insert("state".into(), "running".into());
-    let shown = |k: &str| input[k].as_str().map(|s| Value::from(redact(s)));
+    let shown = |k: &str| input[k].as_str().map(|s| Value::from(shown(s, MAX_SHOWN_BYTES)));
     if let Some(p) = shown("file_path") {
         item.insert("path".into(), p);
     }
@@ -56,8 +71,11 @@ pub fn finished(id: &str, tool: &str, input: &Value, is_error: bool, text: &str)
                     o.insert("passed".into(), passed.into());
                     o.insert("failed".into(), failed.into());
                 }
-                let cases: Vec<Value> =
-                    t.cases.into_iter().map(|(n, ok)| json!({"name": redact(&n), "passed": ok})).collect();
+                let cases: Vec<Value> = t
+                    .cases
+                    .into_iter()
+                    .map(|(n, ok)| json!({"name": shown(&n, MAX_NAME_BYTES), "passed": ok}))
+                    .collect();
                 if !cases.is_empty() {
                     o.insert("cases".into(), cases.into());
                 }

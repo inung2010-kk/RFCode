@@ -26,6 +26,7 @@ WorkItem = { id: string,                          // 공급자의 도구 호출 
              cases?: [{ name: string, passed: bool }] }  // test, 많아야 200개, 실행 순서
 ```
 
+- `path`·`command`는 1 KiB, `cases[].name`은 256 B까지다. `redact`를 거친 **뒤** 문자 경계에서 자른다(먼저 자르면 비밀의 앞부분만 남아 거르기에 걸리지 않을 수 있다).
 - `seq`는 ADR 0005 §2.2와 같은 엔진 전체 수열이다. 앱은 같은 `id`에서 받은 것보다 작은 `seq`를 버린다.
 - `run`이 끝났을 때 출력이 시험 결과로 읽히면 `kind`를 `test`로 바꿔 보낸다. 앱은 같은 `id`의 `run` 행을 시험 결과 칸으로 바꾼다. `test`인데 `passed`·`failed`를 읽지 못하면 두 필드를 빼고 보낸다(#92 "No tests ran"과 구별된다).
 - `failed`(state)는 도구가 오류로 끝난 경우다. 시험이 실패한 경우는 `state:"done"`에 `failed>0`이다. 시험 명령이 0이 아닌 코드로 끝나 공급자가 오류로 표시해도 결과를 읽었으면 `done`이다.
