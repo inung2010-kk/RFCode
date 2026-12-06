@@ -3,6 +3,8 @@
 # the dev-unlock escape hatch is not in it. No signing, no network.
 #   RF_APP_BUNDLE=<built .app> tools/check-release.sh
 set -euo pipefail
+RF_APP_BUNDLE_IN="${RF_APP_BUNDLE:-}"
+[ -z "$RF_APP_BUNDLE_IN" ] || [ ! -d "$RF_APP_BUNDLE_IN" ] || RF_APP_BUNDLE="$(cd "$RF_APP_BUNDLE_IN" && pwd -P)"   # before the cd below
 cd "$(dirname "$0")/../engine-rust"
 fail() { echo "check-release: FAIL: $*" >&2; exit 1; }
 [ "$#" -eq 0 ] || { echo "usage: tools/check-release.sh (no options)" >&2; exit 2; }
