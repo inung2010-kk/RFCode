@@ -367,7 +367,16 @@
         }
       }
     },
-    "Connection settings in this folder are always ignored.": {},
+    "Connection settings in this folder are always ignored.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 폴더의 연결 설정은 언제나 무시됩니다."
+          }
+        }
+      }
+    },
     "Continue": {
       "localizations": {
         "ko": {
@@ -419,7 +428,16 @@
       }
     },
     "Do you trust the files in “%@”?": {},
-    "Don’t Trust": {},
+    "Don’t Trust": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "신뢰 안 함"
+          }
+        }
+      }
+    },
     "Edited": {
       "localizations": {
         "ko": {
@@ -430,7 +448,16 @@
         }
       }
     },
-    "Engine stopped": {},
+    "Engine stopped": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "엔진 멈춤"
+          }
+        }
+      }
+    },
     "Enter a full http or https URL.": {
       "localizations": {
         "ko": {
@@ -452,7 +479,16 @@
       }
     },
     "Folder access controls will appear here when workspaces are available.": {},
-    "General": {},
+    "General": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "일반"
+          }
+        }
+      }
+    },
     "In Use": {
       "localizations": {
         "ko": {
@@ -504,8 +540,26 @@
       }
     },
     "Model selection will be available after connecting a provider.": {},
-    "Models": {},
-    "New Session": {},
+    "Models": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "모델"
+          }
+        }
+      }
+    },
+    "New Session": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "새 세션"
+          }
+        }
+      }
+    },
     "Next: RF Code looks for Claude Code on this Mac. It doesn’t read or copy its settings or credentials.": {
       "localizations": {
         "ko": {
@@ -536,8 +590,26 @@
         }
       }
     },
-    "No Session Selected": {},
-    "No Sessions": {},
+    "No Session Selected": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "선택된 세션 없음"
+          }
+        }
+      }
+    },
+    "No Sessions": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "세션 없음"
+          }
+        }
+      }
+    },
     "No connection": {
       "localizations": {
         "ko": {
@@ -559,7 +631,16 @@
       }
     },
     "No project open.": {},
-    "No projects yet": {},
+    "No projects yet": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "아직 프로젝트 없음"
+          }
+        }
+      }
+    },
     "No tests ran": {
       "localizations": {
         "ko": {
@@ -610,9 +691,27 @@
         }
       }
     },
-    "Open Folder…": {},
+    "Open Folder…": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "폴더 열기…"
+          }
+        }
+      }
+    },
     "Open Settings (⌘,)": {},
-    "Open a Folder to Start": {},
+    "Open a Folder to Start": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "시작하려면 폴더를 여세요"
+          }
+        }
+      }
+    },
     "OpenAI-compatible endpoint": {
       "localizations": {
         "ko": {
@@ -633,7 +732,16 @@
         }
       }
     },
-    "Permissions": {},
+    "Permissions": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "권한"
+          }
+        }
+      }
+    },
     "Plain http sends your key unencrypted. Use https unless this is a local server.": {
       "localizations": {
         "ko": {
@@ -644,7 +752,16 @@
         }
       }
     },
-    "Projects": {},
+    "Projects": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "프로젝트"
+          }
+        }
+      }
+    },
     "Quit": {
       "localizations": {
         "ko": {
@@ -667,7 +784,16 @@
     },
     "RF Code is a native macOS workspace for coding with AI.": {},
     "RF Code works inside a folder you trust.": {},
-    "RF Code’s engine stopped unexpectedly.": {},
+    "RF Code’s engine stopped unexpectedly.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "RF Code 엔진이 예기치 않게 멈췄습니다."
+          }
+        }
+      }
+    },
     "Read": {
       "localizations": {
         "ko": {
@@ -688,10 +814,37 @@
         }
       }
     },
-    "Report Issue…": {},
-    "Restart Engine": {},
+    "Report Issue…": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "문제 신고…"
+          }
+        }
+      }
+    },
+    "Restart Engine": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "엔진 다시 시작"
+          }
+        }
+      }
+    },
     "Restarting": {},
-    "Restarting the engine…": {},
+    "Restarting the engine…": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "엔진을 다시 시작하는 중…"
+          }
+        }
+      }
+    },
     "Runs Claude Code on this Mac": {
       "localizations": {
         "ko": {
@@ -762,11 +915,38 @@
         }
       }
     },
-    "Session": {},
-    "Sessions": {},
+    "Session": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "세션"
+          }
+        }
+      }
+    },
+    "Sessions": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "세션"
+          }
+        }
+      }
+    },
     "Sessions, files, and changes appear here.": {},
     "Settings…": {},
-    "Show in Finder": {},
+    "Show in Finder": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Finder에서 보기"
+          }
+        }
+      }
+    },
     "Sign In Again": {
       "localizations": {
         "ko": {
@@ -867,9 +1047,27 @@
         }
       }
     },
-    "Start a new session, or pick one from the list.": {},
+    "Start a new session, or pick one from the list.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "새 세션을 시작하거나 목록에서 고르세요."
+          }
+        }
+      }
+    },
     "Status": {},
-    "Stop Response": {},
+    "Stop Response": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "응답 중단"
+          }
+        }
+      }
+    },
     "Switch Account": {
       "localizations": {
         "ko": {
@@ -900,7 +1098,16 @@
         }
       }
     },
-    "This folder has settings that can run programs. RF Code won’t start in it until you trust it.": {},
+    "This folder has settings that can run programs. RF Code won’t start in it until you trust it.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 폴더에는 프로그램을 실행할 수 있는 설정이 있습니다. 신뢰하기 전에는 이 폴더에서 시작하지 않습니다."
+          }
+        }
+      }
+    },
     "Tool requests ask in RF Code": {
       "localizations": {
         "ko": {
@@ -911,8 +1118,26 @@
         }
       }
     },
-    "Tools": {},
-    "Trust and Open": {},
+    "Tools": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "도구"
+          }
+        }
+      }
+    },
+    "Trust and Open": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "신뢰하고 열기"
+          }
+        }
+      }
+    },
     "Try Again": {
       "localizations": {
         "ko": {
@@ -1054,9 +1279,36 @@
         }
       }
     },
-    "Your sessions are saved. Restart the engine to continue.": {},
-    "can run commands": {},
-    "settings": {}
+    "Your sessions are saved. Restart the engine to continue.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "세션은 저장되어 있습니다. 엔진을 다시 시작하면 이어서 할 수 있습니다."
+          }
+        }
+      }
+    },
+    "can run commands": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "명령 실행 가능"
+          }
+        }
+      }
+    },
+    "settings": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "설정"
+          }
+        }
+      }
+    }
   },
   "version": "1.0"
 }
