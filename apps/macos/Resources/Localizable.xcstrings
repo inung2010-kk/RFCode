@@ -8,11 +8,56 @@
     "Always on. This can’t be turned off.": {},
     "App preferences will be available in a future update.": {},
     "Base URL": {},
-    "Cancel": {},
-    "Can’t Connect": {},
-    "ChatGPT Plan": {},
-    "ChatGPT Plan, %@": {},
-    "ChatGPT plan isn’t available in this version of RF Code.": {},
+    "Cancel": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "취소"
+          }
+        }
+      }
+    },
+    "Can’t Connect": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "연결 불가"
+          }
+        }
+      }
+    },
+    "ChatGPT Plan": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ChatGPT 요금제"
+          }
+        }
+      }
+    },
+    "ChatGPT Plan, %@": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ChatGPT 요금제, %@"
+          }
+        }
+      }
+    },
+    "ChatGPT plan isn’t available in this version of RF Code.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 버전의 RF Code에서는 ChatGPT 요금제를 쓸 수 없습니다."
+          }
+        }
+      }
+    },
     "Choose how RF Code reaches a model. You can change this anytime in Settings.": {},
     "Choose how RF Code reaches a model. You can change this anytime.": {},
     "Choose one to continue.": {},
@@ -30,7 +75,16 @@
     "Connection settings in this folder are always ignored.": {},
     "Continue": {},
     "Couldn’t connect. Check the details and try again.": {},
-    "Couldn’t sign in to ChatGPT.": {},
+    "Couldn’t sign in to ChatGPT.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ChatGPT에 로그인하지 못했습니다."
+          }
+        }
+      }
+    },
     "Disconnect": {},
     "Do you trust the files in “%@”?": {},
     "Don’t Trust": {},
@@ -38,25 +92,70 @@
     "Enter a full http or https URL.": {},
     "Folder access controls will appear here when workspaces are available.": {},
     "General": {},
-    "In Use": {},
+    "In Use": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "사용 중"
+          }
+        }
+      }
+    },
     "Installed Claude Code": {},
     "Later": {},
-    "Manage Usage": {},
+    "Manage Usage": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "사용량 관리"
+          }
+        }
+      }
+    },
     "Model": {},
     "Model selection will be available after connecting a provider.": {},
     "Models": {},
     "New Session": {},
     "Next: RF Code looks for Claude Code on this Mac. It doesn’t read or copy its settings or credentials.": {},
     "Next: enter a base URL, API key, and model. The key is stored only in your Keychain.": {},
-    "No Connection": {},
+    "No Connection": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "연결 없음"
+          }
+        }
+      }
+    },
     "No Session Selected": {},
     "No Sessions": {},
     "No connection": {},
     "No model": {},
     "No project open.": {},
     "No projects yet": {},
-    "Not Available": {},
-    "Not Connected": {},
+    "Not Available": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "사용할 수 없음"
+          }
+        }
+      }
+    },
+    "Not Connected": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "연결 안 됨"
+          }
+        }
+      }
+    },
     "Not available until the Claude Code engine passes its release checks.": {},
     "Not connected": {},
     "Open Folder…": {},
@@ -67,11 +166,29 @@
     "Plain http sends your key unencrypted. Use https unless this is a local server.": {},
     "Projects": {},
     "Quit": {},
-    "RF Code couldn’t start the ChatGPT connection.": {},
+    "RF Code couldn’t start the ChatGPT connection.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "RF Code가 ChatGPT 연결을 시작하지 못했습니다."
+          }
+        }
+      }
+    },
     "RF Code is a native macOS workspace for coding with AI.": {},
     "RF Code works inside a folder you trust.": {},
     "RF Code’s engine stopped unexpectedly.": {},
-    "Reopen Browser": {},
+    "Reopen Browser": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "브라우저 다시 열기"
+          }
+        }
+      }
+    },
     "Report Issue…": {},
     "Restart Engine": {},
     "Restarting": {},
@@ -88,37 +205,190 @@
     "Sessions, files, and changes appear here.": {},
     "Settings…": {},
     "Show in Finder": {},
-    "Sign In Again": {},
-    "Sign Out…": {},
-    "Sign in again to keep using your ChatGPT plan.": {},
-    "Sign in to use Codex models with the limits of your ChatGPT plan. Your RF Code license is separate.": {},
-    "Sign-In Failed": {},
-    "Sign-in opens in your default browser.": {},
-    "Signing In…": {},
-    "Signing in": {},
+    "Sign In Again": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "다시 로그인 필요"
+          }
+        }
+      }
+    },
+    "Sign Out…": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "로그아웃…"
+          }
+        }
+      }
+    },
+    "Sign in again to keep using your ChatGPT plan.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ChatGPT 요금제를 계속 쓰려면 다시 로그인하세요."
+          }
+        }
+      }
+    },
+    "Sign in to use Codex models with the limits of your ChatGPT plan. Your RF Code license is separate.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "로그인하면 ChatGPT 요금제의 사용 한도 안에서 Codex 모델을 쓸 수 있습니다. RF Code 라이선스와는 별개입니다."
+          }
+        }
+      }
+    },
+    "Sign-In Failed": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "로그인 실패"
+          }
+        }
+      }
+    },
+    "Sign-in opens in your default browser.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "기본 브라우저에서 로그인 페이지가 열립니다."
+          }
+        }
+      }
+    },
+    "Signing In…": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "로그인 중…"
+          }
+        }
+      }
+    },
+    "Signing in": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "로그인 중"
+          }
+        }
+      }
+    },
     "Start a new session, or pick one from the list.": {},
     "Status": {},
     "Stop Response": {},
-    "Switch Account": {},
+    "Switch Account": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "계정 전환"
+          }
+        }
+      }
+    },
     "The engine reports a connection error (%@).": {},
     "The key and your prompts travel unencrypted to this address. Anyone on the network path can read them.": {},
     "This folder has settings that can run programs. RF Code won’t start in it until you trust it.": {},
     "Tool requests ask in RF Code": {},
     "Tools": {},
     "Trust and Open": {},
-    "Try Again": {},
-    "Try again. Your sessions are kept.": {},
+    "Try Again": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "다시 시도"
+          }
+        }
+      }
+    },
+    "Try again. Your sessions are kept.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "다시 시도해 주세요. 세션은 그대로 있습니다."
+          }
+        }
+      }
+    },
     "Unavailable until the engine restarts.": {},
-    "Usage Limit Reached": {},
-    "Use Another Connection…": {},
+    "Usage Limit Reached": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "사용 한도 도달"
+          }
+        }
+      }
+    },
+    "Use Another Connection…": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "다른 연결 사용…"
+          }
+        }
+      }
+    },
     "Use an OpenAI-compatible endpoint with your own key.": {},
-    "Use your ChatGPT plan": {},
-    "Waiting for sign-in in your browser…": {},
+    "Use your ChatGPT plan": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "내 ChatGPT 요금제 사용"
+          }
+        }
+      }
+    },
+    "Waiting for sign-in in your browser…": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "브라우저에서 로그인을 기다리는 중…"
+          }
+        }
+      }
+    },
     "Your browser opens to sign in with ChatGPT. Your RF Code license is separate.": {},
-    "Your messages are kept.": {},
+    "Your messages are kept.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "보낸 메시지는 남아 있습니다."
+          }
+        }
+      }
+    },
     "Your prompts and files go to the provider you choose. Their policies apply.": {},
     "Your prompts and files go to this endpoint. Its retention policy applies.": {},
-    "Your sessions are kept.": {},
+    "Your sessions are kept.": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "세션은 그대로 있습니다."
+          }
+        }
+      }
+    },
     "Your sessions are saved. Restart the engine to continue.": {},
     "can run commands": {},
     "settings": {}
