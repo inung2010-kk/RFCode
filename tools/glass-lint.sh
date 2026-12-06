@@ -9,10 +9,13 @@ set -u
 LINE='NSVisualEffectView|\.(ultraThin|thin|regular|thick|ultraThick)Material\b|\bMaterial\b'
 AVAIL='[#@](un)?available[[:space:]]*\([^)]*(macOS|OSX|macCatalyst)'
 a="$(grep -rnE "$LINE" "$1" --include='*.swift')"; ra=$?
-# BSD grep -z does not span newlines, so join each file into one line first (tr) and test that.
+# BSD grep -z does not span newlines, so join each file into one line first and test that.
 b=""; rb=0
 while IFS= read -r -d '' f; do
-  tr '\n' ' ' < "$f" | grep -qE "$AVAIL"; r=$?
+  [ -r "$f" ] || { rb=2; continue; }   # unreadable file must not look clean (fail-closed)
+  # Strip /* */ and // comments first (a ')' inside a comment would end the [^)]* early), then join lines.
+  perl -0pe 's{/\*.*?\*/}{ }gs; s{//[^\n]*}{ }g; s{\n}{ }g' "$f" 2>/dev/null | grep -qE "$AVAIL"; r=$?
+  [ "${PIPESTATUS[0]}" -eq 0 ] || r=2
   [ "$r" -le 1 ] || rb=2
   [ "$r" -ne 0 ] || b="$b$f"$'\n'
 done < <(find "$1" -name '*.swift' -print0)
