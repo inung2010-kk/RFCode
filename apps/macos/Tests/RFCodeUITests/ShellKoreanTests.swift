@@ -43,7 +43,7 @@ import Testing
         "About": "정보",
         "Always On": "항상 켜짐",
         "Always on. This can’t be turned off.": "항상 켜져 있습니다. 끌 수 없습니다.",
-        "App preferences will be available in a future update.": "앱 환경설정은 이후 업데이트에서 제공됩니다.",
+        "App preferences will be available in a future update.": "앱 설정은 이후 업데이트에서 제공됩니다.",
         "Do you trust the files in “%@”?": "“%@”의 파일을 신뢰하나요?",
         "Folder access controls will appear here when workspaces are available.":
             "작업 공간을 쓸 수 있게 되면 폴더 접근 설정이 여기에 표시됩니다.",
@@ -53,7 +53,7 @@ import Testing
         "Open Settings (⌘,)": "설정 열기 (⌘,)",
         "RF Code is a native macOS workspace for coding with AI.":
             "RF Code는 AI와 함께 코딩하는 macOS 전용 작업 공간입니다.",
-        "RF Code works inside a folder you trust.": "RF Code는 사용자가 신뢰한 폴더 안에서만 일합니다.",
+        "RF Code works inside a folder you trust.": "RF Code는 신뢰한 폴더 안에서만 작업합니다.",
         "Restarting": "다시 시작 중",
         "Sessions, files, and changes appear here.": "세션·파일·변경이 여기에 표시됩니다.",
         "Settings…": "설정…",

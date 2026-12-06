@@ -198,7 +198,7 @@
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "앱 환경설정은 이후 업데이트에서 제공됩니다."
+            "value": "앱 설정은 이후 업데이트에서 제공됩니다."
           }
         }
       }
@@ -878,7 +878,7 @@
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "RF Code는 사용자가 신뢰한 폴더 안에서만 일합니다."
+            "value": "RF Code는 신뢰한 폴더 안에서만 작업합니다."
           }
         }
       }
