@@ -17,6 +17,9 @@ use std::time::{Duration, Instant};
 
 const FAKE: &str = r###"
 use std::io::{BufRead, Read, Write};
+static INT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+extern "C" fn on_int(_: i32) { INT.store(true, std::sync::atomic::Ordering::SeqCst); }
+fn now_ns() -> u128 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() }
 fn say(s: &str) { let mut o = std::io::stdout(); writeln!(o, "{s}").unwrap(); o.flush().unwrap(); }
 fn main() {
     let me = std::env::current_exe().unwrap();
@@ -32,7 +35,19 @@ fn main() {
     std::fs::write(format!("{}.cwd", me.display()), std::env::current_dir().unwrap().display().to_string()).unwrap();
     let mode = std::fs::read_to_string(format!("{}.mode", me.display())).unwrap();
     extern "C" { fn signal(sig: i32, handler: usize) -> usize; }
-    if mode.trim().starts_with("deaf") { unsafe { signal(2, 1) }; } // SIGINT ignored
+    // `hang` and `deaf*` note when SIGINT arrives in `.sigint` (wall clock, ns); `hang` then exits
+    // as SIGINT's default would, `deaf*` go on as if it were ignored.
+    if mode.trim() == "hang" || mode.trim().starts_with("deaf") {
+        unsafe { signal(2, on_int as usize) };
+        let (deaf, at) = (mode.trim().starts_with("deaf"), format!("{}.sigint", me.display()));
+        std::thread::spawn(move || loop {
+            if INT.load(std::sync::atomic::Ordering::SeqCst) {
+                std::fs::write(&at, now_ns().to_string()).unwrap();
+                if deaf { return } else { std::process::exit(130) }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        });
+    }
     // Written once SIGINT is set up: the tests send it only after this.
     std::fs::write(format!("{}.pid", me.display()), std::process::id().to_string()).unwrap();
     if mode.trim() == "stay" { std::thread::sleep(std::time::Duration::from_secs(30)); }
@@ -43,8 +58,8 @@ fn main() {
         let res = r##"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"x"}]}}"##;
         match mode.trim() {
             "hang" => { std::thread::sleep(std::time::Duration::from_secs(60)); }
-            // Silent and deaf: only CANCEL_WAIT ends the turn; 15 s later it would answer.
-            "deafhang" => { std::thread::sleep(std::time::Duration::from_secs(15)); }
+            // Silent and deaf past the test's 60 s guard: only CANCEL_WAIT ends the turn.
+            "deafhang" => { std::thread::sleep(std::time::Duration::from_secs(80)); }
             "eof" => std::process::exit(0),
             "flood" => {
                 // 64 MiB with no newline, then silence past the test's 60 s guard: only the line cap
@@ -148,6 +163,36 @@ fn within(body: fn()) {
     }
 }
 
+/// A cancelled turn, with the wall clock (ns) of the first cancel request.
+fn cancelled_turn(s: &mut ClaudeSession) -> (Result<Ended, Code>, Vec<Event>, u128) {
+    let asked = std::cell::Cell::new(None);
+    let mut seen = Vec::new();
+    let cancel = || {
+        if asked.get().is_none() {
+            asked.set(Some(now_ns()));
+        }
+        true
+    };
+    let r = s.turn("hello", &cancel, &mut |e| seen.push(e));
+    (r, seen, asked.get().unwrap())
+}
+
+fn now_ns() -> u128 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+}
+
+/// The fake got SIGINT, so after it was ready (`.sigint` needs the handler set before `.pid`), and
+/// after the cancel request, in the first half of the CANCEL_WAIT that request starts: a SIGINT sent
+/// late but still before CANCEL_WAIT fails here (GUARD3 #119 L1).
+fn assert_sigint_follows(f: &Fake, asked: u128) {
+    let got: u128 = fs::read_to_string(f.h.join("bin/claude.sigint")).expect("no SIGINT").parse().unwrap();
+    assert!(
+        asked <= got && got - asked < (CANCEL_WAIT / 2).as_nanos(),
+        "SIGINT {} ns after",
+        got as i128 - asked as i128
+    );
+}
+
 fn turn(s: &mut ClaudeSession, cancel: bool) -> (Result<Ended, Code>, Vec<Event>) {
     let mut seen = Vec::new();
     let r = s.turn("hello", &|| cancel, &mut |e| seen.push(e));
@@ -206,11 +251,12 @@ fn cancel_interrupts_claude_and_shows_nothing_more() {
         // Timed from a running fake, so a slow start under load is not counted.
         wait_pid(&f);
         let t = Instant::now();
-        let (r, seen) = turn(&mut s, true);
+        let (r, seen, asked) = cancelled_turn(&mut s);
         assert_eq!(r, Ok(Ended::Cancelled));
         // SIGINT ended it: without it the turn ends only at the CANCEL_WAIT deadline, set after `t`,
         // so any end before CANCEL_WAIT is SIGINT's. No fixed margin below it (GUARD3 #114).
         assert!(t.elapsed() < CANCEL_WAIT, "{:?}", t.elapsed());
+        assert_sigint_follows(&f, asked);
         assert!(seen.is_empty(), "{seen:?}");
         assert!(!s.running());
     })
@@ -259,10 +305,12 @@ fn cancel_ends_by_cancel_wait_when_claude_ignores_sigint_and_stays_silent() {
         let mut s = open(&f, &f.h.join("work"));
         wait_pid(&f);
         let t = Instant::now();
-        let (r, seen) = turn(&mut s, true);
+        let (r, seen, asked) = cancelled_turn(&mut s);
         assert_eq!(r, Ok(Ended::Cancelled));
-        // CANCEL_WAIT is 5 s; the fake would answer at 15 s.
-        assert!((Duration::from_secs(4)..Duration::from_secs(9)).contains(&t.elapsed()), "{:?}", t.elapsed());
+        // Not before the deadline (set after `t`, so never flaky); without it nothing ends the turn
+        // before `within` reports a hang at 60 s. No fixed window (GUARD3 #119 L2).
+        assert!(t.elapsed() >= CANCEL_WAIT, "{:?}", t.elapsed());
+        assert_sigint_follows(&f, asked);
         assert!(seen.is_empty(), "{seen:?}");
         assert!(!s.running() && !alive(&f));
     })
