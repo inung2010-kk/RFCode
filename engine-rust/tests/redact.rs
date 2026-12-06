@@ -77,6 +77,14 @@ fn values_of_secret_names_are_masked() {
         format!("password: '{v}' : 1"),
         format!("api_key {v}\n: next"),
         format!("{{\"token\": \"{v}\":1}}"),
+        format!("TOKEN={{{v}}}:x"),
+        format!("curl -u\npassword: {v}"),
+        format!("--password {{{v}}}:z"),
+        format!("password: {{{v} : 1}}"),
+        format!("{{\"password\": {{\"{v}\": 1}}}}"),
+        format!("{{\"token\":{{\"a\":1,\"b\":\"{v}\"}}}}"),
+        format!("{{\"token\": [\"a\", \"{v}\"]}}"),
+        format!("{{\"token\": {{\"a\": [1, 2], \"b\": {{\"c\": 3}}, \"d\": \"{v}\"}}}}"),
         format!("--api-key KEY {v}"),
         format!("tool --pwd={v}"),
         format!("openssl enc --pass-in {v}"),
@@ -151,4 +159,12 @@ fn input_is_read_up_to_its_cap_on_a_char_boundary() {
     let out = redact(&s);
     assert!(out.len() <= rf_engine::redact::MAX_INPUT_BYTES && s.starts_with(&out));
     assert_eq!(out.len(), rf_engine::redact::MAX_INPUT_BYTES / 3 * 3);
+}
+
+#[test]
+fn an_object_after_a_secret_name_is_masked_to_its_close_only() {
+    let s = r#"{"token": {"a": [1], "b": {"c": 2}}, "name": "plain-value", "n": [3]}"#;
+    let want = r#"{"token": {"[redacted]": [[redacted]], "[redacted]": {"[redacted]": [redacted]}}, "name": "plain-value", "n": [3]}"#;
+    assert_eq!(redact(s), want);
+    assert_eq!(redact("a } ] b {c} [d]"), "a } ] b {c} [d]", "stray closes outside a secret do nothing");
 }

@@ -188,17 +188,26 @@ pub const MAX_INPUT_BYTES: usize = 64 * 1024;
 
 /// `s` (its first `MAX_INPUT_BYTES`) with secrets masked. A word right after a secret name (`--api-key X`,
 /// `--pass X`, `Authorization: Bearer X`, `Authorization: Basic X`, `TOKEN= X`, `"api_key": "X"`) is
-/// masked whole; a lone `:`, `=`, `$` or `\` between them, or a nested key (`{"token": {"value": "X"}}`),
-/// keeps it so. After `-u`/`--user` the part after ':' is masked.
+/// masked whole; a lone `:`, `=`, `$` or `\` between them keeps it so. An object or array right after a
+/// secret name (`{"token": {"a": 1, "b": "X"}}`, `TOKEN={X}:x`) is masked whole, keys too, to its close. After `-u`/`--user` the part after ':' is masked.
 pub fn redact(s: &str) -> String {
     let s = &s[..(0..=s.len().min(MAX_INPUT_BYTES)).rev().find(|&i| s.is_char_boundary(i)).unwrap_or(0)];
     let mut out = String::with_capacity(s.len());
     let (mut after_name, mut after_user) = (false, false);
+    // Depth inside an object or array that is the value of a secret name; every word in it is masked.
+    let mut nest = 0usize;
     let mut rest = s;
     while !rest.is_empty() {
         let sep = rest.find(|c: char| !separator(c)).unwrap_or(rest.len());
         let lead = &rest[..sep];
         out.push_str(lead);
+        for c in lead.chars() {
+            match c {
+                '{' | '[' if nest > 0 || after_name => nest += 1,
+                '}' | ']' if nest > 0 => nest -= 1,
+                _ => {}
+            }
+        }
         rest = &rest[sep..];
         let end = rest.find(separator).unwrap_or(rest.len());
         if end == 0 {
@@ -206,11 +215,16 @@ pub fn redact(s: &str) -> String {
         }
         let w = &rest[..end];
         rest = &rest[end..];
+        // Inside a secret object every word is masked, but the state below runs as if it were not, so
+        // what follows the object is masked at least as before.
+        let at = out.len();
         // A key of an object that is itself the value of a secret name: `{"token": {"value": "v"}}`.
-        // Only right after `{`: `password v : x` and `{"token": "v":1}` still mask `v`.
         let is_key = lead.contains('{') && rest.trim_start_matches(separator).starts_with(':');
-        if w == ":" || w == "=" || w.trim_matches(['$', '\\']).is_empty() || (after_name && is_key) {
+        let plain = w == ":" || w == "=" || w.trim_matches(['$', '\\']).is_empty();
+        if plain {
             out.push_str(w);
+        } else if after_name && is_key {
+            out.push_str(MASK);
         } else if after_name && !w.starts_with('-') {
             out.push_str(MASK);
             after_name = SCHEMES.iter().any(|x| w.eq_ignore_ascii_case(x)) || names_next(w);
@@ -218,15 +232,20 @@ pub fn redact(s: &str) -> String {
             out.push_str(user);
             out.push(':');
             out.push_str(MASK);
-            after_name = false;
+            after_name = names_next(w);
         } else if after_user && !w.starts_with('-') && w.contains(':') {
             out.push_str(&word(&w[..w.find(':').unwrap_or(0)]));
             out.push(':');
             out.push_str(MASK);
-            after_name = false;
+            // `-u password: v`: a name stays a name after a user flag.
+            after_name = names_next(w);
         } else {
             out.push_str(&word(w));
             after_name = names_next(w);
+        }
+        if nest > 0 && !plain {
+            out.truncate(at);
+            out.push_str(MASK);
         }
         after_user = USER_FLAGS.contains(&w);
     }
