@@ -2,7 +2,8 @@
 name = "rf-engine"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.82"
+# 1.89: std File::lock / try_lock for the per-account flock (ADR-0003 §5.4, C5).
+rust-version = "1.89"
 license = "MIT"
 publish = false
 description = "RF Code agent engine: line-delimited JSON-RPC (ACP v1) over stdio"
