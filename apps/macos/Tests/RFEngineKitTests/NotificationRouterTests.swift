@@ -32,6 +32,19 @@ import Testing
         return await reader.value
     }
 
+    @Test func releasingRouterFinishesSubscriptions() async {
+        let (stream, input) = Self.source()
+        var router: NotificationRouter? = await NotificationRouter(stream)
+        weak let released = router
+        let subscription = await router!.subscribe(.update)
+        router = nil
+        let (items, failure) = await Self.drain(subscription)
+        #expect(released == nil)
+        #expect(items.isEmpty && failure == nil)
+        // Keep the upstream open until after the subscription has finished.
+        input.finish()
+    }
+
     @Test func routesByMethodAndFansOut() async {
         let (stream, input) = Self.source()
         let router = await NotificationRouter(stream)
@@ -88,7 +101,7 @@ import Testing
             for try await _ in await router.subscribe(.auth) { count += 1; if count == 1 { break } }
             return count
         }
-        while await router.subscriberCount(.auth) == 0 { await Task.yield() }
+        try await Self.waitUntil { await router.subscriberCount(.auth) > 0 }
         input.yield((.auth, nil))
         #expect(try await reader.value == 1)
         try await Self.waitUntil { await router.subscriberCount(.auth) == 0 }
@@ -102,7 +115,7 @@ import Testing
         let (stream, input) = Self.source()
         let router = await NotificationRouter(stream)
         let reader = Task { for try await _ in await router.subscribe(.error) {} }
-        while await router.subscriberCount(.error) == 0 { await Task.yield() }
+        try await Self.waitUntil { await router.subscriberCount(.error) > 0 }
         reader.cancel()
         try await Self.waitUntil { await router.subscriberCount(.error) == 0 }
         input.finish()

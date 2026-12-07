@@ -42,6 +42,12 @@ package actor NotificationRouter {
         }
     }
 
+    deinit {
+        pump?.cancel()
+        for continuation in subscribers.values.flatMap(\.values) { continuation.finish() }
+    }
+
+    /// Subscribe before sending a request: notifications arriving without subscribers are discarded.
     /// A new subscription for one method. Several subscribers of the same method each get every notification.
     /// Ending the iteration (or cancelling its task) unsubscribes. After the source ended it finishes at once.
     package func subscribe(_ method: IncomingNotification) -> NotificationSubscription {
