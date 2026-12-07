@@ -78,8 +78,84 @@ C4·C7은 400줄을 넘을 수 있다. 넘으면 C4는 trait+메모리 구현 / 
 
 담당 순서(ATLAS 전달): FORGE는 #128 판정 대응 뒤 C2·C5, FORGE2는 공백 2~5 PR 뒤 C8·T7.
 
-## 5. 범위 밖
+## 6. 앱 계약 (C10 엔진·A1 앱 공통, ATLAS "C10 계약")
+
+근거 조사: `chatgpt-app-scope.md`(SWIFT, main `c23e0d6`). 엔진 현재: `engine-rust/src/connection.rs` 435~442행 `CHATGPT_METHODS`, 316~325행 `chatgpt()`(모두 `unsupported` 거절), 463행 `_rf/login`. 이 절이 ADR 0003 §3.2·§3.3·§9와 ADR 0005 §2.2·§8의 해당 문장보다 우선한다(두 ADR에 정정 표시).
+
+### 6.1 이름 (D1·D2·D3)
+
+| 방향 | 이름 | params | 결과 |
+| --- | --- | --- | --- |
+| 앱→엔진 | `_rf/login` | `{kind:"codex_app_server", localId?}` | 시작됨 `{attemptId}` / 즉시 거절은 지금처럼 거절 Status |
+| 엔진→앱 | `_rf/chatgpt/openUrl` | `{attemptId, url}` | (알림) |
+| 앱→엔진 | `_rf/chatgpt/login/cancel` | `{attemptId}` | 항상 `{}` |
+| 엔진→앱 | `_rf/chatgpt/login/ended` | `{attemptId, ok, localId?, code?}` | (알림) |
+| 앱→엔진 | `_rf/chatgpt/accounts/list` | `{}` | §6.4 |
+| 앱→엔진 | `_rf/chatgpt/accounts/setActive` | `{localId}` | Status(`_rf/setConnection`과 같음) |
+| 앱→엔진 | `_rf/chatgpt/accounts/rename` | `{localId, label}` | `{}` |
+| 앱→엔진 | `_rf/chatgpt/accounts/signOut` | `{localId}` | `{remoteRevoked: bool}` |
+
+- D1: `_rf/chatgpt/login/start`는 지운다. 별칭으로 두지 않는다. 시작 경로가 둘이면 거절·잠금 검사와 비누출 시험이 두 벌이 된다. C10이 `CHATGPT_METHODS`에서 빼고, 부르면 JSON-RPC `-32601`이다.
+- D2: 이름공간은 ADR 0005와 같은 `_rf/chatgpt/`로 통일한다(`_rfcode/` 폐기). `attemptId`는 필수다. 늦은 알림을 버리는 유일한 근거이기 때문이다.
+- D3: 취소 이름은 `_rf/chatgpt/login/cancel`(`cancelLogin` 폐기). 모르는·이미 끝난 `attemptId`도 `{}`다(경합에서 앱이 오류를 볼 일이 없게). 취소의 끝은 아래 `login/ended`로 알린다.
+- 실패한 `_rf/chatgpt/*` 요청(잠김, `invalid_params`, 모르는 `localId`)은 지금 `chatgpt()`처럼 거절 Status `{seq, kind:"codex_app_server", state:"error", code}`를 돌려준다. 거절은 `seq`를 올리지 않는다(ADR 0005 §2.2). 앱은 `state` 필드로 성공과 거절을 가른다.
+
+### 6.2 시도(attempt) 규칙
+
+- `attemptId`: 엔진이 시도마다 만든 불투명 문자열(CSPRNG 16바이트, 16진수 32자). `state`·`nonce`·verifier에서 만들지 않는다. 비밀은 아니지만 로그에도 쓰지 않는다. 앱은 같음 비교만 한다.
+- 한 엔진에 시도는 하나다. 시도 중에 `_rf/login`이 오면 앞 시도를 취소(`login/ended` `chatgpt_login_cancelled`)한 뒤 새 시도를 시작한다.
+- 순서: `_rf/login` 결과 `{attemptId}` → 리스너 바인딩 → `openUrl` 1회 → … → `login/ended` 정확히 1회. 다시 열기(Reopen)는 앱이 들고 있는 URL로 하며 엔진은 `openUrl`을 다시 보내지 않는다.
+- 앱은 지금 대기 중인 `attemptId`와 다른 `openUrl`·`login/ended`를 버린다. `url` 검증과 보관 규칙은 `chatgpt-app-scope.md` §3 2~4항을 그대로 따른다(호스트 `auth.openai.com`, 경로 `/api/accounts/authorize`, 메모리에만 보관, 화면·로그 0).
+
+### 6.3 끝 신호 (D4·D5)
+
+- 로그인의 끝은 `_rf/chatgpt/login/ended`로만 판단한다. `_rf/connection`으로 판단하지 않는다(그 알림에는 `attemptId`가 없고, 실패가 활성 연결 Status를 덮으면 안 되기 때문).
+- 성공(`ok: true, localId`): 엔진은 그 계정을 활성 연결로 저장한다(`_rf/setConnection {kind:"codex_app_server", params:{localId}}`와 같은 처리). 그래서 활성이 BYOK·preset·claude_code였어도 `_rf/connection`(`seq`+1, `kind:"codex_app_server"`, `state`, `account`)이 **온다**(D4). 보내는 순서는 `_rf/connection` 먼저, `login/ended` 다음이다. 저장에 실패하면 `ok: true`이고 Status는 `error/storage_failed`다. 요금제 scope가 없으면 `ok: true`이고 Status는 `error/chatgpt_plan_disabled`다.
+- 실패·취소·시간 초과(`ok: false, code`): 활성 연결과 `seq`는 그대로이고 `_rf/connection`은 오지 않는다. `code`(D5):
+  - `chatgpt_login_cancelled` (새 코드): `login/cancel`, 새 `_rf/login`이 앞 시도를 대체, 앱이 보낸 취소.
+  - `chatgpt_login_timeout` (새 코드): 엔진 5분 시간 제한(ADR 0003 §3.3).
+  - 기존 ADR 0003 §7: `chatgpt_consent_declined`, `chatgpt_account_mismatch`, `chatgpt_client_invalid`, `chatgpt_not_eligible`, `chatgpt_storage_failed`, `chatgpt_unavailable`(리스너 바인딩 실패, 인가 서버 연결 실패 포함).
+  - 앱은 모르는 코드를 일반 실패로 보여 준다.
+- 엔진 연결 끊김: 엔진은 알릴 수 없다. 앱이 전송 끊김(엔진 재시작)을 보면 대기를 끝내고 URL을 버린다. 이것은 앱 내부 상태이고 계약 코드가 아니다. 엔진은 다시 시작할 때 이전 시도를 이어 가지 않는다(리스너는 프로세스와 함께 닫힘).
+- 앱 안전 시간(5분 + 15초, `chatgpt-app-scope.md` §3 6항)이 지나면 앱이 `login/cancel`을 보내고 대기를 끝낸다. 그 뒤 오는 `login/ended`는 이미 대기 중이 아니므로 버린다.
+
+### 6.4 계정 N개 (D6)
+
+```
+accounts/list → { accounts: [Account], limit: null | int }
+Account = { localId, label, email?, planEnabled: bool, active: bool }
+```
+
+- 개수 가정 없음(ATLAS 12-07). 배열은 만든 순서로 고정한다. `limit`은 지금 `null`(제한 없음)이고, CEO가 1.0 계정 수를 정하면 엔진 상수 하나로 채운다. 상한에 닿으면 새 계정 `_rf/login`(`localId` 없음)은 거절 Status `chatgpt_account_limit`(새 코드)이다.
+- `localId`: 엔진이 만든 불투명 문자열(UUID). `active`는 활성 연결이 codex이고 그 `localId`일 때만 true(최대 1개).
+- `label`: 처음에는 엔진이 정한다(메일 주소 그대로 쓰지 않음, 기본 "ChatGPT 1"식 [제안], 문구 PIXEL). `rename`은 앞뒤 공백을 지운 1~64자, 제어 문자 없음. 아니면 `invalid_params`. 활성 계정의 이름이 바뀌면 `_rf/connection`(`seq`+1, 새 `account`)이 온다.
+- `email`: ID 토큰 `email` claim이 있을 때만. 표시 여부는 PIXEL·NOVA. 앱·엔진 모두 로그 0. `Status.account`에는 메일을 넣지 않는다(ADR 0005 §2.3 그대로). 앱 `ConnectionStatus`는 `account`를 디코드한다(A1).
+- `signOut`: ADR 0003 §9 순서 그대로. 활성 계정이면 활성 연결이 `none`이 되고 `_rf/connection`이 온다.
+- `setActive`: `_rf/setConnection {kind:"codex_app_server", params:{localId}}`와 결과·알림이 같다. 둘 중 앱은 어느 쪽을 써도 된다. A1은 `setActive`만 쓴다 [제안, 한 경로].
+
+### 6.5 시험 (모의만, §3.0 비누출 포함)
+
+| 번호 | 내용 | 담당 |
+| --- | --- | --- |
+| K1 | `_rf/chatgpt/login/start` → `-32601` | C10 |
+| K2 | `_rf/login` 결과 `{attemptId}`, `openUrl` 1회, `login/ended` 정확히 1회(성공·취소·시간 초과·대체 각각) | C10 |
+| K3 | 활성 BYOK에서 성공 → `_rf/connection`(codex, `seq`+1)이 `login/ended`보다 먼저 | C10 |
+| K4 | 실패·취소·시간 초과 → `_rf/connection` 0건, `seq` 불변 | C10 |
+| K5 | 모르는 `attemptId` 취소 → `{}` | C10 |
+| K6 | 계정 3개 `accounts/list` 순서·`active` 1개, `limit` null | C10 |
+| K7 | 다른 `attemptId`의 `openUrl`·`login/ended`를 앱이 버림, 끊김 시 URL 폐기 | A1·A2 |
+| K8 | `openUrl`·`login/ended`·`accounts/list`에 합성 토큰·`code`·verifier 0건, `email`이 로그·오류에 0건 | C10·A2 |
+
+### 6.6 남은 결정·의존
+
+- 앱 Transport 예외(`OutgoingMethod.swift` 32행 수정 금지 대상, `chatgpt-app-scope.md` §0): A1에 필요. ATLAS 승인.
+- 새 오류 코드 3개(`chatgpt_login_cancelled`, `chatgpt_login_timeout`, `chatgpt_account_limit`)의 문구와 취소를 조용히 처리할지: PIXEL.
+- 성공 시 자동으로 활성 전환하는 규칙(§6.3)은 ADR 0005 §2.4 "login 성공 → ready"를 따른 것이다. 계정 추가 때 전환하지 않기를 원하면 NOVA·PIXEL 의견 뒤 바꾼다(그 경우 `_rf/connection`은 오지 않고 `login/ended`만 온다).
+- 1.0 계정 수·플래그: CEO.
+- FORGE2 C8·T7 일정은 바뀌지 않는다. C10은 C6·C7·C9 뒤(§3)이고 이 절은 그 이름만 정한다.
+
+## 7. 범위 밖
 
 - T12 실계정 E2E, T13 키체인 접근 창: 대표님 승인 뒤.
 - 출시 조건(ADR 0003 §10): CEO 결정.
-- 앱(Swift) 화면: 이미 있는 `ChatGPTStatus`가 `_rf/chatgpt/*` 응답을 기다린다(`apps/macos/Sources/RFCodeUI/Connection/ChatGPTStatus.swift` 157행). C10 뒤 SWIFT·PIXEL 확인.
+- 앱(Swift) 화면: 이미 있는 `ChatGPTStatus`가 `_rf/chatgpt/*` 응답을 기다린다(`apps/macos/Sources/RFCodeUI/Connection/ChatGPTStatus.swift` 157행). C10 뒤 SWIFT·PIXEL 확인. 앱과 엔진 사이 이름·형식은 §6.

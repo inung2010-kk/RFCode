@@ -182,7 +182,7 @@ claude_code: ADR 0002 §7의 `claude_code_*` 그대로.
 
 ## 8. 앞 문서와 바뀐 점
 
-- ADR 0003 §9: `_rfcode/chatgpt/login/start` → `_rf/login {kind:"codex_app_server", localId?}`, 로그인 끝 알림 → `_rf/connection`. 계정 관리(`accounts/list`, `setActive`, `rename`, `signOut`)는 이름공간만 `_rf/chatgpt/`로 바꾼다. `login/cancel`은 `_rf/chatgpt/login/cancel`.
+- ADR 0003 §9: `_rfcode/chatgpt/login/start` → `_rf/login {kind:"codex_app_server", localId?}`, 로그인 끝 알림 → `_rf/connection`. 계정 관리(`accounts/list`, `setActive`, `rename`, `signOut`)는 이름공간만 `_rf/chatgpt/`로 바꾼다. `login/cancel`은 `_rf/chatgpt/login/cancel`. [정정, design gaps §6] 로그인 끝은 `_rf/chatgpt/login/ended {attemptId, ok, localId?, code?}`로 알리고, `_rf/connection`은 성공해 활성 연결이 바뀔 때만 온다. `_rf/chatgpt/login/start`는 없다.
 - RF-ENGINE-ARCH §2.2: 연결 상태 알림을 `_rf/auth`가 아니라 `_rf/connection`으로 둔다. `_rf/auth`·`_rf/accounts`는 U1(RF Code 요금제)용으로 남긴다.
 - 첫 실행 선택지(PRD F1 "2개")는 이 문서에서 3행(잠긴 행 포함)이 된다. 행 수·순서·잠긴 행 표시는 NOVA·PIXEL이 정한다.
 - E13c(#82 LOW): 프리셋을 `byok`에서 떼어 `preset` 종류로 둔다(제목의 "3종"은 연결 방식 3가지 — API 키·ChatGPT·Claude Code — 를 뜻하고, API 키 방식이 `byok`·`preset` 두 kind로 나뉜다). `listConnections.kinds`는 4행이 되고 `preset` 행 label은 `Preset`이다. 앱은 kind 이름으로 행을 찾으므로 기존 화면은 영향이 없다.
