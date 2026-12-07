@@ -5,6 +5,7 @@ use rf_engine::auth::chatgpt::{Account, Attempt, AuthError};
 use rf_engine::auth::loopback::{Loopback, WaitError, MAX_REQUEST, PREFERRED_PORT, TIMEOUT};
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -37,6 +38,16 @@ fn get(port: u16, target: &str) -> String {
 
 fn status(r: &str) -> &str {
     r.split("\r\n").next().unwrap_or("")
+}
+
+/// `wait` on a thread, its result taken with a deadline: a wait that never returns fails the test
+/// in `deadline` instead of hanging the run (GUARD3 #131 M1).
+fn within<T: Send + 'static>(deadline: Duration, f: impl FnOnce() -> T + Send + 'static) -> T {
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let _ = tx.send(f());
+    });
+    rx.recv_timeout(deadline).expect("wait did not return in time")
 }
 
 fn run(l: Loopback, a: Attempt, limit: Duration) -> thread::JoinHandle<Result<String, WaitError>> {
@@ -74,9 +85,16 @@ fn other_paths_404_wrong_state_400_then_one_good_callback_closes_it() {
     }
     let post = send(port, &format!("POST /auth/callback?code={CODE}&state={state} HTTP/1.1\r\n\r\n"));
     assert_eq!(status(&post), "HTTP/1.1 404 Not Found");
-    for q in
-        [format!("code={CODE}"), format!("code={CODE}&state=nope"), format!("code={CODE}&state={state}&state={state}")]
-    {
+    // Empty and a prefix of ours too: equality must check the length, not only the common bytes.
+    let prefix = &state[..state.len() / 2];
+    for q in [
+        format!("code={CODE}"),
+        format!("code={CODE}&state=nope"),
+        format!("code={CODE}&state="),
+        format!("code={CODE}&state={prefix}"),
+        format!("code={CODE}&state={state}x"),
+        format!("code={CODE}&state={state}&state={state}"),
+    ] {
         let r = get(port, &format!("/auth/callback?{q}"));
         assert_eq!(status(&r), "HTTP/1.1 400 Bad Request", "{q}");
         assert!(!r.contains(CODE) && !r.contains("nope") && !r.contains(&state), "{r}");
@@ -125,15 +143,22 @@ fn an_oversized_or_silent_request_is_dropped_and_the_wait_goes_on() {
 fn times_out_and_cancels_promptly() {
     let (l, a, _) = start();
     let t = Instant::now();
-    assert!(matches!(l.wait(&a, Duration::from_millis(200)), Err(WaitError::Timeout)));
+    let r = within(Duration::from_secs(5), move || l.wait(&a, Duration::from_millis(200)).map(|_| ()));
+    assert_eq!(r, Err(WaitError::Timeout));
     assert!(t.elapsed() < Duration::from_secs(2));
     let (l, a, _) = start();
     let (port, cancel) = (l.port(), l.canceller());
-    let h = thread::spawn(move || l.wait(&a, Duration::from_secs(30)).map(|_| ()));
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let _ = tx.send(l.wait(&a, Duration::from_secs(30)).map(|_| ()));
+    });
     thread::sleep(Duration::from_millis(100));
     let t = Instant::now();
     cancel.cancel();
-    assert_eq!(h.join().unwrap(), Err(WaitError::Cancelled));
+    assert_eq!(
+        rx.recv_timeout(Duration::from_secs(5)).expect("cancel did not end the wait"),
+        Err(WaitError::Cancelled)
+    );
     assert!(t.elapsed() < Duration::from_secs(1));
     assert!(TcpStream::connect((Ipv4Addr::LOCALHOST, port)).is_err());
 }
@@ -146,4 +171,36 @@ fn debug_never_shows_the_code() {
     get(port, &format!("/auth/callback?code={CODE}&state={state}"));
     let shown = format!("{:?}", h.join().unwrap());
     assert!(!shown.contains(CODE) && !shown.contains(&state), "{shown}");
+}
+
+/// Non-leak column (C2): the code and state never reach a log. Nothing under `src/auth` may print
+/// or log at all, so a stray `eprintln!("{query}")` fails here (GUARD3 #131 M2).
+#[test]
+fn nothing_under_src_auth_prints_or_logs() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = vec![root.join("auth.rs")];
+    for e in std::fs::read_dir(root.join("auth")).unwrap() {
+        files.push(e.unwrap().path());
+    }
+    let banned = [
+        "print!",
+        "println!",
+        "eprint!",
+        "eprintln!",
+        "dbg!",
+        "log::",
+        "tracing",
+        "stderr",
+        "stdout",
+        "Stdio",
+        "write!(std::io",
+        "writeln!(std::io",
+    ];
+    assert!(files.len() >= 3, "{files:?}");
+    for f in files {
+        let text = std::fs::read_to_string(&f).unwrap();
+        for b in banned {
+            assert!(!text.contains(b), "{} uses {b}", f.display());
+        }
+    }
 }
