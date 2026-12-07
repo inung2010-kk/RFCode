@@ -8,10 +8,12 @@ use rf_engine::connection::{Kind, Unlocked};
 use rf_engine::provider::claude_code::process::argv;
 use rf_engine::provider::claude_code::session::{ClaudeSession, Ended, Start};
 use rf_engine::provider::claude_code::stream::Event;
+use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 use std::{fs, thread};
 
 const SECRET: &str = "sk-ant-api03-FAKEFAKEFAKEFAKE0000";
@@ -54,7 +56,16 @@ struct Home {
     h: PathBuf,
     fifos: Vec<(PathBuf, Arc<AtomicBool>, thread::JoinHandle<bool>)>,
     walls: Vec<(PathBuf, (u64, i64))>,
+    finished: Arc<AtomicBool>,
 }
+
+/// O_NONBLOCK (std has no name for it; no libc here).
+#[cfg(target_os = "macos")]
+const O_NONBLOCK: i32 = 0x4;
+#[cfg(not(target_os = "macos"))]
+const O_NONBLOCK: i32 = 0x800;
+/// GUARD3 #128 M1: a turn here takes about a second. A writer on a FIFO would block with ours forever.
+const HANG: Duration = Duration::from_secs(30);
 
 fn home(tag: &str) -> Home {
     let h = fs::canonicalize(env!("CARGO_TARGET_TMPDIR")).unwrap().join(format!("ch-{tag}-{}", std::process::id()));
@@ -62,7 +73,7 @@ fn home(tag: &str) -> Home {
     for d in [".claude", "cfg", "work/.claude", "bin", ".local/bin"] {
         fs::create_dir_all(h.join(d)).unwrap();
     }
-    let mut home = Home { h: h.clone(), fifos: vec![], walls: vec![] };
+    let mut home = Home { h: h.clone(), fifos: vec![], walls: vec![], finished: Arc::new(AtomicBool::new(false)) };
     for f in [".claude.json", ".claude/.credentials.json", ".claude/settings.json", "cfg/settings.json"] {
         let p = h.join(f);
         assert!(std::process::Command::new("/usr/bin/mkfifo").arg(&p).status().unwrap().success());
@@ -79,12 +90,31 @@ fn home(tag: &str) -> Home {
         let m = fs::metadata(&p).unwrap();
         home.walls.push((p, (m.size(), m.atime())));
     }
+    // A writer (the engine's and our watcher) waits for a reader: give one, then fail the run.
+    let (fifos, finished) = (home.fifos.iter().map(|f| f.0.clone()).collect::<Vec<_>>(), home.finished.clone());
+    thread::spawn(move || {
+        let t = Instant::now();
+        while t.elapsed() < HANG {
+            if finished.load(Ordering::SeqCst) {
+                return;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        let _open: Vec<_> = fifos
+            .iter()
+            .filter_map(|p| fs::OpenOptions::new().read(true).custom_flags(O_NONBLOCK).open(p).ok())
+            .collect();
+        thread::sleep(Duration::from_secs(5));
+        eprintln!("hung for {HANG:?}: something opened a ~/.claude* FIFO for writing");
+        std::process::exit(1);
+    });
     home
 }
 
 impl Home {
     /// Nothing opened a FIFO; every 000 file is as it was. Then the folder goes.
     fn untouched(self) {
+        self.finished.store(true, Ordering::SeqCst);
         for (p, done, w) in self.fifos {
             if !w.is_finished() {
                 done.store(true, Ordering::SeqCst);
@@ -166,7 +196,8 @@ fn a_turn_leaves_claude_home_alone_and_no_secret_comes_out() {
     home.untouched();
 }
 
-/// The source names `.claude` only to refuse writing under it (write_scope) and in comments.
+/// The source names `.claude` only to refuse writing under it (write_scope) and in comments, and
+/// builds no home of its own (GUARD3 #128 L1: a path made from these would pass the fake HOME by).
 #[test]
 fn only_write_scope_names_claude_home() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
@@ -176,8 +207,13 @@ fn only_write_scope_names_claude_home() {
             let p = e.path();
             if p.is_dir() {
                 stack.push(p);
-            } else if !p.ends_with("provider/claude_code/write_scope.rs") {
-                let code = fs::read_to_string(&p).unwrap();
+                continue;
+            }
+            let code = fs::read_to_string(&p).unwrap();
+            let bad = ["env!(\"HOME\")", "home_dir", "\"/Users/", "\"/home/", "\"~/"];
+            let hit = code.lines().find(|l| !l.trim_start().starts_with("//") && bad.iter().any(|b| l.contains(b)));
+            assert_eq!(hit, None, "{}", p.display());
+            if !p.ends_with("provider/claude_code/write_scope.rs") {
                 // `.claude` as a name, not a field like `s.claude`.
                 let named = |l: &str| {
                     l.match_indices(".claude")
