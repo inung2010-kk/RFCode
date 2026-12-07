@@ -4,11 +4,12 @@
 
 mod common;
 
-use common::mock_codex::{file, leaks, parent_env, setup, KidGuard, Tok};
+use common::mock_codex::{esrch, file, leaks, parent_env, setup, sweep, KidGuard, Tok};
 use rf_engine::connection::{Kind, Unlocked};
 use rf_engine::provider::codex_app_server::{AppServer, Error, Proc, MAX_LINE_BYTES};
 use rf_engine::provider::Delta;
 use serde_json::json;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 const HELLO: &str = "on initialize\n> {\"id\":{ID},\"result\":{}}\n\
@@ -24,12 +25,6 @@ fn codex() -> Unlocked {
 
 /// The one time bound of these tests (#114 L2): "at once", against timeouts set to twice or more of it.
 const SOON: Duration = Duration::from_secs(4);
-
-/// `kill(pid, 0)` says ESRCH: no such process (reaped, not a zombie we still hold, not alive).
-fn gone(pid: &str) -> bool {
-    let out = std::process::Command::new("/bin/kill").args(["-0", pid.trim()]).output().unwrap();
-    !out.status.success() && String::from_utf8_lossy(&out.stderr).contains("No such process")
-}
 
 /// (1) A reply of exactly `MAX_LINE_BYTES` (newline included) passes whole; one byte more ends the stream.
 #[test]
@@ -140,9 +135,45 @@ fn a_child_that_dies_mid_turn_ends_the_turn_and_leaves_nothing() {
     let (leader, kid) = (file(&exe, "pid"), file(&exe, "kid"));
     assert!(!leader.is_empty() && !kid.is_empty());
     let t = Instant::now();
-    while !(gone(&leader) && gone(&kid)) && t.elapsed() < SOON {
+    while !(esrch(&exe, &leader) && esrch(&exe, &kid)) && t.elapsed() < SOON {
         std::thread::sleep(Duration::from_millis(50)); // launchd reaps the orphaned grandchild
     }
-    assert!(gone(&leader), "the leader is reaped");
-    assert!(gone(&kid), "the grandchild that ignores SIGTERM is killed with the group");
+    assert!(esrch(&exe, &leader), "the leader is reaped");
+    assert!(esrch(&exe, &kid), "the grandchild that ignores SIGTERM is killed with the group");
+}
+
+/// #114 L2: ESRCH is read as errno. Our own pid and pid 1 (EPERM: alive, not ours) are not gone; a reaped
+/// child is.
+#[test]
+fn esrch_is_the_errno_only() {
+    let (exe, _, _) = setup("esrch", "");
+    let mut c = std::process::Command::new("/usr/bin/true").spawn().unwrap();
+    let dead = c.id().to_string();
+    c.wait().unwrap();
+    let me = std::process::id().to_string();
+    assert_eq!([esrch(&exe, &me), esrch(&exe, "1"), esrch(&exe, &dead)], [false, false, true]);
+}
+
+/// #114 L1: the sweep removes a dead run's mock and build dir, keeps a live owner's and other names, and
+/// this process left no mock of its own behind.
+#[test]
+fn the_sweep_removes_only_dead_runs() {
+    let (exe, _, _) = setup("sweep", "");
+    let tmp = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    for n in [format!("mock-codex-{}", std::process::id()), format!("mock-codex-src-{}", std::process::id())] {
+        assert!(!tmp.join(n).exists(), "ours is removed after the build");
+    }
+    let d = tmp.join("sweep-dir");
+    let _ = std::fs::remove_dir_all(&d);
+    let mut c = std::process::Command::new("/usr/bin/true").spawn().unwrap();
+    let dead = c.id();
+    c.wait().unwrap();
+    let names = [format!("mock-codex-{dead}"), format!("mock-codex-src-{dead}"), "mock-codex-1".into()];
+    let keep = [format!("mock-codex-{}", std::process::id()), "mock-codex-x".into(), format!("cx-{dead}")];
+    for n in names.iter().chain(&keep) {
+        std::fs::create_dir_all(d.join(n)).unwrap();
+    }
+    sweep(&d, &exe);
+    let left: Vec<bool> = names.iter().chain(&keep).map(|n| d.join(n).exists()).collect();
+    assert_eq!(left, [false, false, true, true, true, true]);
 }
