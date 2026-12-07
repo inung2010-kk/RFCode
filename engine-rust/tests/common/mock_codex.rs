@@ -7,6 +7,9 @@
 //! `<exe>.wrote`), `errflood <n>` n bytes of `ACCESS_TOKEN` lines to stderr (`<exe>.errwrote`), `pid` writes
 //! its own pid to `<exe>.pid`, `exit` exits at once, `tap` starts a grandchild that copies what we write
 //! after that to `<exe>.tap` (it holds our stdin, so writes still land once we are gone).
+//! `persist` (and again at exit if the script has it) writes what a real Codex keeps in `CODEX_HOME`: a log of
+//! argv and env (its own `ACCESS_TOKEN` line left out, as Codex does), a rollout of every line we sent, and a
+//! binary sqlite-like file of both. Any token the engine put in argv, another env key or a line lands there.
 //! `<exe> --kill0 <pid>` runs `kill(pid, 0)` and exits with its errno (0 if it worked).
 #![allow(dead_code)]
 
@@ -30,13 +33,27 @@ fn main() {
     let mut log = String::new();
     for a in std::env::args().skip(1) { log += &format!("arg {a}\n"); }
     for (k, v) in std::env::vars() { log += &format!("env {k}={v}\n"); }
-    std::fs::write(p("env"), log).unwrap();
+    std::fs::write(p("env"), &log).unwrap();
     let script = std::fs::read_to_string(p("script")).unwrap_or_default();
     let mut seen = std::fs::File::create(p("in")).unwrap();
     let mut out = std::io::stdout();
+    let mut sent = String::new();
+    let tok = std::env::var("ACCESS_TOKEN").unwrap_or_default();
+    let persist = |sent: &str| {
+        let home = std::path::PathBuf::from(std::env::var("CODEX_HOME").unwrap());
+        let own = format!("env ACCESS_TOKEN={tok}");
+        let keep = log.lines().filter(|l| *l != own).collect::<Vec<_>>().join("\n");
+        std::fs::create_dir_all(home.join("log")).unwrap();
+        std::fs::create_dir_all(home.join("sessions/2026/12/08")).unwrap();
+        std::fs::write(home.join("log/codex-tui.log"), &keep).unwrap();
+        std::fs::write(home.join("sessions/2026/12/08/rollout-th_1.jsonl"), sent).unwrap();
+        let db = [&b"SQLite format 3\0\x10\x00"[..], keep.as_bytes(), &[0, 0xff, 0], sent.as_bytes()].concat();
+        std::fs::write(home.join("state_5.sqlite"), db).unwrap();
+    };
     for line in std::io::stdin().lock().lines() {
         let line = line.unwrap();
         writeln!(seen, "{line}").unwrap();
+        sent += &format!("{line}\n");
         let id: String = line.split("\"id\":").nth(1).unwrap_or("").chars().take_while(|c| c.is_ascii_digit()).collect();
         let mut on = false;
         for s in script.lines() {
@@ -44,14 +61,20 @@ fn main() {
                 on = if m == "reply" { !line.contains("\"method\"") } else { line.contains(&format!("\"method\":\"{m}\"")) };
             } else if on && (s == "kid" || s == "kidhard") {
                 let trap = if s == "kidhard" { "trap '' TERM; " } else { "" };
-                let sh = format!("{trap}exec /bin/sleep 300");
-                let k = std::process::Command::new("/bin/sh").args(["-c", &sh]).stdout(std::process::Stdio::null()).spawn().unwrap();
-                std::fs::write(p("kid"), k.id().to_string()).unwrap();
+                // The pid file is written after the trap is set, and we wait for it: a SIGTERM to the group
+                // right after this line must find the trap in place (gap 4).
+                let sh = format!("{trap}echo $$ > '{}.new' && mv '{0}.new' '{0}' && exec /bin/sleep 300", p("kid"));
+                std::process::Command::new("/bin/sh").args(["-c", &sh]).stdout(std::process::Stdio::null()).spawn().unwrap();
+                while std::fs::metadata(p("kid")).is_err() {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
             } else if on && s == "tap" {
                 let sh = format!("exec /bin/cat > '{}'", p("tap"));
                 std::process::Command::new("/bin/sh").args(["-c", &sh]).stdout(std::process::Stdio::null()).spawn().unwrap();
             } else if on && s == "pid" {
                 std::fs::write(p("pid"), std::process::id().to_string()).unwrap();
+            } else if on && s == "persist" {
+                persist(&sent);
             } else if on && s == "exit" {
                 std::process::exit(0);
             } else if let (true, Some(n)) = (on, s.strip_prefix("line ")) {
@@ -82,6 +105,9 @@ fn main() {
                 out.flush().unwrap();
             }
         }
+    }
+    if script.lines().any(|s| s == "persist") {
+        persist(&sent);
     }
 }
 "#;
