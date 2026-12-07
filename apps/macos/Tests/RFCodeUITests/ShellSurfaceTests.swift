@@ -105,10 +105,37 @@ import Testing
         #expect(p.isShown)
     }
 
-    @Test @MainActor func hiddenSidebarCountsAsZero() {
-        #expect(MainWindowView.liveSidebarWidth(.detailOnly, measured: 300) == 0)
-        #expect(MainWindowView.liveSidebarWidth(.all, measured: 300) == 300)
-        #expect(MainWindowView.liveSidebarWidth(.doubleColumn, measured: 260) == 260)
+    @Test func hiddenSidebarCountsAsZero() {
+        var p = InspectorPresentation()
+        p.sidebarChanged(.detailOnly, measured: 300)
+        #expect(p.sidebarWidth == 0)
+        p.sidebarChanged(.all, measured: 300)
+        #expect(p.sidebarWidth == 300)
+        p.sidebarChanged(.doubleColumn, measured: 260)
+        #expect(p.sidebarWidth == 260)
+    }
+
+    /// GUARD #125 LOW-2: the sidebar and window widths actually reach the fold state.
+    @Test func sidebarAndWindowWidthsAreWired() throws {
+        let window = try source("MainWindowView.swift")
+        let columns = try source("Shell/ShellColumns.swift")
+        #expect(columns.contains(".reportingWidth(onWidth)"))
+        #expect(window.contains("selection: $selection) { sidebarWidth = $0 }"))
+        #expect(window.contains(".reportingWidth { inspector.windowWidth = $0 }"))
+        #expect(window.contains(".onChange(of: sidebarWidth, initial: true) { inspector.sidebarChanged(columns, measured: sidebarWidth) }"))
+        #expect(window.contains(".onChange(of: columns) { inspector.sidebarChanged(columns, measured: sidebarWidth) }"))
+    }
+
+    /// GUARD #125 LOW-3: New Session (S6) and Terminal (S7) stay off; Changes follows the fold.
+    @Test func toolbarButtonsEnabledState() throws {
+        #expect(!ShellToolbarItem.newSession.isEnabled(inspectorFits: true))
+        #expect(!ShellToolbarItem.terminal.isEnabled(inspectorFits: true))
+        #expect(ShellToolbarItem.changes.isEnabled(inspectorFits: true))
+        #expect(!ShellToolbarItem.changes.isEnabled(inspectorFits: false))
+        let window = try source("MainWindowView.swift")
+        for item in ["newSession", "terminal", "changes"] {
+            #expect(window.contains(".disabled(!ShellToolbarItem.\(item).isEnabled(inspectorFits: inspector.fits))"), "\(item)")
+        }
     }
 
     /// GUARD #123 LOW-1: the window's minimum width comes from the token, not a literal.
@@ -130,15 +157,19 @@ import Testing
         #expect(!AppCommand.newSession.isEnabled)   // S6 turns it on
     }
 
-    /// GUARD #89 LOW-3: the bar names what it allows, and ↩ allows once only while a request waits.
-    @Test @MainActor func approvalShowsTheTargetAndReturnOnlyWhilePending() throws {
+    /// GUARD #89 LOW-3, #125 LOW-1: the bar names what it allows; Esc denies and ↩ allows once, only inside the bar,
+    /// which is drawn only while a request waits.
+    @Test @MainActor func approvalShowsTheTargetAndKeys() throws {
         #expect(ApprovalRequest(kind: .editFile, target: "a.swift").titleKey == "Edit File")
         #expect(ApprovalRequest(kind: .runCommand, target: "ls").titleKey == "Run Command")
-        #expect(ApprovalBar.acceptsReturn(ApprovalRequest(kind: .runCommand, target: "ls")))
-        #expect(!ApprovalBar.acceptsReturn(nil))
+        #expect(ApprovalBar.denyKey == .cancelAction)
+        #expect(ApprovalBar.allowKey == .defaultAction)
         let bar = try source("Shell/ApprovalBar.swift")
         #expect(bar.contains("Text(verbatim: request.target)"))
-        #expect(bar.contains(".keyboardShortcut(Self.acceptsReturn(request) ? .defaultAction : nil)"))
+        #expect(bar.contains("Button(\"Deny\", action: onDeny).buttonStyle(.glass)\n                        .keyboardShortcut(Self.denyKey)"))
+        #expect(bar.contains("Button(\"Allow Once\", action: onAllowOnce).buttonStyle(.glassProminent)\n                        .keyboardShortcut(Self.allowKey)"))
+        #expect(bar.components(separatedBy: ".keyboardShortcut(").count == 3)
+        #expect(bar.contains("    var body: some View {\n        if let request {"))
         #expect(bar.contains("GlassEffectContainer") && bar.contains(".glassProminent"))
     }
 

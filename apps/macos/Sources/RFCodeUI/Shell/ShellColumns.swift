@@ -62,7 +62,7 @@ struct ShellSidebar: View {
         }
         .navigationSplitViewColumnWidth(min: RFTokens.Metric.sidebarMinWidth, ideal: RFTokens.Metric.sidebarWidth,
                                         max: RFTokens.Metric.sidebarMaxWidth)
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { onWidth($0) }
+        .reportingWidth(onWidth)
     }
 }
 

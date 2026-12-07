@@ -30,11 +30,6 @@ public struct MainWindowView: View {
         self.approval = approval
     }
 
-    /// The inspector folds against the sidebar as it is: measured width, or none while it is hidden.
-    static func liveSidebarWidth(_ columns: NavigationSplitViewVisibility, measured: CGFloat) -> CGFloat {
-        columns == .detailOnly ? 0 : measured
-    }
-
     public var body: some View {
         NavigationSplitView(columnVisibility: $columns) {
             ShellSidebar(project: project, connection: connection, selection: $selection) { sidebarWidth = $0 }
@@ -42,7 +37,7 @@ public struct MainWindowView: View {
                     // L6 left: the system adds the sidebar toggle; New Session sits beside it.
                     ToolbarItem(placement: .navigation) {
                         Button {} label: { Label("New Session", systemImage: "square.and.pencil") }
-                            .disabled(!AppCommand.newSession.isEnabled)
+                            .disabled(!ShellToolbarItem.newSession.isEnabled(inspectorFits: inspector.fits))
                             .help(Text(verbatim: AppCommand.newSession.shortcut.description))
                     }
                 }
@@ -58,13 +53,13 @@ public struct MainWindowView: View {
                 .toolbar {
                     ToolbarItem(placement: .primaryAction) {
                         Button {} label: { Label("Terminal", systemImage: "terminal") }
-                            .disabled(true) // S7 turns this on with workspaces.
+                            .disabled(!ShellToolbarItem.terminal.isEnabled(inspectorFits: inspector.fits))
                     }
                     ToolbarItem(placement: .primaryAction) {
                         Button { inspector.toggle() } label: {
                             Label("Changes", systemImage: "sidebar.right")
                         }
-                        .disabled(!inspector.fits)
+                        .disabled(!ShellToolbarItem.changes.isEnabled(inspectorFits: inspector.fits))
                         .help(Text("Toggle Inspector (⌥⌘I)"))
                     }
                 }
@@ -74,10 +69,9 @@ public struct MainWindowView: View {
         // The system owns the sidebar and toolbar material. Keep the content flat.
         .navigationSplitViewStyle(.balanced)
         .frame(minWidth: RFTokens.Metric.windowMinWidth, minHeight: 480)
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { inspector.windowWidth = $0 }
-        .onChange(of: Self.liveSidebarWidth(columns, measured: sidebarWidth), initial: true) { _, width in
-            inspector.sidebarWidth = width
-        }
+        .reportingWidth { inspector.windowWidth = $0 }
+        .onChange(of: sidebarWidth, initial: true) { inspector.sidebarChanged(columns, measured: sidebarWidth) }
+        .onChange(of: columns) { inspector.sidebarChanged(columns, measured: sidebarWidth) }
         .sheet(isPresented: showsOnboarding) {
             OnboardingSheet(onContinue: { method in
                 methodRaw = method.rawValue
