@@ -31,8 +31,10 @@ struct ApprovalBar: View {
     var onDeny: () -> Void = {}
     var onAllowOnce: () -> Void = {}
 
-    /// ↩ is bound to "Allow Once" only while a request waits; with nothing pending there is no bar and no shortcut.
-    static func acceptsReturn(_ request: ApprovalRequest?) -> Bool { request != nil }
+    /// Esc denies, ↩ allows once. Both live only inside the bar, and the bar exists only while a request waits
+    /// (`if let request`), so with nothing pending neither key is taken (GUARD #125 LOW-1).
+    static let denyKey = KeyboardShortcut.cancelAction
+    static let allowKey = KeyboardShortcut.defaultAction
 
     var body: some View {
         if let request {
@@ -46,9 +48,9 @@ struct ApprovalBar: View {
                     .padding(.horizontal, 8)
                     Button("Copy", action: onCopy).buttonStyle(.glass)
                     Button("Deny", action: onDeny).buttonStyle(.glass)
-                        .keyboardShortcut(.cancelAction)
+                        .keyboardShortcut(Self.denyKey)
                     Button("Allow Once", action: onAllowOnce).buttonStyle(.glassProminent)
-                        .keyboardShortcut(Self.acceptsReturn(request) ? .defaultAction : nil)
+                        .keyboardShortcut(Self.allowKey)
                 }
             }
             .padding(12)
