@@ -17,30 +17,48 @@ public struct MainWindowView: View {
     @State private var selection: SessionRow.ID?
     @State private var inspector = InspectorPresentation()
     @State private var windowID = UUID()
+    @State private var columns = NavigationSplitViewVisibility.all
+    @State private var sidebarWidth = RFTokens.Metric.sidebarWidth
     private let changes: [ChangedFile]
+    private let approval: ApprovalRequest?
 
-    public init(project: ProjectState = .noProject, connection: ConnectionSummary = .none, changes: [ChangedFile] = []) {
+    public init(project: ProjectState = .noProject, connection: ConnectionSummary = .none, changes: [ChangedFile] = [],
+                approval: ApprovalRequest? = nil) {
         self.project = project
         self.connection = connection
         self.changes = changes
+        self.approval = approval
+    }
+
+    /// The inspector folds against the sidebar as it is: measured width, or none while it is hidden.
+    static func liveSidebarWidth(_ columns: NavigationSplitViewVisibility, measured: CGFloat) -> CGFloat {
+        columns == .detailOnly ? 0 : measured
     }
 
     public var body: some View {
-        NavigationSplitView {
-            ShellSidebar(project: project, connection: connection, selection: $selection)
+        NavigationSplitView(columnVisibility: $columns) {
+            ShellSidebar(project: project, connection: connection, selection: $selection) { sidebarWidth = $0 }
+                .toolbar {
+                    // L6 left: the system adds the sidebar toggle; New Session sits beside it.
+                    ToolbarItem(placement: .navigation) {
+                        Button {} label: { Label("New Session", systemImage: "square.and.pencil") }
+                            .disabled(!AppCommand.newSession.isEnabled)
+                            .help(Text(verbatim: AppCommand.newSession.shortcut.description))
+                    }
+                }
         } detail: {
             ShellWorkArea(project: project, session: project.session(selection))
-                .inspector(isPresented: Binding(get: { inspector.isShown }, set: { inspector.setShown($0) })) {
+                .overlay(alignment: .bottom) { ApprovalBar(request: approval) }
+                .inspector(isPresented: Binding(get: { inspector.isShown }, set: { inspector.systemSet($0) })) {
                     ShellInspector(changes: changes)
                 }
                 // L4: one status bar under the conversation and the inspector (not the sidebar).
                 .safeAreaInset(edge: .bottom, spacing: 0) { ShellStatusBar(connection: connection) }
+                // L6 right: Terminal, Changes. Settings opens from the sidebar row and ⌘, (no toolbar button).
                 .toolbar {
                     ToolbarItem(placement: .primaryAction) {
-                        SettingsLink {
-                            Label("Settings…", systemImage: "gearshape")
-                        }
-                        .help("Open Settings (⌘,)")
+                        Button {} label: { Label("Terminal", systemImage: "terminal") }
+                            .disabled(true) // S7 turns this on with workspaces.
                     }
                     ToolbarItem(placement: .primaryAction) {
                         Button { inspector.toggle() } label: {
@@ -57,6 +75,9 @@ public struct MainWindowView: View {
         .navigationSplitViewStyle(.balanced)
         .frame(minWidth: RFTokens.Metric.windowMinWidth, minHeight: 480)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { inspector.windowWidth = $0 }
+        .onChange(of: Self.liveSidebarWidth(columns, measured: sidebarWidth), initial: true) { _, width in
+            inspector.sidebarWidth = width
+        }
         .sheet(isPresented: showsOnboarding) {
             OnboardingSheet(onContinue: { method in
                 methodRaw = method.rawValue
@@ -91,6 +112,6 @@ public struct MainWindowView: View {
     ]), changes: [
         ChangedFile(path: "Sources/Sample.swift", diff: "@@ -1,2 +1,2 @@\n let a = 1\n-let b = 2\n+let b = 3"),
         ChangedFile(path: "README.md", diff: "@@ -1 +1 @@\n-Sample\n+Sample text"),
-    ])
+    ], approval: ApprovalRequest(kind: .runCommand, target: "swift test"))
 }
 #endif

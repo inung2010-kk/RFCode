@@ -53,7 +53,7 @@ import Testing
         #expect(p.isShown)
         p.windowWidth = 1147
         #expect(!p.isShown && p.wanted)
-        p.setShown(true)          // no room: ignored
+        p.systemSet(true)         // no room: ignored
         #expect(!p.isShown)
         p.windowWidth = 1148      // wide again: comes back
         #expect(p.isShown)
@@ -62,7 +62,8 @@ import Testing
     /// Asking to show while folded does not change the choice: a hidden inspector stays hidden when it widens.
     @Test func showingWhileFoldedIsIgnored() {
         var p = InspectorPresentation(wanted: false, windowWidth: 1000)
-        p.setShown(true)
+        p.systemSet(true)
+        p.toggle()                // disabled while folded
         #expect(!p.wanted)
         p.windowWidth = 1400
         #expect(!p.isShown)
@@ -77,10 +78,68 @@ import Testing
         #expect(!p.isShown)
         p.toggle()
         #expect(p.isShown)
-        p.windowWidth = 1000
-        p.setShown(false)         // the system closing a folded inspector is still a choice
+    }
+
+    /// GUARD #123 LOW-2: the system writing `false` to the binding (it ran out of room) is not the person's choice.
+    @Test func systemFalseNeverClearsWanted() {
+        var p = InspectorPresentation(windowWidth: 1000)
+        p.systemSet(false)
+        #expect(p.wanted)
         p.windowWidth = 1400
-        #expect(!p.isShown)
+        p.systemSet(false)
+        #expect(p.wanted && p.isShown)
+    }
+
+    /// GUARD #123 LOW-2: folding follows the real sidebar. At 340 pt the inspector needs 1240 pt, so 1148–1239 folds.
+    @Test func foldFollowsTheLiveSidebarWidth() {
+        var p = InspectorPresentation(windowWidth: 1148, sidebarWidth: 340)
+        #expect(p.foldWidth == 1240)
+        for width: CGFloat in [1148, 1200, 1239] {
+            p.windowWidth = width
+            #expect(!p.isShown && !p.fits, "\(width)")
+        }
+        p.windowWidth = 1240
+        #expect(p.isShown)
+        p.sidebarWidth = 0       // sidebar hidden: 900 pt is enough
+        p.windowWidth = 900
+        #expect(p.isShown)
+    }
+
+    @Test @MainActor func hiddenSidebarCountsAsZero() {
+        #expect(MainWindowView.liveSidebarWidth(.detailOnly, measured: 300) == 0)
+        #expect(MainWindowView.liveSidebarWidth(.all, measured: 300) == 300)
+        #expect(MainWindowView.liveSidebarWidth(.doubleColumn, measured: 260) == 260)
+    }
+
+    /// GUARD #123 LOW-1: the window's minimum width comes from the token, not a literal.
+    @Test func windowMinWidthUsesTheToken() throws {
+        let window = try source("MainWindowView.swift")
+        #expect(window.contains(".frame(minWidth: RFTokens.Metric.windowMinWidth,"))
+        #expect(window.components(separatedBy: ".frame(minWidth:").count == 2)
+    }
+
+    /// L6: sidebar toggle (system) + New Session on the left; Terminal, Changes on the right; no Settings button.
+    @Test func toolbarLayout() throws {
+        let window = try source("MainWindowView.swift")
+        #expect(window.contains("ToolbarItem(placement: .navigation)"))
+        let terminal = try #require(window.range(of: "Label(\"Terminal\""))
+        let changes = try #require(window.range(of: "Label(\"Changes\""))
+        #expect(terminal.lowerBound < changes.lowerBound)
+        #expect(!window.contains("SettingsLink"))
+        #expect(try source("Shell/ShellColumns.swift").contains("SettingsLink"))
+        #expect(!AppCommand.newSession.isEnabled)   // S6 turns it on
+    }
+
+    /// GUARD #89 LOW-3: the bar names what it allows, and ↩ allows once only while a request waits.
+    @Test @MainActor func approvalShowsTheTargetAndReturnOnlyWhilePending() throws {
+        #expect(ApprovalRequest(kind: .editFile, target: "a.swift").titleKey == "Edit File")
+        #expect(ApprovalRequest(kind: .runCommand, target: "ls").titleKey == "Run Command")
+        #expect(ApprovalBar.acceptsReturn(ApprovalRequest(kind: .runCommand, target: "ls")))
+        #expect(!ApprovalBar.acceptsReturn(nil))
+        let bar = try source("Shell/ApprovalBar.swift")
+        #expect(bar.contains("Text(verbatim: request.target)"))
+        #expect(bar.contains(".keyboardShortcut(Self.acceptsReturn(request) ? .defaultAction : nil)"))
+        #expect(bar.contains("GlassEffectContainer") && bar.contains(".glassProminent"))
     }
 
     @Test @MainActor func tabFallsBackToTheFirstFile() {
@@ -104,6 +163,9 @@ import Testing
     }
 
     /// SWIFT draft in the -ㅂ니다 style and fixed terms; PIXEL review pending.
+    static let approvalKorean = ["Edit File": "파일 수정", "Run Command": "명령 실행", "Copy": "복사", "Deny": "거절",
+                                 "Allow Once": "한 번 허용", "Terminal": "터미널"]
+
     static let inspectorKorean = ["Toggle Inspector": "검사기 보기/가리기", "Changes": "변경",
                                   "Toggle Inspector (⌥⌘I)": "검사기 보기/가리기 (⌥⌘I)", "No Changes": "변경 없음"]
 
@@ -113,7 +175,7 @@ import Testing
             .appendingPathComponent("../../Resources/Localizable.xcstrings").standardizedFileURL
         let root = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
         let strings = try #require(root["strings"] as? [String: Any])
-        for (en, ko) in Self.inspectorKorean {
+        for (en, ko) in Self.inspectorKorean.merging(Self.approvalKorean, uniquingKeysWith: { a, _ in a }) {
             let unit = ((((strings[en] as? [String: Any])?["localizations"] as? [String: Any])?["ko"]
                 as? [String: Any])?["stringUnit"] as? [String: Any])
             #expect(unit?["value"] as? String == ko, "\(en)")

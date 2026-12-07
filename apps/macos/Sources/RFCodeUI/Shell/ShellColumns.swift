@@ -6,6 +6,8 @@ struct ShellSidebar: View {
     let project: ProjectState
     let connection: ConnectionSummary
     @Binding var selection: SessionRow.ID?
+    /// Reports the column's real width so the inspector folds at the right window width (GUARD #123 LOW-2).
+    var onWidth: (CGFloat) -> Void = { _ in }
     @State private var expanded = true
 
     var body: some View {
@@ -60,6 +62,7 @@ struct ShellSidebar: View {
         }
         .navigationSplitViewColumnWidth(min: RFTokens.Metric.sidebarMinWidth, ideal: RFTokens.Metric.sidebarWidth,
                                         max: RFTokens.Metric.sidebarMaxWidth)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { onWidth($0) }
     }
 }
 

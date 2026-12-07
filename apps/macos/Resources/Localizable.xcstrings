@@ -173,6 +173,16 @@
         }
       }
     },
+    "Allow Once": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "한 번 허용"
+          }
+        }
+      }
+    },
     "Always On": {
       "localizations": {
         "ko": {
@@ -433,6 +443,16 @@
         }
       }
     },
+    "Copy": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "복사"
+          }
+        }
+      }
+    },
     "Couldn’t connect. Check the details and try again.": {
       "localizations": {
         "ko": {
@@ -463,6 +483,16 @@
         }
       }
     },
+    "Deny": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "거절"
+          }
+        }
+      }
+    },
     "Disconnect": {
       "localizations": {
         "ko": {
@@ -489,6 +519,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "신뢰 안 함"
+          }
+        }
+      }
+    },
+    "Edit File": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "파일 수정"
           }
         }
       }
@@ -963,6 +1003,16 @@
         }
       }
     },
+    "Run Command": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "명령 실행"
+          }
+        }
+      }
+    },
     "Runs Claude Code on this Mac": {
       "localizations": {
         "ko": {
@@ -1209,6 +1259,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "계정 전환"
+          }
+        }
+      }
+    },
+    "Terminal": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "터미널"
           }
         }
       }
