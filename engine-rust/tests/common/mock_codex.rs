@@ -7,6 +7,7 @@
 //! `<exe>.wrote`), `errflood <n>` n bytes of `ACCESS_TOKEN` lines to stderr (`<exe>.errwrote`), `pid` writes
 //! its own pid to `<exe>.pid`, `exit` exits at once, `tap` starts a grandchild that copies what we write
 //! after that to `<exe>.tap` (it holds our stdin, so writes still land once we are gone).
+//! `<exe> --kill0 <pid>` runs `kill(pid, 0)` and exits with its errno (0 if it worked).
 #![allow(dead_code)]
 
 use sha2::{Digest, Sha256};
@@ -17,7 +18,13 @@ use std::sync::OnceLock;
 
 const MOCK: &str = r#"
 use std::io::{BufRead, Write};
+extern "C" { fn kill(pid: i32, sig: i32) -> i32; }
 fn main() {
+    let a: Vec<String> = std::env::args().collect();
+    if a.len() == 3 && a[1] == "--kill0" {
+        let r = unsafe { kill(a[2].trim().parse().unwrap(), 0) };
+        std::process::exit(if r == 0 { 0 } else { std::io::Error::last_os_error().raw_os_error().unwrap() });
+    }
     let me = std::env::current_exe().unwrap();
     let p = |e: &str| format!("{}.{e}", me.display());
     let mut log = String::new();
@@ -89,11 +96,12 @@ impl rf_engine::provider::codex_app_server::AccessToken for Tok {
     }
 }
 
-fn mock_bin() -> &'static Path {
-    static BIN: OnceLock<PathBuf> = OnceLock::new();
+/// The mock's bytes. Built in a directory of this process's own and read back, then every file is removed
+/// (#114 M1, L1): test binaries and the child test processes they start never share a file, and none is
+/// left behind. Leftovers of runs killed mid-build are swept first, see `sweep`.
+fn mock_bin() -> &'static [u8] {
+    static BIN: OnceLock<Vec<u8>> = OnceLock::new();
     BIN.get_or_init(|| {
-        // Built in a directory of this process's own, then renamed into place whole: test binaries and the
-        // child test processes they start (#114 M1) never write, build or copy one file at the same time.
         let tmp = Path::new(env!("CARGO_TARGET_TMPDIR"));
         let dir = tmp.join(format!("mock-codex-src-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
@@ -101,11 +109,31 @@ fn mock_bin() -> &'static Path {
         let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".into());
         let ok = std::process::Command::new(rustc).args(["-O", "-o", "mock", "mock.rs"]).current_dir(&dir).status();
         assert!(ok.unwrap().success());
-        let bin = tmp.join(format!("mock-codex-{}", std::process::id()));
-        fs::rename(dir.join("mock"), &bin).unwrap();
+        sweep(tmp, &dir.join("mock"));
+        let bin = fs::read(dir.join("mock")).unwrap();
         fs::remove_dir_all(&dir).unwrap();
         bin
     })
+}
+
+/// `kill(pid, 0)` failed with ESRCH, read as errno through `exe` (a mock), not from a localized message.
+/// Only ESRCH counts: EPERM (alive, not ours) and success both say the process may still be there.
+pub fn esrch(exe: &Path, pid: &str) -> bool {
+    let st = std::process::Command::new(exe).args(["--kill0", pid.trim()]).status().unwrap();
+    st.code() == Some(3)
+}
+
+/// Removes `mock-codex-<pid>` and `mock-codex-src-<pid>` entries in `dir` whose process is gone (ESRCH).
+/// A live owner (ours, or any other test binary still building or reading its mock) keeps its entry.
+pub fn sweep(dir: &Path, exe: &Path) {
+    for e in fs::read_dir(dir).unwrap().flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let pid = name.strip_prefix("mock-codex-").map(|r| r.strip_prefix("src-").unwrap_or(r));
+        let Some(pid) = pid.filter(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())) else { continue };
+        if pid != std::process::id().to_string() && esrch(exe, pid) {
+            let _ = fs::remove_dir_all(e.path()).or_else(|_| fs::remove_file(e.path()));
+        }
+    }
 }
 
 /// A fresh mock with `script`: (exe, its pinned hash, a `CODEX_HOME`).
@@ -114,7 +142,8 @@ pub fn setup(name: &str, script: &str) -> (PathBuf, [u8; 32], PathBuf) {
     let _ = fs::remove_dir_all(&d);
     fs::create_dir_all(d.join("home")).unwrap();
     let exe = d.join("codex-app-server");
-    fs::copy(mock_bin(), &exe).unwrap();
+    fs::write(&exe, mock_bin()).unwrap();
+    fs::set_permissions(&exe, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     fs::write(format!("{}.script", exe.display()), script).unwrap();
     (exe.clone(), Sha256::digest(fs::read(&exe).unwrap()).into(), d.join("home"))
 }
