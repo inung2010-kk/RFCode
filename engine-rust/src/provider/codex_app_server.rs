@@ -151,7 +151,7 @@ impl Proc {
                 let mut line = Vec::new();
                 let n = r.by_ref().take(MAX_LINE_BYTES as u64 + 1).read_until(b'\n', &mut line).unwrap_or(0);
                 let v = serde_json::from_slice::<Value>(&line).ok().filter(|v| n > 0 && v.is_object());
-                if line.len() > MAX_LINE_BYTES || !v.is_some_and(|v| tx.send(v).is_ok()) {
+                if line.len() > MAX_LINE_BYTES || v.is_none_or(|v| tx.send(v).is_err()) {
                     return;
                 }
             }
