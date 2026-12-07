@@ -1,6 +1,6 @@
 # ChatGPT 요금제 연결(ADR 0003) 기능 공백과 PR 분할
 
-작성: ARCH, 2026-12-07. 기준 main `f6fd797`(FORGE 점검 `bf98c31` 뒤 `engine-rust`는 시험 2파일만 바뀜, 아래 [사실]·행 번호는 `f6fd797`에서 확인).
+작성: ARCH, 2026-12-07. 기준 main `f6fd797`(FORGE 점검 `bf98c31` 뒤 `engine-rust`는 시험 2파일만 바뀜, 아래 [사실]·행 번호는 `f6fd797`에서 확인). main `fca02bc`에서도 `engine-rust` 변경 0건이라 행 번호가 같다(GUARD3 #129 L2).
 요청: ATLAS "0005병합 다음". 리뷰: GUARD3. 실계정 시험(T13·T12)은 대표님 승인 전이므로 모든 시험은 모의 서버·모의 app-server·합성 키로 설계한다.
 
 표시: [사실] 코드에서 확인, [추정] 확인 못 함, [제안] ARCH 제안(리뷰·결정 필요).
@@ -37,19 +37,27 @@ FORGE 목록에 없지만 같은 기능에 필요한 공백([사실]):
 
 ## 3. PR 분할 (각 400줄 이하, 시험 포함)
 
-| PR | 내용 | 시험 | 의존 | 담당 | 켜기 전 필수 |
-| --- | --- | --- | --- | --- | --- |
-| C1 | G1 HTTPS 클라이언트 계층: https만, origin 고정(auth.openai.com), 리다이렉트 안 따름, 응답 상한, 오류는 코드만. 엔진 밖 호출은 이 계층 하나로 | 주입한 모의 전송으로 3xx·큰 응답·http 거절 | C1 PR 본문에 공급망 자료(§4-1) | FORGE | 예 |
-| C2 | T2 루프백 리스너(§3.3): 127.0.0.1, 1455→빈 포트, `GET /auth/callback`만, 8 KiB, `state` 불일치 400 후 대기, 한 번만, 5분, 취소, 고정 HTML | T2 전부, 쿼리 값 되비춤 0 | 없음(std `TcpListener`) | FORGE | 예 |
-| C3 | T4 ID 토큰 검증 순수 함수: JWKS 해석, `RS256`만(헤더 `alg` 무시), `iss`·`aud`·`exp`(60초)·`nonce`, `kid` 모르면 1회 재요청 신호, 1시간 캐시 | 합성 JWKS·합성 키로 잘못된 서명·iss·aud·exp·nonce·`alg:none`·HS256 거절 | C1(ring은 C1이 들인다). 네트워크 없음 | FORGE | 예 |
-| C4 | G3 엔진 키체인(ADR 0001 §5, generic password) | 키체인 계층 trait + 메모리 구현으로 단위 시험, 실제 키체인은 개발 빌드에서만(T13 범위, 대표님 승인 뒤) | 없음(`security-framework` 승인, §4-3) | FORGE | 예 |
-| C5 | G4 `accounts.json` 원자적 쓰기·`refresh_state` 표시 + 계정별 잠금(`tokio::sync::Mutex` + `flock`, 10초) | 동시 쓰기, 잘린 파일, 잠금 시간 초과 | 없음 | FORGE | 예 |
-| C6 | G2 등록·코드 교환(§3.1·§3.4): discovery, 토큰 요청, `invalid_grant`, 발급 ID 저장, `sub` 불일치, scope 없으면 `plan_enabled=false` | T1, T3, 모의 인가 서버 | C1·C2·C3·C4·C5 | FORGE | 예 |
-| C7 | T5·T9 갱신(§5.4): 10분 여유, `earliest_refresh_at` 전에는 갱신 안 함, 회전 확정 규칙(`in_flight`·`pending`), 오류 분류, 백오프 3회 | T5 전부(두 엔진 프로세스, 키체인 쓰기 실패 주입, 응답 직후 kill, 갱신 중 signOut), T9 경계 | C1·C4·C5 | FORGE | 예 |
-| C8 | T8 재시작 + `thread/resume`(§5.4 마지막): 턴 사이에만, 같은 `CODEX_HOME`, 턴 중 `unauthorized`는 재전송 없이 끝냄 | 모의 app-server가 재시작 뒤 같은 `threadId`를 이어 가는지, 재전송 0 | 토큰 공급을 trait로 받으면 C7 없이 시작 가능 [제안] | FORGE2 | 예(없으면 약 50분마다 대화가 끊긴다) |
-| C9 | T11 계정 → (토큰, `CODEX_HOME`) 연결 계층. 계정 수는 N개 일반으로 설계한다(상한은 설정값, §4-4). 시험은 두 계정과 세 계정. T10 확장(계정 B 홈에 A 토큰 0건) | 두 계정 모의 | C5(계정 레코드), C8 | FORGE2 | 예. 단, 1.0을 한 계정으로 제한하면 뒤로 미룰 수 있다(NOVA·CEO) |
-| C10 | G5 E-C3 연결: `_rf/chatgpt/*`를 C6~C9에 연결, `openUrl` 알림, `login/cancel` | `connection_tests`의 `unsupported` 기대를 실제 응답으로 | C6·C7·C9 | FORGE2(엔진), SWIFT(앱 쪽은 별도) | 예 |
-| (진행 중) | G6 T7 키 이름 확정 | 기존 T7 계획 | 없음 | FORGE2 | 예 |
+### 3.0 비누출 공통 규칙(모든 C에 적용, GUARD3 #129 M1)
+
+- 비밀: refresh·access·ID 토큰, 인가 `code`, PKCE verifier, 발급 client 비밀값(있다면).
+- 저장은 엔진 키체인(C4)에만 한다. 로그, argv, 오류 문자열, 이벤트, `_rf/*` 응답, 파일(`accounts.json` 포함)에는 0건이다.
+- 메모리에서는 `Zeroizing`(또는 그 래퍼)로만 들고, `Debug`·`Display`는 가린다.
+- 자식에게는 env `ACCESS_TOKEN`으로만 넘긴다(지금 `codex_app_server.rs` 3행 정책).
+- 시험 방식은 모두 같다. 합성 토큰(고정 문자열)을 넣고 해당 출력에서 그 문자열 0건을 확인한다. 아래 표의 "비누출 시험" 열이 C별 대상이다.
+
+| PR | 내용 | 시험 | 의존 | 담당 | 켜기 전 필수 | 비누출 시험 |
+| --- | --- | --- | --- | --- | --- | --- |
+| C1 | G1 HTTPS 클라이언트 계층: https만, origin 고정(auth.openai.com), 리다이렉트 안 따름, 응답 상한, 오류는 코드만. 엔진 밖 호출은 이 계층 하나로 | 주입한 모의 전송으로 3xx·큰 응답·http 거절 | C1 PR 본문에 공급망 자료(§4-1) | FORGE | 예 | 오류는 코드만. 응답 본문·헤더가 오류에 0건 |
+| C2 | T2 루프백 리스너(§3.3): 127.0.0.1, 1455→빈 포트, `GET /auth/callback`만, 8 KiB, `state` 불일치 400 후 대기, 한 번만, 5분, 취소, 고정 HTML | T2 전부, 쿼리 값 되비춤 0 | 없음(std `TcpListener`) | FORGE | 예 | 고정 HTML, 쿼리 값 되비춤 0. `code`가 오류·로그에 0건 |
+| C3 | T4 ID 토큰 검증 순수 함수: JWKS 해석, `RS256`만(헤더 `alg` 무시), `iss`·`aud`·`exp`(60초)·`nonce`, `kid` 모르면 1회 재요청 신호, 1시간 캐시 | 합성 JWKS·합성 키로 잘못된 서명·iss·aud·exp·nonce·`alg:none`·HS256 거절 | C1(ring은 C1이 들인다). 네트워크 없음 | FORGE | 예 | 검증 실패 오류·`Debug`에 토큰 원문·claim 값 0건 |
+| C4 | G3 엔진 키체인(ADR 0001 §5, generic password) | 키체인 계층 trait + 메모리 구현으로 단위 시험, 실제 키체인은 개발 빌드에서만(T13 범위, 대표님 승인 뒤) | 없음(`security-framework` 승인, §4-3) | FORGE | 예 | trait 오류에 비밀·계정 식별자 평문 0건, 메모리 구현 `Debug`에 비밀 0건 |
+| C5 | G4 `accounts.json` 원자적 쓰기·`refresh_state` 표시 + 계정별 잠금(`tokio::sync::Mutex` + `flock`, 10초) | 동시 쓰기, 잘린 파일, 잠금 시간 초과 | 없음 | FORGE | 예 | 합성 토큰을 쓴 뒤 `accounts.json`에 0건 |
+| C6 | G2 등록·코드 교환(§3.1·§3.4): discovery, 토큰 요청, `invalid_grant`, 발급 ID 저장, `sub` 불일치, scope 없으면 `plan_enabled=false` | T1, T3, 모의 인가 서버 | C1·C2·C3·C4·C5 | FORGE | 예 | 모의 인가 서버의 합성 토큰·`code`가 오류·이벤트·`_rf` 응답에 0건 |
+| C7 | T5·T9 갱신(§5.4): 10분 여유, `earliest_refresh_at` 전에는 갱신 안 함, 회전 확정 규칙(`in_flight`·`pending`), 오류 분류, 백오프 3회 | T5 전부(두 엔진 프로세스, 키체인 쓰기 실패 주입, 응답 직후 kill, 갱신 중 signOut), T9 경계 | C1·C4·C5·C6(발급 `client_id`, GUARD3 #129 L1) | FORGE | 예 | 키체인 쓰기 실패·응답 직후 kill 주입 뒤 오류·백오프 상태에 토큰 0건 |
+| C8 | T8 재시작 + `thread/resume`(§5.4 마지막): 턴 사이에만, 같은 `CODEX_HOME`, 턴 중 `unauthorized`는 재전송 없이 끝냄 | 모의 app-server가 재시작 뒤 같은 `threadId`를 이어 가는지, 재전송 0 | 토큰 공급을 trait로 받으면 C7 없이 시작 가능 [제안] | FORGE2 | 예(없으면 약 50분마다 대화가 끊긴다) | 재시작 때 argv에 토큰 0건(env `ACCESS_TOKEN`만) |
+| C9 | T11 계정 → (토큰, `CODEX_HOME`) 연결 계층. 계정 수는 N개 일반으로 설계한다(상한은 설정값, §4-4). 시험은 두 계정과 세 계정. T10 확장(계정 B 홈에 A 토큰 0건) | 두 계정 모의 | C5(계정 레코드), C8 | FORGE2 | 예. 단, 1.0을 한 계정으로 제한하면 뒤로 미룰 수 있다(NOVA·CEO) | 계정 B 홈·env에 A 토큰 0건 |
+| C10 | G5 E-C3 연결: `_rf/chatgpt/*`를 C6~C9에 연결, `openUrl` 알림, `login/cancel` | `connection_tests`의 `unsupported` 기대를 실제 응답으로 | C6·C7·C9 | FORGE2(엔진), SWIFT(앱 쪽은 별도) | 예 | `openUrl` URL에 `state`·`code_challenge`만, verifier·`code`·토큰 0건. `_rf/chatgpt/*` 응답에 토큰 0건 |
+| (진행 중) | G6 T7 키 이름 확정 | 기존 T7 계획 | 없음 | FORGE2 | 예 | 해당 없음(설정 키 이름) |
 
 C4·C7은 400줄을 넘을 수 있다. 넘으면 C4는 trait+메모리 구현 / macOS 구현으로, C7은 갱신 요청·오류 분류 / 회전 확정 규칙으로 나눈다.
 
@@ -61,10 +69,10 @@ C4·C7은 400줄을 넘을 수 있다. 넘으면 C4는 trait+메모리 구현 / 
    - C1 확인 사항: 고른 `reqwest` 버전의 `rustls-tls` 기능이 실제로 `ring`을 끌어오는지, `aws-lc-rs`가 들어오지 않는지를 `cargo tree -e features -i aws-lc-rs`(0건)과 `-i ring`으로 보인다. 버전에 따라 기본 공급자가 다르다[확인 필요]. 루트 인증서 출처(webpki-roots 내장 대 macOS 시스템 저장소)도 C1 본문에 적는다[확인 필요].
    - C1 PR 본문 필수: `cargo tree` 결과, 버전 고정(`=x.y.z`, `Cargo.lock` 커밋), 라이선스(MIT·Apache-2.0·BSD·ISC·Unicode 계열, ADR 0001 §8), `cargo audit` 결과. 공급망 검토 GUARD3.
 2. RS256 검증: `rsa` crate는 쓰지 않는다(RUSTSEC-2023-0071). C1이 들인 `ring`의 `signature::RSA_PKCS1_2048_8192_SHA256`으로 검증만 한다. ARCH 확인: 막는 이유 없음.
-   - JWKS의 `n`·`e`는 `ring::signature::RsaPublicKeyComponents { n, e }.verify(...)`로 바로 쓴다. DER 변환이 필요 없다. 2048비트 미만 키는 이 알고리즘이 거절하므로 따로 검사하지 않는다.
+   - JWKS의 `n`·`e`는 `ring::signature::RsaPublicKeyComponents { n, e }.verify(...)`로 바로 쓴다. DER 변환이 필요 없다. 2048비트 미만 키는 이 알고리즘이 거절하므로 따로 검사하지 않는다. `n`의 앞자리 0 바이트 처리는 `ring` 버전에 따라 다를 수 있다[검증 필요, GUARD3 #129 L3]. C3은 넘기기 전에 앞자리 0을 지우고, 앞자리 0이 붙은 `n` 시험 사례로 검증 성공을 확인한다.
    - `ring`을 `Cargo.toml`에 직접 의존으로 적는다(전이 의존에 기대지 않음). 버전은 `rustls`가 쓰는 것과 같게 고정해 두 벌이 들어오지 않게 한다(`cargo tree -d`로 확인).
    - base64url 해석(JWT 세 조각, `n`·`e`): 새 crate를 넣지 않고 작은 함수로 쓰고 시험한다[제안]. `reqwest`가 이미 `base64`를 끌어오면 C3에서 직접 의존으로 적어도 된다. C3 본문에서 둘 중 하나를 밝힌다.
-   - 시험(C3): 합성 RSA 키는 시험 고정 자료로 둔다(실키 아님). `alg` 헤더가 `none`·`HS256`·`RS512`여도 RS256 검증 경로만 탄다. 1024비트 키 거절.
+   - 시험(C3): 합성 RSA 키는 시험 고정 자료로 둔다(실키 아님). `alg` 헤더가 `none`·`HS256`·`RS512`여도 RS256 검증 경로만 탄다. 1024비트 키 거절. 앞자리 `0x00`이 붙은 `n`으로 검증 성공.
 3. 키체인: `security-framework` 승인. generic password(`SecItemAdd`·`CopyMatching`·`Update`·`Delete`)만 쓴다. 인터넷 비밀번호·인증서·키 생성 API는 쓰지 않는다. 버전 고정·라이선스·`cargo audit`는 C4 본문에.
 4. 1.0 계정 수와 1.0에서 플래그를 켤지는 대표님 결정 항목이다. 그때까지 C9는 N개 일반으로 설계한다: 계정 목록·활성 계정·계정별 `CODEX_HOME`을 개수 가정 없이 다루고, 상한이 정해지면 상수 하나로 막는다. 시험은 2개와 3개 계정으로 섞임 0을 확인한다.
 
