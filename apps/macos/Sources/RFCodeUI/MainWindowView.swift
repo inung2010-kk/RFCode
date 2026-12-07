@@ -4,7 +4,7 @@ import OSLog
 
 /// Main window: two columns (redesign-a README §5 L1·L2, CEO 12-06). The sidebar lists the project with its
 /// sessions; the detail holds the conversation. Sidebar and unified toolbar are system Liquid Glass; the
-/// detail is an opaque token surface. Real sessions and chat arrive in S5–S7.
+/// detail is an opaque token surface. The conversation is S6a; the engine turn is S6b.
 public struct MainWindowView: View {
     private static let logger = Logger(subsystem: "roadfinancial.co.kr.rfcode", category: "Windowing")
 
@@ -19,6 +19,7 @@ public struct MainWindowView: View {
     @State private var windowID = UUID()
     @State private var columns = NavigationSplitViewVisibility.all
     @State private var sidebarWidth = RFTokens.Metric.sidebarWidth
+    @State private var conversation = ConversationModel()
     private let changes: [ChangedFile]
     private let approval: ApprovalRequest?
 
@@ -42,8 +43,12 @@ public struct MainWindowView: View {
                     }
                 }
         } detail: {
-            ShellWorkArea(project: project, session: project.session(selection))
-                .overlay(alignment: .bottom) { ApprovalBar(request: approval) }
+            ShellWorkArea(project: project, session: project.session(selection), conversation: conversation,
+                          awaitingApproval: approval != nil)
+                .overlay(alignment: .bottom) { 
+                    ApprovalBar(request: approval, composerFocused: conversation.composerFocused)
+                        .padding(.bottom, ApprovalBar.composerClearance)
+                }
                 .inspector(isPresented: Binding(get: { inspector.isShown }, set: { inspector.systemSet($0) })) {
                     ShellInspector(changes: changes)
                 }

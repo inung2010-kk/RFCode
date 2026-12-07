@@ -24,9 +24,11 @@ public struct ApprovalRequest: Equatable, Sendable {
 }
 
 /// The floating approval group (L6, README §3): copy · deny · allow once on system glass over the conversation.
-/// It is shown only while a request waits; ↩ allows once only then (GUARD #89 LOW-3). The engine wiring is S6.
+/// It is shown only while a request waits; ↩ allows once only then (GUARD #89 LOW-3). The engine wiring is S6b.
 struct ApprovalBar: View {
     let request: ApprovalRequest?
+    /// While the composer has focus the bar's keys are off (README §6 S6 rule); the buttons stay clickable.
+    var composerFocused = false
     var onCopy: () -> Void = {}
     var onDeny: () -> Void = {}
     var onAllowOnce: () -> Void = {}
@@ -35,6 +37,15 @@ struct ApprovalBar: View {
     /// (`if let request`), so with nothing pending neither key is taken (GUARD #125 LOW-1).
     static let denyKey = KeyboardShortcut.cancelAction
     static let allowKey = KeyboardShortcut.defaultAction
+    /// The bar floats above the composer, not over it.
+    static let composerClearance: CGFloat = 76
+
+    /// The bar's key for `outcome`, only where `ConversationKeys.route` gives that key that outcome.
+    static func shortcut(_ outcome: KeyOutcome, composerFocused: Bool) -> KeyboardShortcut? {
+        let (key, shortcut) = outcome == .deny ? (ConversationKey.escape, denyKey) : (.returnKey, allowKey)
+        let routed = ConversationKeys.route(key, composerFocused: composerFocused, awaitingApproval: true, streaming: false)
+        return routed == outcome ? shortcut : nil
+    }
 
     var body: some View {
         if let request {
@@ -48,9 +59,9 @@ struct ApprovalBar: View {
                     .padding(.horizontal, 8)
                     Button("Copy", action: onCopy).buttonStyle(.glass)
                     Button("Deny", action: onDeny).buttonStyle(.glass)
-                        .keyboardShortcut(Self.denyKey)
+                        .keyboardShortcut(Self.shortcut(.deny, composerFocused: composerFocused))
                     Button("Allow Once", action: onAllowOnce).buttonStyle(.glassProminent)
-                        .keyboardShortcut(Self.allowKey)
+                        .keyboardShortcut(Self.shortcut(.allowOnce, composerFocused: composerFocused))
                 }
             }
             .padding(12)

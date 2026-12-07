@@ -67,13 +67,15 @@ struct ShellSidebar: View {
 }
 
 /// Detail (L2): the selected session's conversation, or an empty state, on the opaque `work` surface.
-/// The status bar sits under this and the inspector (L4, MainWindowView). The conversation arrives with S5–S7.
+/// The status bar sits under this and the inspector (L4, MainWindowView). The conversation is S6a; its engine wiring is S6b.
 struct ShellWorkArea: View {
     /// Opaque, never glass or clear (GUARD #120 LOW-2; `ShellSurfaceTests` and check-release hold this).
     static let surface = RFTokens.work
 
     let project: ProjectState
     let session: SessionRow?
+    var conversation = ConversationModel()
+    var awaitingApproval = false
 
     var body: some View {
         content
@@ -88,8 +90,7 @@ struct ShellWorkArea: View {
 
     @ViewBuilder private var content: some View {
         if session != nil {
-            // The conversation (opaque, not glass) replaces this in S5–S7.
-            Color.clear
+            ConversationView(model: conversation, awaitingApproval: awaitingApproval)
         } else {
             switch project {
             case .noProject:
