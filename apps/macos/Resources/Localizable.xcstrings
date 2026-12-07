@@ -213,6 +213,16 @@
         }
       }
     },
+    "Ask RF Code to change, explain, or run something…": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "RF Code에 변경, 설명, 실행을 요청하세요…"
+          }
+        }
+      }
+    },
     "Base URL": {
       "localizations": {
         "ko": {
@@ -633,6 +643,16 @@
         }
       }
     },
+    "Message": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "메시지"
+          }
+        }
+      }
+    },
     "Model": {
       "localizations": {
         "ko": {
@@ -1049,6 +1069,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "키를 저장하려면 RF Code 엔진이 필요한데, 엔진이 아직 실행되지 않았습니다."
+          }
+        }
+      }
+    },
+    "Send": {
+      "localizations": {
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "보내기"
           }
         }
       }
