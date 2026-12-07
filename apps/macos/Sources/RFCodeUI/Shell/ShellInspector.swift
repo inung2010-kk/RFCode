@@ -4,6 +4,26 @@ enum InspectorStrings {
     static let keys = ["Toggle Inspector", "Changes", "Toggle Inspector (⌥⌘I)", "No Changes"]
 }
 
+extension View {
+    /// Hands this view's width on as it changes. Used for the window and the sidebar (inspector folding).
+    func reportingWidth(_ action: @escaping (CGFloat) -> Void) -> some View {
+        onGeometryChange(for: CGFloat.self) { $0.size.width } action: { action($0) }
+    }
+}
+
+/// L6 toolbar buttons and when they work (GUARD #125 LOW-3). New Session turns on with S6, Terminal with S7.
+enum ShellToolbarItem: CaseIterable {
+    case newSession, terminal, changes
+
+    func isEnabled(inspectorFits: Bool) -> Bool {
+        switch self {
+        case .newSession: AppCommand.newSession.isEnabled
+        case .terminal: false
+        case .changes: inspectorFits
+        }
+    }
+}
+
 /// One changed file for the inspector. S5–S7 fill these from the engine; until then previews use fake data.
 public struct ChangedFile: Identifiable, Equatable, Sendable {
     public var id: String { path }
@@ -29,6 +49,11 @@ struct InspectorPresentation: Equatable {
     var foldWidth: CGFloat { sidebarWidth + RFTokens.Metric.workMinWidth + RFTokens.Metric.inspectorMinWidth }
     var fits: Bool { windowWidth >= foldWidth }
     var isShown: Bool { wanted && fits }
+
+    /// The sidebar wiring in one place (GUARD #125 LOW-2): measured width, or none while the sidebar is hidden.
+    mutating func sidebarChanged(_ columns: NavigationSplitViewVisibility, measured: CGFloat) {
+        sidebarWidth = columns == .detailOnly ? 0 : measured
+    }
 
     mutating func toggle() {
         guard fits else { return }
