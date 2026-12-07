@@ -52,7 +52,7 @@ SwiftUI 앱 ──stdio JSON-RPC(ACP + _rfcode/chatgpt/*)── rf-engine (Rust)
 - `scope=openid profile email offline_access resource.invoke chatgpt.tokens.use.direct`, `resource=https://api.openai.com/v1`.
 - `id_token_hint`는 보내지 않는다(결정). 공식 문서상 선택 항목이고, 보내면 인가 URL이 토큰을 담게 되어 URL 전달 경로(엔진→앱→브라우저) 전체를 비밀 취급해야 한다. 대가: 재인가 때 계정 선택 화면이 한 번 더 뜬다. `login_hint`로 완화한다.
 - 결과적으로 인가 URL에는 토큰이 없다. 그래도 `state`·`code_challenge`가 있으므로 엔진·앱 모두 URL을 로그에 쓰지 않는다.
-- 브라우저 열기: 엔진이 `_rfcode/chatgpt/openUrl` 알림으로 URL을 앱에 주고, 앱이 `NSWorkspace.shared.open`으로 시스템 브라우저를 연다. 엔진이 `/usr/bin/open`을 부르지 않는다(argv 노출, Windows 재사용성). 앱은 URL이 `https://auth.openai.com/api/accounts/authorize?`로 시작할 때만 연다.
+- 브라우저 열기: 엔진이 `_rf/chatgpt/openUrl {attemptId, url}` 알림으로 URL을 앱에 주고, 앱이 `NSWorkspace.shared.open`으로 시스템 브라우저를 연다. 엔진이 `/usr/bin/open`을 부르지 않는다(argv 노출, Windows 재사용성). 앱은 URL이 `https://auth.openai.com/api/accounts/authorize?`로 시작할 때만 연다.
 
 ### 3.3 루프백 콜백
 
@@ -60,7 +60,7 @@ SwiftUI 앱 ──stdio JSON-RPC(ACP + _rfcode/chatgpt/*)── rf-engine (Rust)
 - 받아들이는 요청: `GET /auth/callback` 하나. 그 외 경로·메서드는 404 후 계속 대기. 요청 줄·헤더 상한 8 KiB.
 - `state`를 상수 시간 비교로 확인한다. 다르면 400, 시도 유지(다른 탭 공격 대비). 맞으면 리스너를 즉시 닫는다(한 번만).
 - `error=access_denied`: `state` 확인 뒤 시도 종료, 코드 교환 안 함 → `chatgpt_consent_declined`.
-- 시간 제한 5분, 사용자 취소(`_rfcode/chatgpt/cancelLogin`) 시 즉시 닫는다.
+- 시간 제한 5분, 사용자 취소(`_rf/chatgpt/login/cancel {attemptId}`) 시 즉시 닫는다. 끝은 `_rf/chatgpt/login/ended`로 알린다(design gaps §6.3).
 - 응답 HTML은 고정 문구("RF Code로 돌아가세요")만. 쿼리 값을 되비추지 않는다.
 
 ### 3.4 코드 교환과 검증
@@ -185,7 +185,7 @@ SwiftUI 앱 ──stdio JSON-RPC(ACP + _rfcode/chatgpt/*)── rf-engine (Rust)
 
 ## 9. 앱↔엔진 계약 추가 (SWIFT·PIXEL 영향)
 
-- ACP 확장 메서드(엔진 쪽 이름공간 `_rfcode/chatgpt/`):
+- ACP 확장 메서드(엔진 쪽 이름공간 `_rfcode/chatgpt/`): [정정: 이름·params는 `docs/design/chatgpt-plan-gaps.md` §6이 우선한다]
   - `accounts/list` → `{accounts:[{localId,label,email,planEnabled,active}]}`
   - `login/start {localId?}` → 엔진이 `openUrl` 알림 후 결과를 `login/finished {localId}` 또는 오류 코드로 알림. `localId` 없으면 새 계정.
   - `login/cancel`, `accounts/setActive {localId}`, `accounts/rename {localId,label}`, `accounts/signOut {localId}` → `{remoteRevoked: bool}`
