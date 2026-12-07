@@ -188,6 +188,20 @@ mod tests {
     }
 
     #[test]
+    fn non_ascii_hosts_are_refused_and_the_origin_still_parses() {
+        // `idna_adapter = 1.0.0` (Cargo.toml) turns IDNA off; this pins that choice.
+        for u in ["https://bücher.example/", "https://xn--bcher-kva.example\u{2024}/", "https://аuth.openai.com/"] {
+            assert!(reqwest::Url::parse(u).is_err(), "{u:?}");
+        }
+        let o = reqwest::Url::parse(ORIGIN).unwrap();
+        assert_eq!(
+            (o.scheme(), o.host_str(), o.origin().ascii_serialization().as_str()),
+            ("https", Some("auth.openai.com"), ORIGIN)
+        );
+        assert_eq!(Https::new().unwrap().url("/ü").map(|_| ()), Err(HttpError::Path));
+    }
+
+    #[test]
     fn only_plain_paths_on_the_origin() {
         let h = Https::new().unwrap();
         for p in [
