@@ -8,3 +8,5 @@ Open-source AI coding agent by Road Financial AI Lab.
 Bring your own key; works with OpenAI-compatible providers. Status: pre-alpha, private until launch.
 
 Copyright (c) 2026 Road Financial. MIT License.
+
+This is currently under development.
