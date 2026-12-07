@@ -9,11 +9,28 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use std::{fs, thread};
 
-fn dir(name: &str) -> PathBuf {
+/// A per-run folder, removed when the test ends (pass or panic) so runs do not pile up
+/// (GUARD3 #132 L2).
+struct Tmp(PathBuf);
+
+impl std::ops::Deref for Tmp {
+    type Target = PathBuf;
+    fn deref(&self) -> &PathBuf {
+        &self.0
+    }
+}
+
+impl Drop for Tmp {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn dir(name: &str) -> Tmp {
     let d = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("acc-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&d);
     fs::create_dir_all(&d).unwrap();
-    d
+    Tmp(d)
 }
 
 fn account(local_id: &str) -> Account {
@@ -42,7 +59,8 @@ fn first_update_makes_a_private_file_with_a_v4_host_id() {
     s.update(|a| a.accounts.push(account("a1"))).unwrap();
     let a = s.read().unwrap().unwrap();
     for n in 0..16 {
-        let other = Store::at(&dir(&format!("first{n}")));
+        let od = dir(&format!("first{n}"));
+        let other = Store::at(&od);
         let h = other.update(|a| a.host_id.clone()).unwrap();
         let id = h.strip_prefix("urn:uuid:").unwrap();
         assert_eq!((id.len(), &id[14..15]), (36, "4"), "{id}");
@@ -137,8 +155,9 @@ async fn the_account_lock_serialises_engines_and_times_out() {
     // Another engine (flock) and this engine (mutex) both wait it out, then give up.
     for s in [&two, &one] {
         let t = Instant::now();
-        assert_eq!(s.lock_account("a1", Duration::from_millis(300)).await.map(|_| ()), Err(StoreError::LockTimeout));
-        assert!(t.elapsed() >= Duration::from_millis(300) && t.elapsed() < Duration::from_secs(3));
+        assert_eq!(s.lock_account("a1", Duration::from_millis(500)).await.map(|_| ()), Err(StoreError::LockTimeout));
+        // Tight upper bound: a wait of twice the limit fails here (GUARD3 #132 L1).
+        assert!(t.elapsed() >= Duration::from_millis(500) && t.elapsed() < Duration::from_secs(1), "{:?}", t.elapsed());
     }
     // Other accounts are not held up.
     drop(two.lock_account("b2", Duration::from_millis(300)).await.unwrap());
@@ -165,7 +184,8 @@ async fn a_waiter_gets_the_lock_once_it_is_released() {
 
 #[tokio::test]
 async fn local_ids_cannot_leave_the_lock_folder() {
-    let s = Store::at(&dir("ids"));
+    let d = dir("ids");
+    let s = Store::at(&d);
     for id in ["", "../a1", "a/b", ".", "a1.lock", &"a".repeat(65)] {
         assert_eq!(s.lock_account(id, LOCK_WAIT).await.map(|_| ()), Err(StoreError::InvalidId), "{id}");
     }
@@ -183,7 +203,7 @@ async fn a_killed_holder_does_not_leave_the_account_locked() {
     let d = dir("killed");
     let mut child = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "a_killed_holder_does_not_leave_the_account_locked", "--nocapture"])
-        .env("RF_ACC_HOLD", &d)
+        .env("RF_ACC_HOLD", &*d)
         .stdout(std::process::Stdio::null())
         .spawn()
         .unwrap();
@@ -197,4 +217,46 @@ async fn a_killed_holder_does_not_leave_the_account_locked() {
     child.kill().unwrap();
     child.wait().unwrap();
     drop(s.lock_account("a1", Duration::from_secs(2)).await.unwrap());
+}
+
+/// Non-leak column (C5): accounts.json never holds a token. After every kind of write the file has
+/// no synthetic token and only the allowed keys; a file that carries a token field is refused
+/// (GUARD3 #132 M1).
+#[test]
+fn accounts_json_holds_no_token_and_only_known_keys() {
+    const TOKEN: &str = "rfct_synthetic_access_0123456789";
+    let d = dir("noleak");
+    let s = Store::at(&d);
+    let mut a1 = account("a1");
+    a1.refresh_state = Some(RefreshState::Pending { pid: 1, started_at: 2 });
+    // Tokens live beside the store in the same process (as C3/C6 will hold them); none may be written.
+    let held = (TOKEN.to_string(), format!("Bearer {TOKEN}"));
+    s.update(|a| {
+        a.accounts.push(a1);
+        a.accounts.push(account("a2"));
+        a.active_local_id = Some("a1".into());
+    })
+    .unwrap();
+    let f = d.join("chatgpt/accounts.json");
+    let text = fs::read_to_string(&f).unwrap();
+    assert!(!text.contains("rfct_") && !text.contains(&held.0) && !text.contains(&held.1), "{text}");
+    let top = ["host_id", "accounts", "active_local_id"];
+    let acct =
+        ["local_id", "label", "email", "sub", "client_id", "plan_enabled", "signed_in", "created_at", "refresh_state"];
+    let mark = ["state", "pid", "started_at"];
+    let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let keys = |o: &serde_json::Value| o.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
+    assert!(keys(&v).iter().all(|k| top.contains(&k.as_str())), "{v}");
+    for a in v["accounts"].as_array().unwrap() {
+        assert!(keys(a).iter().all(|k| acct.contains(&k.as_str())), "{a}");
+        if let Some(m) = a.get("refresh_state") {
+            assert!(keys(m).iter().all(|k| mark.contains(&k.as_str())), "{m}");
+        }
+    }
+    for k in ["access_token", "refresh_token", "id_token"] {
+        let mut bad = v.clone();
+        bad["accounts"][0][k] = serde_json::Value::from(TOKEN);
+        fs::write(&f, bad.to_string()).unwrap();
+        assert_eq!(s.read(), Err(StoreError::Corrupt), "{k}");
+    }
 }
