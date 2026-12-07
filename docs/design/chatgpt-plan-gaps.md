@@ -39,10 +39,10 @@ FORGE 목록에 없지만 같은 기능에 필요한 공백([사실]):
 
 | PR | 내용 | 시험 | 의존 | 담당 | 켜기 전 필수 |
 | --- | --- | --- | --- | --- | --- |
-| C1 | G1 HTTPS 클라이언트 계층: https만, origin 고정(auth.openai.com), 리다이렉트 안 따름, 응답 상한, 오류는 코드만. 엔진 밖 호출은 이 계층 하나로 | 주입한 모의 전송으로 3xx·큰 응답·http 거절 | crate 결정(§4-1) | C1 PR 본문에 공급망 자료(§4-1) | 예 |
+| C1 | G1 HTTPS 클라이언트 계층: https만, origin 고정(auth.openai.com), 리다이렉트 안 따름, 응답 상한, 오류는 코드만. 엔진 밖 호출은 이 계층 하나로 | 주입한 모의 전송으로 3xx·큰 응답·http 거절 | C1 PR 본문에 공급망 자료(§4-1) | FORGE | 예 |
 | C2 | T2 루프백 리스너(§3.3): 127.0.0.1, 1455→빈 포트, `GET /auth/callback`만, 8 KiB, `state` 불일치 400 후 대기, 한 번만, 5분, 취소, 고정 HTML | T2 전부, 쿼리 값 되비춤 0 | 없음(std `TcpListener`) | FORGE | 예 |
-| C3 | T4 ID 토큰 검증 순수 함수: JWKS 해석, `RS256`만(헤더 `alg` 무시), `iss`·`aud`·`exp`(60초)·`nonce`, `kid` 모르면 1회 재요청 신호, 1시간 캐시 | 합성 JWKS·합성 키로 잘못된 서명·iss·aud·exp·nonce·`alg:none`·HS256 거절 | crate 결정(§4-2). 네트워크 없음 | C1(ring은 C1이 들인다). 네트워크 없음 | 예 |
-| C4 | G3 엔진 키체인(ADR 0001 §5, generic password) | 키체인 계층 trait + 메모리 구현으로 단위 시험, 실제 키체인은 개발 빌드에서만(T13 범위, 대표님 승인 뒤) | crate 결정(§4-3) | 없음(`security-framework` 승인, §4-3) | 예 |
+| C3 | T4 ID 토큰 검증 순수 함수: JWKS 해석, `RS256`만(헤더 `alg` 무시), `iss`·`aud`·`exp`(60초)·`nonce`, `kid` 모르면 1회 재요청 신호, 1시간 캐시 | 합성 JWKS·합성 키로 잘못된 서명·iss·aud·exp·nonce·`alg:none`·HS256 거절 | C1(ring은 C1이 들인다). 네트워크 없음 | FORGE | 예 |
+| C4 | G3 엔진 키체인(ADR 0001 §5, generic password) | 키체인 계층 trait + 메모리 구현으로 단위 시험, 실제 키체인은 개발 빌드에서만(T13 범위, 대표님 승인 뒤) | 없음(`security-framework` 승인, §4-3) | FORGE | 예 |
 | C5 | G4 `accounts.json` 원자적 쓰기·`refresh_state` 표시 + 계정별 잠금(`tokio::sync::Mutex` + `flock`, 10초) | 동시 쓰기, 잘린 파일, 잠금 시간 초과 | 없음 | FORGE | 예 |
 | C6 | G2 등록·코드 교환(§3.1·§3.4): discovery, 토큰 요청, `invalid_grant`, 발급 ID 저장, `sub` 불일치, scope 없으면 `plan_enabled=false` | T1, T3, 모의 인가 서버 | C1·C2·C3·C4·C5 | FORGE | 예 |
 | C7 | T5·T9 갱신(§5.4): 10분 여유, `earliest_refresh_at` 전에는 갱신 안 함, 회전 확정 규칙(`in_flight`·`pending`), 오류 분류, 백오프 3회 | T5 전부(두 엔진 프로세스, 키체인 쓰기 실패 주입, 응답 직후 kill, 갱신 중 signOut), T9 경계 | C1·C4·C5 | FORGE | 예 |
