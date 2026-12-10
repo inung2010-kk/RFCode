@@ -1,0 +1,723 @@
+//! Window chrome and cards (PIXEL G3 v0.1 §3/§6, v0.3 §2/§4): inset sidebar, titlebar, status
+//! bar, composer card, approval card, engine-error card and the empty state.
+
+use gpui::{
+    AnyElement, Context, Div, Focusable, KeyDownEvent, MouseButton, Role, SharedString, Stateful, Window, div, list,
+    prelude::*, px,
+};
+use rf_code_state::{ConnectionState, Decision, EnginePhase};
+
+use super::{AppView, Tone, elapsed_text, failure_text};
+use crate::a11y::DisabledButton;
+use crate::icons::Icon;
+use crate::keys;
+use crate::theme::{self, Chrome};
+
+/// Every top-level area of the window.
+impl AppView {
+    pub(super) fn render_sidebar(&self, cx: &mut Context<Self>) -> Div {
+        let chrome = self.chrome;
+        div().flex_none().h_full().p(theme::SIDEBAR_INSET).child(
+            div()
+                .id("sidebar")
+                .role(Role::Group)
+                .accessibility_id("sidebar")
+                .aria_label("Sessions")
+                .w(theme::SIDEBAR_WIDTH)
+                .h_full()
+                .flex()
+                .flex_col()
+                .rounded(theme::R_CARD)
+                .bg(chrome.inset())
+                .border_1()
+                .border_color(chrome.inset_border())
+                .px(theme::SIDEBAR_PAD)
+                .pb(theme::SIDEBAR_PAD)
+                // Top row: the traffic lights sit at its left (TitlebarOptions), the toggle at its right.
+                .child(
+                    div()
+                        .flex_none()
+                        .h(theme::TITLEBAR - theme::SIDEBAR_INSET)
+                        .flex()
+                        .items_start()
+                        .justify_end()
+                        .child(self.sidebar_toggle(cx)),
+                )
+                .child(self.workspace_label(chrome))
+                .child(
+                    theme::SECTION
+                        .on(div())
+                        .px(theme::SP2)
+                        .pt(theme::SP3)
+                        .pb(theme::SP1)
+                        .text_color(chrome.quiet_text())
+                        .child("Sessions"),
+                )
+                .children(self.session_row())
+                .child(div().flex_1())
+                .child(settings(chrome)),
+        )
+    }
+
+    fn sidebar_toggle(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let label = if self.sidebar_open { "Hide sidebar" } else { "Show sidebar" };
+        icon_button("sidebar-toggle", label, Icon::Sidebar)
+            .on_click(cx.listener(|this, _, window, cx| this.on_toggle_sidebar(&super::ToggleSidebar, window, cx)))
+    }
+
+    /// Read-only: "RF Code" while the engine runs in the temp folder (ATLAS 2026-12-11).
+    fn workspace_label(&self, chrome: Chrome) -> Stateful<Div> {
+        let (name, label) = match &self.workspace.folder {
+            Some(folder) => (folder.clone(), format!("Workspace: {folder}")),
+            None => (super::APP_NAME.to_string(), super::APP_NAME.to_string()),
+        };
+        let folder = self.workspace.folder.is_some();
+        theme::LABEL
+            .on(div().id("workspace"))
+            .role(Role::Label)
+            .aria_label(SharedString::from(label))
+            .h(theme::CONTROL_H)
+            .px(theme::SP2)
+            .flex()
+            .items_center()
+            .gap(theme::SP2)
+            .text_color(theme::text_primary())
+            .when(folder, |d| d.child(Icon::Folder.element().size(theme::ICON).text_color(chrome.quiet_text())))
+            .child(div().min_w_0().truncate().child(name))
+    }
+
+    /// The current session only: the engine has no session list yet (no made-up rows, v0.1).
+    fn session_row(&self) -> Option<Stateful<Div>> {
+        self.state.session_id()?;
+        let title = self.session_title().unwrap_or_else(|| "New session".into());
+        let streaming = matches!(self.state.phase(), EnginePhase::Streaming(_));
+        let (short, spoken) = elapsed_text(self.last_activity.map(|t| t.elapsed()).unwrap_or_default());
+        let branch = self.workspace.branch.clone();
+        let model = self.model().map(str::to_string);
+        let meta: Vec<String> = branch.iter().chain(model.iter()).cloned().collect();
+
+        let mut label = vec![title.clone(), if streaming { "in progress".into() } else { spoken }];
+        label.extend(branch.as_ref().map(|b| format!("branch {b}")));
+        label.extend(model.clone());
+
+        let time = if streaming {
+            // A static progress dot, no animation (v0.3 §2-c).
+            div().size(px(6.)).rounded_full().bg(theme::accent_text()).into_any_element()
+        } else {
+            theme::META.on(div()).text_color(theme::text_secondary()).child(short).into_any_element()
+        };
+        Some(
+            div()
+                .id("session")
+                .role(Role::Button)
+                .accessibility_id("session-current")
+                .aria_label(SharedString::from(label.join(", ")))
+                .aria_selected(true)
+                .relative()
+                .flex_none()
+                .h(if meta.is_empty() { theme::SESSION_ROW_SHORT } else { theme::SESSION_ROW_TALL })
+                .rounded(theme::R_CONTROL)
+                .bg(theme::bg_raised())
+                .pl(theme::SP3)
+                .pr(theme::SP2)
+                .flex()
+                .flex_col()
+                .justify_center()
+                .gap(px(2.))
+                .child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top(theme::SP2)
+                        .bottom(theme::SP2)
+                        .w(theme::SELECTED_BAR)
+                        .rounded_full()
+                        .bg(theme::accent()),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(theme::SP2)
+                        .child(
+                            theme::LABEL
+                                .on(div())
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(theme::text_primary())
+                                .child(title),
+                        )
+                        .child(time),
+                )
+                .when(!meta.is_empty(), |d| {
+                    d.child(
+                        theme::META
+                            .on(div())
+                            .flex()
+                            .items_center()
+                            .gap(theme::SP1)
+                            .text_color(theme::text_secondary())
+                            .when(branch.is_some(), |d| {
+                                d.child(
+                                    Icon::Branch.element().size(theme::ICON_META).text_color(theme::text_secondary()),
+                                )
+                            })
+                            .child(div().min_w_0().truncate().child(meta.join(" · "))),
+                    )
+                }),
+        )
+    }
+
+    pub(super) fn render_main(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let chrome = self.chrome;
+        let title = self.session_title().unwrap_or_else(|| super::APP_NAME.into());
+        let empty = self.state.messages().is_empty();
+        let show_jump = self.scrolled_up && !empty;
+        let messages = list(self.list.clone(), cx.processor(Self::render_row)).size_full();
+        let column = || div().w_full().max_w(theme::CONVERSATION_MAX + theme::SP4 * 2.).px(theme::SP4);
+
+        div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            // Titlebar band over the conversation column.
+            .child(
+                div()
+                    .flex_none()
+                    .h(theme::TITLEBAR)
+                    .flex()
+                    .items_center()
+                    .gap(theme::SP2)
+                    .px(theme::SP4)
+                    .bg(chrome.bar())
+                    .border_b_1()
+                    .border_color(chrome.divider())
+                    .when(!self.sidebar_open, |d| d.pl(theme::TRAFFIC_LIGHTS_W).child(self.sidebar_toggle(cx)))
+                    .child(
+                        theme::TITLE
+                            .on(div().id("title"))
+                            .role(Role::Heading)
+                            .aria_label(SharedString::from(title.clone()))
+                            .min_w_0()
+                            .truncate()
+                            .text_color(theme::text_primary())
+                            .child(title),
+                    ),
+            )
+            // Conversation: always opaque (v0.2 option B).
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .bg(theme::bg_window())
+                    .child(
+                        div()
+                            .id("messages")
+                            .role(Role::List)
+                            .accessibility_id("messages")
+                            .aria_label("Messages")
+                            .relative()
+                            .flex_1()
+                            .min_h_0()
+                            .w_full()
+                            .child(messages)
+                            .when(empty, |d| d.child(self.empty_state()))
+                            .when(show_jump, |d| d.child(self.jump_button(cx))),
+                    )
+                    .child(
+                        div().flex_none().w_full().flex().justify_center().pb(theme::SP3).child(
+                            column()
+                                .flex()
+                                .flex_col()
+                                .gap(theme::SP2)
+                                .when(self.failed(), |d| d.child(self.error_card(window, cx)))
+                                .when(self.state.pending_approval().is_some(), |d| {
+                                    d.child(self.approval_card(window, cx))
+                                })
+                                .child(self.composer_card(window, cx)),
+                        ),
+                    ),
+            )
+            .child(self.status_bar(chrome))
+    }
+
+    fn status_bar(&self, chrome: Chrome) -> Div {
+        let status = self.status();
+        let dot = div().flex_none().size(px(6.)).rounded_full();
+        let dot = match status.tone {
+            Tone::Good => dot.bg(theme::success()),
+            Tone::Quiet => dot.bg(theme::text_secondary()),
+            // Hollow while something is in progress.
+            Tone::Busy => dot.border_1().border_color(theme::accent_text()),
+            Tone::Danger => dot.bg(theme::danger()),
+        };
+        theme::META
+            .on(div())
+            .flex_none()
+            .h(theme::STATUS_BAR)
+            .flex()
+            .items_center()
+            .gap(theme::SP2)
+            .px(theme::SP4)
+            .bg(chrome.bar())
+            .border_t_1()
+            .border_color(chrome.divider())
+            .child(dot)
+            .child(
+                div()
+                    .id("status")
+                    .role(Role::Status)
+                    .accessibility_id("status")
+                    .aria_label(SharedString::from(status.label))
+                    .min_w_0()
+                    .truncate()
+                    .text_color(if status.tone == Tone::Danger { theme::danger() } else { theme::text_secondary() })
+                    .child(status.text),
+            )
+            .child(div().flex_1())
+            .when_some(self.workspace.branch.clone(), |d, branch| {
+                d.child(
+                    div()
+                        .id("status-branch")
+                        .role(Role::Label)
+                        .aria_label(SharedString::from(format!("Branch: {branch}")))
+                        .flex()
+                        .items_center()
+                        .gap(theme::SP1)
+                        .text_color(theme::text_secondary())
+                        .child(Icon::Branch.element().size(theme::ICON_META).text_color(theme::text_secondary()))
+                        .child(branch),
+                )
+            })
+    }
+
+    /// v0.1 §3 empty state, the "Connecting" notice and the no-provider card (ATLAS 2026-12-11).
+    fn empty_state(&self) -> Div {
+        let phase = self.state.phase();
+        let connecting =
+            matches!(phase, EnginePhase::Idle | EnginePhase::Starting { .. } | EnginePhase::OpeningSession { .. });
+        let no_provider = matches!(phase, EnginePhase::Ready)
+            && !self.state.connection().is_some_and(|c| c.state == ConnectionState::Ready);
+        let place: Vec<String> = self.workspace.folder.iter().chain(self.workspace.branch.iter()).cloned().collect();
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(theme::SP3)
+            .px(theme::SP4)
+            .when(connecting, |d| {
+                d.child(
+                    theme::META
+                        .on(div())
+                        .absolute()
+                        .top(theme::SP3)
+                        .text_color(theme::text_secondary())
+                        .child("Connecting to the engine…"),
+                )
+            })
+            .child(theme::TITLE.on(div()).text_color(theme::text_primary()).child("What should we work on?"))
+            .when(!place.is_empty(), |d| {
+                d.child(theme::META.on(div()).text_color(theme::text_secondary()).child(place.join("  ·  ")))
+            })
+            .when(no_provider, |d| {
+                d.child(
+                    div()
+                        .id("provider")
+                        .role(Role::Group)
+                        .accessibility_id("provider")
+                        .aria_label("No AI provider connected.")
+                        .mt(theme::SP3)
+                        .p(theme::SP3)
+                        .rounded(theme::R_CARD)
+                        .bg(theme::bg_panel())
+                        .border_1()
+                        .border_color(theme::border_subtle())
+                        .flex()
+                        .flex_col()
+                        .gap(theme::SP2)
+                        .child(
+                            theme::LABEL.on(div()).text_color(theme::text_primary()).child("No AI provider connected."),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(theme::SP2)
+                                .child(disabled_neutral("open-settings", "Open Settings"))
+                                .child(
+                                    theme::META
+                                        .on(div())
+                                        .text_color(theme::text_secondary())
+                                        .child("Available in a later version"),
+                                ),
+                        ),
+                )
+            })
+    }
+
+    fn error_card(&self, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
+        let reason = match self.state.phase() {
+            EnginePhase::Failed(f) => failure_text(f),
+            _ => String::new(),
+        };
+        let text = format!("Engine stopped: {reason}.");
+        let focused = self.restart_focus.is_focused(window);
+        div()
+            .id("engine-error")
+            .role(Role::Group)
+            .accessibility_id("engine-error")
+            .aria_label(SharedString::from(text.clone()))
+            .p(theme::SP3)
+            .rounded(theme::R_CARD)
+            .bg(theme::bg_panel())
+            .flex()
+            .gap(theme::SP2)
+            .child(Icon::Close.element().size(theme::ICON).mt(px(2.)).text_color(theme::danger()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(theme::SP1)
+                    .child(div().text_color(theme::text_primary()).child(text))
+                    .child(
+                        theme::META.on(div()).text_color(theme::text_secondary()).child("Your conversation is kept."),
+                    )
+                    .child(
+                        div().flex().justify_end().child(ring(
+                            focused,
+                            neutral_button("restart", "Restart engine")
+                                .track_focus(&self.restart_focus)
+                                .on_click(cx.listener(|this, _, window, cx| this.restart(window, cx)))
+                                .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                                    // Return/Space on the focused button, as for Deny.
+                                    let focused = this.restart_focus.is_focused(window);
+                                    if keys::deny_key(Self::button_key(event), focused) {
+                                        cx.stop_propagation();
+                                        this.restart(window, cx);
+                                    }
+                                })),
+                        )),
+                    ),
+            )
+    }
+
+    /// v0.1 §6.3: deny-first, both buttons neutral, no shortcut that allows (F6/F8 kept).
+    fn approval_card(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let Some(p) = self.state.pending_approval() else { return div().into_any_element() };
+        let title = format!("RF Code wants to: {}", p.title.clone().unwrap_or_else(|| "Use a tool".into()));
+        let target = p.target.clone();
+        let allowable = p.options.iter().any(|o| o.kind == rf_code_state::OptionKind::AllowOnce);
+        let allow_enabled = self.allow_enabled();
+        let deny_focused = self.deny_focus.is_focused(window);
+        let allow_focused = self.allow_focus.is_focused(window);
+
+        let deny = neutral_button("deny", "Deny")
+            .track_focus(&self.deny_focus)
+            .on_click(cx.listener(|this, _, window, cx| this.resolve(Decision::Deny, window, cx)))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                let focused = this.deny_focus.is_focused(window);
+                if keys::deny_key(Self::button_key(event), focused) {
+                    cx.stop_propagation();
+                    this.resolve(Decision::Deny, window, cx);
+                }
+            }));
+        let allow = if allow_enabled {
+            neutral_button("allow", "Allow once")
+                .track_focus(&self.allow_focus)
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(|this, _, window, cx| {
+                    if this.allow_enabled() {
+                        this.resolve(Decision::AllowOnce, window, cx)
+                    }
+                }))
+                .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                    let focused = this.allow_focus.is_focused(window);
+                    if keys::allow_key(Self::button_key(event), focused, this.allow_enabled()) {
+                        cx.stop_propagation();
+                        this.resolve(Decision::AllowOnce, window, cx);
+                    }
+                }))
+                .into_any_element()
+        } else {
+            disabled_neutral("allow", "Allow once").into_any_element()
+        };
+
+        div()
+            .id("approval")
+            .role(Role::Group)
+            .accessibility_id("approval")
+            .aria_label("Permission request")
+            .key_context("Approval")
+            .p(theme::SP3)
+            .rounded(theme::R_CARD)
+            .border_1()
+            .border_color(theme::warn())
+            .bg(theme::warn_bg())
+            .flex()
+            .gap(theme::SP2)
+            .child(Icon::Shield.element().size(theme::ICON).mt(px(1.)).text_color(theme::warn()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(theme::SP1)
+                    .child(
+                        theme::LABEL
+                            .on(div().id("approval-title"))
+                            .role(Role::Label)
+                            .aria_label(SharedString::from(title.clone()))
+                            .text_color(theme::warn_text())
+                            .child(title),
+                    )
+                    .when_some(target, |d, t| {
+                        d.child(theme::CODE.on(div()).font(theme::code_font()).text_color(theme::warn_text()).child(t))
+                    })
+                    .when(!allowable, |d| {
+                        d.child(
+                            theme::META
+                                .on(div())
+                                .text_color(theme::warn_text())
+                                .child("This request can't be allowed once."),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(theme::SP2)
+                            .mt(theme::SP1)
+                            .child(ring(deny_focused, deny))
+                            .child(ring(allow_focused, allow))
+                            .child(div().flex_1())
+                            .child(theme::META.on(div()).text_color(theme::warn_text()).child("Esc = Deny")),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// Composer card (v0.3 §2-d): read-only context chips, the text field, the model chip when the
+    /// engine names one, and Send or Stop in the same corner.
+    fn composer_card(&self, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
+        let enabled = self.composer_enabled();
+        let focused = enabled && self.composer.focus_handle(cx).is_focused(window);
+        let field = if enabled {
+            self.composer.clone().into_any_element()
+        } else {
+            let shown = if self.state.pending_approval().is_some() {
+                "Waiting for your decision".to_string()
+            } else if self.state.draft().is_empty() {
+                crate::composer_view::PLACEHOLDER.to_string()
+            } else {
+                self.state.draft().to_string()
+            };
+            DisabledButton::new(
+                "composer",
+                crate::composer_view::LABEL,
+                div().w_full().text_color(theme::text_secondary()).line_clamp(1).child(shown),
+            )
+            .role(Role::MultilineTextInput)
+            .into_any_element()
+        };
+        let chips: Vec<AnyElement> = [
+            self.workspace
+                .folder
+                .as_ref()
+                .map(|f| chip("chip-folder", Some(Icon::Folder), f, format!("Workspace: {f}"))),
+            self.workspace.branch.as_ref().map(|b| chip("chip-branch", Some(Icon::Branch), b, format!("Branch: {b}"))),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        let model = self.model().map(|m| chip("chip-model", None, m, format!("Model: {m}")));
+
+        div()
+            .id("composer-card")
+            .p(theme::SP3)
+            .rounded(theme::R_CARD)
+            .bg(theme::bg_panel())
+            .border_1()
+            .border_color(if focused { theme::accent_text() } else { theme::border_subtle() })
+            .flex()
+            .flex_col()
+            .gap(theme::SP2)
+            .when(!chips.is_empty(), |d| d.child(div().flex().gap(theme::SP2).children(chips)))
+            .child(field)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(theme::SP2)
+                    .children(model)
+                    .child(div().flex_1())
+                    .child(self.send_or_stop(cx)),
+            )
+    }
+
+    /// Stop while a turn runs, Send otherwise, in the same spot (v0.1 §3).
+    fn send_or_stop(&self, cx: &mut Context<Self>) -> AnyElement {
+        let circle =
+            || div().flex_none().size(theme::SEND_BUTTON).rounded_full().flex().items_center().justify_center();
+        if matches!(self.state.phase(), EnginePhase::Streaming(_)) {
+            if self.turn_stoppable() {
+                return circle()
+                    .id("stop")
+                    .role(Role::Button)
+                    .accessibility_id("stop")
+                    .aria_label("Stop")
+                    .aria_keyshortcuts("Escape")
+                    .cursor_pointer()
+                    .bg(theme::bg_raised())
+                    .border_1()
+                    .border_color(theme::border_control())
+                    .on_click(cx.listener(|this, _, window, cx| this.stop(window, cx)))
+                    .child(Icon::Stop.element().size(theme::ICON).text_color(theme::text_primary()))
+                    .into_any_element();
+            }
+            let face = circle()
+                .bg(theme::bg_raised())
+                .child(Icon::Stop.element().size(theme::ICON).text_color(theme::text_secondary()));
+            return DisabledButton::new("stop", "Stop", face).into_any_element();
+        }
+        if self.state.can_send() && !self.ime(cx).busy() {
+            return circle()
+                .id("send")
+                .role(Role::Button)
+                .accessibility_id("send")
+                .aria_label("Send")
+                .aria_keyshortcuts("Return")
+                .cursor_pointer()
+                .bg(theme::accent())
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.submit(window, cx);
+                    window.focus(&this.composer.focus_handle(cx), cx);
+                }))
+                .child(Icon::Send.element().size(theme::ICON).text_color(theme::on_accent()))
+                .into_any_element();
+        }
+        let face = circle()
+            .bg(theme::bg_raised())
+            .child(Icon::Send.element().size(theme::ICON).text_color(theme::text_secondary()));
+        DisabledButton::new("send", "Send", face).into_any_element()
+    }
+}
+
+/// "Settings ⌘," — disabled until a later version (work order G3-1).
+fn settings(chrome: Chrome) -> Div {
+    let face = theme::LABEL
+        .on(div())
+        .h(theme::CONTROL_H)
+        .px(theme::SP2)
+        .flex()
+        .items_center()
+        .justify_between()
+        .text_color(theme::text_secondary())
+        .child("Settings")
+        .child(theme::META.on(div()).child("⌘,"));
+    div().flex_none().flex().flex_col().child(DisabledButton::new("settings", "Settings", face)).child(
+        theme::META
+            .on(div())
+            .px(theme::SP2)
+            .pb(theme::SP1)
+            .text_color(chrome.quiet_text())
+            .child("Available in a later version"),
+    )
+}
+
+/// An icon-only button: 24pt hit area, `bg.raised` on hover.
+fn icon_button(id: &'static str, label: &'static str, icon: Icon) -> Stateful<Div> {
+    div()
+        .id(id)
+        .role(Role::Button)
+        .accessibility_id(id)
+        .aria_label(label)
+        .flex_none()
+        .size(theme::ICON_BUTTON)
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(theme::R_CHIP)
+        .cursor_pointer()
+        .hover(|s| s.bg(theme::bg_raised()))
+        .child(icon.element().size(theme::ICON).text_color(theme::text_secondary()))
+}
+
+/// A neutral push button (`bg.raised` + `border.control`). Disabled ones are [`disabled_neutral`]
+/// (GUARD3 F8: `AXEnabled=false`).
+fn neutral_button(id: &'static str, label: &'static str) -> Stateful<Div> {
+    theme::LABEL
+        .on(div().id(id))
+        .role(Role::Button)
+        .accessibility_id(id)
+        .aria_label(label)
+        .h(theme::CONTROL_H)
+        .px(theme::SP3)
+        .flex()
+        .items_center()
+        .rounded(theme::R_CONTROL)
+        .bg(theme::bg_raised())
+        .border_1()
+        .border_color(theme::border_control())
+        .text_color(theme::text_primary())
+        .cursor_pointer()
+        .child(label)
+}
+
+fn disabled_neutral(id: &'static str, label: &'static str) -> DisabledButton {
+    let face = theme::LABEL
+        .on(div())
+        .h(theme::CONTROL_H)
+        .px(theme::SP3)
+        .flex()
+        .items_center()
+        .rounded(theme::R_CONTROL)
+        .bg(theme::bg_raised())
+        .border_1()
+        .border_color(theme::border_subtle())
+        .text_color(theme::text_secondary())
+        .child(label);
+    DisabledButton::new(id, label, face)
+}
+
+/// Focus ring: `accent.text` 2pt, 2pt outside the control; the slot is always there, so focus
+/// never moves anything.
+fn ring(focused: bool, control: impl IntoElement) -> Div {
+    div()
+        .flex_none()
+        .p(theme::FOCUS_RING)
+        .rounded(theme::R_CONTROL + theme::FOCUS_RING * 2.)
+        .border_2()
+        .border_color(if focused { theme::accent_text() } else { theme::clear() })
+        .child(control)
+}
+
+/// A read-only chip: no border, no ⌄, so it does not look like a button (v0.3 §2-d).
+fn chip(id: &'static str, icon: Option<Icon>, text: &str, label: String) -> AnyElement {
+    theme::META
+        .on(div().id(id))
+        .role(Role::Label)
+        .aria_label(SharedString::from(label))
+        .h(px(22.))
+        .px(theme::SP2)
+        .flex()
+        .items_center()
+        .gap(theme::SP1)
+        .rounded(theme::R_CHIP)
+        .bg(theme::bg_raised())
+        .text_color(theme::text_secondary())
+        .when_some(icon, |d, i| d.child(i.element().size(theme::ICON_META).text_color(theme::text_secondary())))
+        .child(text.to_string())
+        .into_any_element()
+}

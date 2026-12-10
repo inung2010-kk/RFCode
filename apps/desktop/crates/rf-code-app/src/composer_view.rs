@@ -9,15 +9,18 @@ use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler, Entity, EntityInputHandler,
     EventEmitter, FocusHandle, Focusable, GlobalElementId, InspectorElementId, LayoutId, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, Role, ShapedLine, SharedString, Style, TextRun,
-    UTF16Selection, UnderlineStyle, Window, actions, div, fill, point, prelude::*, px, relative, rgb, rgba, size,
+    UTF16Selection, UnderlineStyle, Window, actions, div, fill, point, prelude::*, px, relative, size,
 };
 
 use crate::composer::Composer;
 use crate::keys::Ime;
+use crate::theme;
 
 actions!(composer, [Backspace, Delete, Left, Right, SelectLeft, SelectRight, SelectAll, Home, End, Paste, Cut, Copy]);
 
-pub const PLACEHOLDER: &str = "Message RF Code. Return sends, Shift+Return adds a line.";
+/// Placeholder and accessible name (PIXEL G3 v0.1 §4.2, §6).
+pub const PLACEHOLDER: &str = "Message RF Code";
+pub const LABEL: &str = "Message RF Code";
 const MAX_VISIBLE_ROWS: usize = 8;
 
 /// The text changed (typing, IME, paste, clear).
@@ -41,7 +44,7 @@ impl ComposerInput {
             composer: Composer::new(),
             last_lines: Vec::new(),
             last_bounds: None,
-            line_height: px(20.),
+            line_height: theme::BODY.line,
             selecting: false,
         }
     }
@@ -390,7 +393,7 @@ impl gpui::Element for ComposerElement {
         let mut lines = Vec::new();
         if text.is_empty() {
             let placeholder: SharedString = PLACEHOLDER.into();
-            let run = TextRun { len: placeholder.len(), color: rgb(0x8a8a8a).into(), ..base.clone() };
+            let run = TextRun { len: placeholder.len(), color: theme::text_secondary().into(), ..base.clone() };
             lines.push((0, window.text_system().shape_line(placeholder, font_size, &[run], None)));
         } else {
             let marked = c.marked_range();
@@ -425,7 +428,7 @@ impl gpui::Element for ComposerElement {
             let row = if text.is_empty() { 0 } else { row_of(sel.start) };
             caret = Some(fill(
                 Bounds::new(point(bounds.left() + x_of(sel.start), bounds.top() + lh * row as f32), size(px(2.), lh)),
-                rgb(0x4c8dff),
+                theme::accent_text(),
             ));
         } else {
             for (i, (s, l)) in lines.iter().enumerate() {
@@ -442,7 +445,7 @@ impl gpui::Element for ComposerElement {
                         point(bounds.left() + x0, bounds.top() + lh * i as f32),
                         point(bounds.left() + x1, bounds.top() + lh * (i + 1) as f32),
                     ),
-                    rgba(0x4c8dff55),
+                    theme::selection(),
                 ));
             }
         }
@@ -485,13 +488,12 @@ impl gpui::Element for ComposerElement {
 }
 
 impl Render for ComposerInput {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let focused = self.focus_handle.is_focused(window);
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .id("composer")
             .role(Role::MultilineTextInput)
             .accessibility_id("composer")
-            .aria_label("Message")
+            .aria_label(LABEL)
             .aria_value(SharedString::from(self.composer.text().to_string()))
             .aria_placeholder(PLACEHOLDER)
             .aria_keyshortcuts("Return sends, Shift+Return adds a line")
@@ -515,15 +517,9 @@ impl Render for ComposerInput {
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .w_full()
-            .px_2()
-            .py_1p5()
-            .rounded_md()
-            .border_1()
-            .border_color(if focused { rgb(0x4c8dff) } else { rgb(0x555555) })
-            .bg(rgb(0x2a2a2a))
-            .text_color(rgb(0xf0f0f0))
-            .text_size(px(14.))
-            .line_height(px(20.))
+            .text_color(theme::text_primary())
+            .text_size(theme::BODY.size)
+            .line_height(theme::BODY.line)
             .child(ComposerElement { input: cx.entity() })
     }
 }

@@ -1,8 +1,8 @@
-//! RF Code desktop app, first GPUI screen slice (ATLAS G2-A). English UI, macOS only.
+//! RF Code desktop app (ATLAS G3 screen). English UI, macOS only, dark theme.
 //!
-//! One window: connection status, virtualized transcript, approval card (Deny / Allow once),
-//! multi-line IME composer, Send / Stop. Engine work runs on the worker in [`bridge`]; the reducer
-//! in `rf-code-state` decides everything.
+//! One window, two columns: an inset sidebar with the current session, and the conversation with
+//! its approval card, composer and status bar. Engine work runs on the worker in [`bridge`]; the
+//! reducer in `rf-code-state` decides everything. Colors and sizes come from [`theme`] only.
 
 mod a11y;
 mod app_view;
@@ -12,20 +12,27 @@ mod composer;
 mod composer_view;
 #[cfg(feature = "dev-frames")]
 mod frames;
+mod icons;
 mod keys;
+mod markdown;
+mod menus;
 mod rows;
+mod theme;
+mod workspace;
 
 use std::time::Instant;
 
 use gpui::{
-    App, Bounds, KeyBinding, Menu, MenuItem, OsAction, QuitMode, SystemMenuType, TitlebarOptions, WindowBounds,
-    WindowOptions, prelude::*, px, size,
+    App, Bounds, KeyBinding, QuitMode, TitlebarOptions, WindowBounds, WindowOptions, point, prelude::*, px, size,
 };
 use gpui_platform::application;
 use rf_code_state::{AppState, EnginePhase, Input};
 use rf_engine_client::{EngineClient, EngineConfig};
 
-use app_view::{APP_NAME, AppView, CloseWindow, Escape, FocusNext, FocusPrev, NewLine, Quit, Submit};
+use app_view::{
+    APP_NAME, AppView, CloseWindow, Escape, FocusComposer, FocusNext, FocusPrev, NewLine, OpenSettings, Quit, StopTurn,
+    Submit, ToggleSidebar,
+};
 use bridge::Bridge;
 
 struct Options {
@@ -94,25 +101,6 @@ fn seeded_state(_: usize) -> AppState {
     AppState::new()
 }
 
-fn set_menus(cx: &mut App) {
-    use composer_view::{Copy, Cut, Paste, SelectAll};
-    cx.set_menus([
-        Menu::new(APP_NAME).items([
-            MenuItem::os_submenu("Services", SystemMenuType::Services),
-            MenuItem::separator(),
-            MenuItem::action("Quit RF Code", Quit),
-        ]),
-        Menu::new("Edit").items([
-            MenuItem::os_action("Cut", Cut, OsAction::Cut),
-            MenuItem::os_action("Copy", Copy, OsAction::Copy),
-            MenuItem::os_action("Paste", Paste, OsAction::Paste),
-            MenuItem::separator(),
-            MenuItem::os_action("Select All", SelectAll, OsAction::SelectAll),
-        ]),
-        Menu::new("Window").items([MenuItem::action("Close Window", CloseWindow)]),
-    ]);
-}
-
 fn bind_keys(cx: &mut App) {
     use composer_view::*;
     cx.bind_keys([
@@ -121,6 +109,10 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("tab", FocusNext, None),
         KeyBinding::new("shift-tab", FocusPrev, None),
         KeyBinding::new("escape", Escape, None),
+        KeyBinding::new("cmd-0", ToggleSidebar, None),
+        KeyBinding::new("cmd-l", FocusComposer, None),
+        KeyBinding::new("cmd-.", StopTurn, None),
+        KeyBinding::new("cmd-,", OpenSettings, None),
         KeyBinding::new("enter", Submit, Some("Composer")),
         KeyBinding::new("shift-enter", NewLine, Some("Composer")),
         KeyBinding::new("backspace", Backspace, Some("Composer")),
@@ -142,15 +134,15 @@ fn main() {
     let started = Instant::now();
     let options = options();
 
-    application().with_quit_mode(QuitMode::LastWindowClosed).run(move |cx: &mut App| {
+    application().with_assets(icons::Assets).with_quit_mode(QuitMode::LastWindowClosed).run(move |cx: &mut App| {
         bind_keys(cx);
-        set_menus(cx);
+        menus::set(cx, true);
         // Quit with no window to route it (the view handles it otherwise): GPUI then runs the
         // view's `on_app_quit` safety net.
         cx.on_action(|_: &Quit, cx| cx.quit());
 
-        // The working directory for the engine. G2-A has no project picker yet; the temp dir keeps
-        // the fake engine away from user files. The real choice comes with the workspace UI.
+        // The working directory for the engine. G3 has no folder picker (ATLAS decision: ⌘O is G4);
+        // the temp dir keeps the engine away from user files, and the window then shows no folder.
         let factory: bridge::EngineFactory = Box::new(|generation| {
             let config = EngineConfig::bundled(generation, std::env::temp_dir()).map_err(|e| e.to_string())?;
             EngineClient::spawn(config).map_err(|e| e.to_string())
@@ -162,14 +154,22 @@ fn main() {
                 return;
             }
         };
+        let temp = std::env::temp_dir();
+        let workspace = workspace::Workspace::detect(&temp, &temp);
         let seed = seeded_state(options.seed_messages);
         let log_timing = options.log_startup_timing;
 
-        let bounds = Bounds::centered(None, size(px(720.), px(640.)), cx);
+        let bounds = Bounds::centered(None, size(px(theme::WINDOW_W), px(theme::WINDOW_H)), cx);
+        let (lights_x, lights_y) = theme::TRAFFIC_LIGHTS;
         let window = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: Some(TitlebarOptions { title: Some(APP_NAME.into()), ..Default::default() }),
+                window_min_size: Some(size(px(theme::WINDOW_MIN_W), px(theme::WINDOW_MIN_H))),
+                titlebar: Some(TitlebarOptions {
+                    title: Some(APP_NAME.into()),
+                    appears_transparent: true,
+                    traffic_light_position: Some(point(px(lights_x), px(lights_y))),
+                }),
                 ..Default::default()
             },
             move |window, cx| {
@@ -181,7 +181,7 @@ fn main() {
                 } else {
                     Input::StartEngine
                 };
-                cx.new(|cx| AppView::new(bridge, seed, start, window, cx))
+                cx.new(|cx| AppView::new(bridge, seed, start, workspace, window, cx))
             },
         );
         cx.spawn(async move |cx| {

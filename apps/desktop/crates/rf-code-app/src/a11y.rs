@@ -1,4 +1,4 @@
-//! A disabled button that says so to assistive technology (GUARD3 G0 F8).
+//! A disabled control (button, text field) that says so to assistive technology (GUARD3 G0 F8).
 //!
 //! GPUI 0.3.0 `Div` has no disabled flag for accessibility. This element wraps the visual button
 //! (a plain, non-interactive `Div`) and writes `node.set_disabled()`, which AccessKit exposes on
@@ -14,12 +14,25 @@ pub struct DisabledButton {
     id: ElementId,
     author_id: SharedString,
     label: SharedString,
+    role: Role,
     child: AnyElement,
 }
 
 impl DisabledButton {
     pub fn new(id: &'static str, label: impl Into<SharedString>, child: impl IntoElement) -> Self {
-        Self { id: id.into(), author_id: id.into(), label: label.into(), child: child.into_any_element() }
+        Self {
+            id: id.into(),
+            author_id: id.into(),
+            label: label.into(),
+            role: Role::Button,
+            child: child.into_any_element(),
+        }
+    }
+
+    /// Another disabled control, such as the composer while it cannot take text (G3).
+    pub fn role(mut self, role: Role) -> Self {
+        self.role = role;
+        self
     }
 }
 
@@ -36,7 +49,7 @@ impl gpui::Element for DisabledButton {
     }
 
     fn a11y_role(&self) -> Option<accesskit::Role> {
-        Some(Role::Button)
+        Some(self.role)
     }
 
     fn write_a11y_info(&self, node: &mut accesskit::Node) {

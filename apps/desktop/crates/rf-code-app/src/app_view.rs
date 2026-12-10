@@ -1,35 +1,63 @@
-//! The window view: connection status, virtualized message list, approval card, composer, Stop.
+//! The window view (G3): inset sidebar, conversation column (titlebar, virtualized message list,
+//! approval card, composer card) and status bar.
 //!
 //! Every change goes through `AppState::reduce`; its commands go to the worker [`Bridge`]. The view
 //! never calls `EngineClient` itself (ATLAS G2 §2-4). Engine events arrive through a background
 //! task that blocks on the generation's `EventReceiver` and wakes the foreground only when an event
-//! exists (no polling, no timer).
+//! exists (no polling). The only timers are the 1 s "Working" clock while a turn streams and the
+//! one-shot "Copied" reset; nothing runs while idle.
+//!
+//! Drawing lives in [`chrome`] (sidebar, titlebar, status bar, composer, approval and state cards)
+//! and [`conversation`] (message rows); every color and size comes from [`crate::theme`].
+
+mod chrome;
+mod conversation;
 
 use std::borrow::Cow;
 use std::sync::mpsc::Receiver;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::{
-    App, Context, Entity, FocusHandle, Focusable, KeyDownEvent, ListAlignment, ListState, MouseButton, Role,
-    SharedString, Subscription, Window, actions, div, list, prelude::*, px, rgb,
+    App, Context, Entity, FocusHandle, Focusable, KeyDownEvent, ListAlignment, ListState, Role, Subscription, Task,
+    Window, actions, div, prelude::*,
 };
 use rf_code_state::{
     AppState, Command, ConnectionState, Decision, EnginePhase, EngineStop, Failure, HandshakeStep, Input, Message,
     Notice, OptionKind, ReplyError, RequestId, StopReason,
 };
 
-use crate::a11y::DisabledButton;
 use crate::batch;
 use crate::bridge::{Bridge, SpawnReply};
 use crate::composer_view::{ComposerInput, Edited};
 use crate::keys::{self, ButtonKey, EscapeAction, ReturnAction};
-use crate::rows::Rows;
+use crate::rows::{Rows, Source};
+use crate::theme::{self, Chrome};
+use crate::workspace::Workspace;
 
-actions!(rf_code, [Quit, CloseWindow, Submit, NewLine, Escape, FocusNext, FocusPrev]);
+actions!(
+    rf_code,
+    [
+        Quit,
+        CloseWindow,
+        Submit,
+        NewLine,
+        Escape,
+        FocusNext,
+        FocusPrev,
+        ToggleSidebar,
+        FocusComposer,
+        StopTurn,
+        OpenSettings
+    ]
+);
 
 pub const APP_NAME: &str = "RF Code";
 /// Termination-only wait for the worker (shutdown grace 1.5 s + hard limit 2 s, ATLAS G1-B).
 const QUIT_WAIT: Duration = Duration::from_secs(4);
+/// The "Working m:ss" header ticks once a second, only while a turn streams (v0.1 §5).
+const WORKING_TICK: Duration = Duration::from_secs(1);
+/// How long a code card says "Copied".
+const COPIED_FOR: Duration = Duration::from_millis(1500);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Close {
@@ -40,26 +68,73 @@ enum Close {
     Done,
 }
 
+/// Status bar color and dot.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tone {
+    Good,
+    Quiet,
+    Busy,
+    Danger,
+}
+
+struct Status {
+    text: String,
+    /// What VoiceOver reads ("Engine: Connected, <model>").
+    label: String,
+    tone: Tone,
+}
+
 pub struct AppView {
     focus_handle: FocusHandle,
     composer: Entity<ComposerInput>,
     deny_focus: FocusHandle,
     allow_focus: FocusHandle,
+    restart_focus: FocusHandle,
     state: AppState,
     bridge: Bridge,
     list: ListState,
-    /// List rows: messages cut into ≤2 KiB pieces so only visible text is laid out (G2-N).
+    /// List rows: messages cut into ≤2 KiB pieces on Markdown block lines, so only visible text is
+    /// laid out (G2-N, G3).
     rows: Rows,
     /// The approval that already received first focus (deny-first, once per request).
     focused_approval: Option<RequestId>,
+    /// The engine failure already moved focus to Restart engine (once per failure).
+    focused_failure: bool,
     close: Close,
+    /// Read-only folder and branch (ATLAS 2026-12-11: nothing while the cwd is the temp folder).
+    workspace: Workspace,
+    sidebar_open: bool,
+    /// G3-1 draws opaque chrome; translucency arrives with G3-2.
+    chrome: Chrome,
+    /// The user scrolled away from the end: show Jump to latest.
+    scrolled_up: bool,
+    /// Rows arrived while scrolled up: a dot on Jump to latest.
+    unseen: bool,
+    /// The streaming turn and when it started (header "Working m:ss").
+    turn_clock: Option<(u64, Instant)>,
+    /// How long each finished turn took (header "Worked 1m 56s"). 16 bytes a turn.
+    worked: Vec<(u64, Duration)>,
+    /// The 1 s clock; dropped (cancelled) the moment the turn ends.
+    ticker: Option<Task<()>>,
+    /// The code card (message, fence row start) that says "Copied", and the reset it waits for.
+    copied: Option<(usize, usize)>,
+    copy_epoch: u64,
+    /// Last change to the transcript, for the session row's time.
+    last_activity: Option<Instant>,
     #[cfg(feature = "dev-frames")]
     frames: crate::frames::Frames,
     _subscriptions: Vec<Subscription>,
 }
 
 impl AppView {
-    pub fn new(bridge: Bridge, seed: AppState, start: Input, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        bridge: Bridge,
+        seed: AppState,
+        start: Input,
+        workspace: Workspace,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let composer = cx.new(ComposerInput::new);
         let subscriptions = vec![
             cx.subscribe_in(&composer, window, |this, composer, _: &Edited, _, cx| {
@@ -99,9 +174,23 @@ impl AppView {
         });
 
         let mut rows = Rows::default();
-        rows.sync(seed.messages().len(), |i| message_text(&seed.messages()[i]));
-        let list = ListState::new(rows.len(), ListAlignment::Top, px(400.));
+        rows.sync(seed.messages().len(), |i| source(&seed.messages()[i]));
+        let list = ListState::new(rows.len(), ListAlignment::Top, gpui::px(400.));
         list.set_follow_mode(gpui::FollowMode::Tail);
+        // Wheel scrolling only (the list calls this with its state borrowed: no list calls here).
+        let view = cx.entity().downgrade();
+        list.set_scroll_handler(move |event, _, cx| {
+            let up = !event.is_following_tail && event.visible_range.end < event.count;
+            let _ = view.update(cx, |this, cx| {
+                if this.scrolled_up != up {
+                    this.scrolled_up = up;
+                    if !up {
+                        this.unseen = false;
+                    }
+                    cx.notify();
+                }
+            });
+        });
         window.focus(&composer.focus_handle(cx), cx);
 
         let mut this = Self {
@@ -109,12 +198,25 @@ impl AppView {
             composer,
             deny_focus: cx.focus_handle().tab_index(1).tab_stop(true),
             allow_focus: cx.focus_handle().tab_index(3).tab_stop(true),
+            restart_focus: cx.focus_handle().tab_index(4).tab_stop(true),
             state: seed,
             bridge,
             list,
             rows,
             focused_approval: None,
+            focused_failure: false,
             close: Close::Open,
+            workspace,
+            sidebar_open: true,
+            chrome: Chrome::Opaque,
+            scrolled_up: false,
+            unseen: false,
+            turn_clock: None,
+            worked: Vec::new(),
+            ticker: None,
+            copied: None,
+            copy_epoch: 0,
+            last_activity: None,
             #[cfg(feature = "dev-frames")]
             frames: crate::frames::Frames::new(),
             _subscriptions: subscriptions,
@@ -201,16 +303,21 @@ impl AppView {
         .detach();
     }
 
-    /// List bookkeeping and deny-first focus after any state change.
+    /// List bookkeeping, turn clock and first focus (deny-first, Restart on failure) after any
+    /// state change.
     fn after_change(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let messages = self.state.messages();
-        if let Some(edit) = self.rows.sync(messages.len(), |i| message_text(&messages[i])) {
+        if let Some(edit) = self.rows.sync(messages.len(), |i| source(&messages[i])) {
             // Streaming grows the last row in place (remeasure keeps the scroll offset); full rows
             // and new messages are appended, which keeps a tail-anchored list at the end.
             if let Some(ix) = edit.remeasure {
                 self.list.remeasure_items(ix..ix + 1);
             }
             self.list.splice(edit.insert_at..edit.old_len, edit.new_len - edit.insert_at);
+            self.last_activity = Some(Instant::now());
+            if self.scrolled_up {
+                self.unseen = true;
+            }
         }
         #[cfg(feature = "dev-frames")]
         {
@@ -223,6 +330,21 @@ impl AppView {
                     _ => None,
                 });
                 self.frames.turn_ended(agent_bytes.unwrap_or(0));
+            }
+        }
+
+        match self.state.phase() {
+            EnginePhase::Streaming(turn) => {
+                if self.turn_clock.map(|(n, _)| n) != Some(turn.number) {
+                    self.turn_clock = Some((turn.number, Instant::now()));
+                    self.start_ticker(cx);
+                }
+            }
+            _ => {
+                if let Some((number, started)) = self.turn_clock.take() {
+                    self.worked.push((number, started.elapsed()));
+                }
+                self.ticker = None;
             }
         }
 
@@ -241,11 +363,76 @@ impl AppView {
             }
             _ => {}
         }
-        // A click on a non-focusable control (Stop, Send) moves focus to the window root: give it
-        // back to the composer, but never take it from another control.
-        if pending.is_none() && window.focused(cx).is_none_or(|f| f == self.focus_handle) {
+        let failed = self.failed();
+        if failed && !self.focused_failure {
+            // The composer is disabled while the engine is stopped: Restart engine takes focus.
+            window.focus(&self.restart_focus, cx);
+        }
+        self.focused_failure = failed;
+        // A click on a non-focusable control (Stop, Send, Copy) moves focus to the window root:
+        // give it back to the composer, but never take it from another control.
+        if pending.is_none() && !failed && window.focused(cx).is_none_or(|f| f == self.focus_handle) {
             window.focus(&self.composer.focus_handle(cx), cx);
         }
+        cx.notify();
+    }
+
+    /// Redraw once a second while the turn streams; the task ends with the turn.
+    fn start_ticker(&mut self, cx: &mut Context<Self>) {
+        let background = cx.background_executor().clone();
+        self.ticker = Some(cx.spawn(async move |this, cx| {
+            loop {
+                background.timer(WORKING_TICK).await;
+                let streaming = this.update(cx, |this, cx| {
+                    cx.notify();
+                    this.turn_clock.is_some()
+                });
+                if !matches!(streaming, Ok(true)) {
+                    return;
+                }
+            }
+        }));
+    }
+
+    fn failed(&self) -> bool {
+        matches!(self.state.phase(), EnginePhase::Failed(_)) && self.close == Close::Open
+    }
+
+    /// The composer takes text: not while an approval waits or the engine is stopped (v0.1 §3).
+    fn composer_enabled(&self) -> bool {
+        self.state.pending_approval().is_none() && !self.failed()
+    }
+
+    fn restart(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.apply(Input::RestartEngine, window, cx);
+        window.focus(&self.composer.focus_handle(cx), cx);
+    }
+
+    fn jump_to_latest(&mut self, cx: &mut Context<Self>) {
+        self.list.scroll_to_end();
+        self.list.set_follow_mode(gpui::FollowMode::Tail);
+        self.scrolled_up = false;
+        self.unseen = false;
+        cx.notify();
+    }
+
+    fn copy_code(&mut self, msg: usize, open_start: usize, open_end: usize, cx: &mut Context<Self>) {
+        let Some(Message::Agent { text, .. }) = self.state.messages().get(msg) else { return };
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(crate::rows::code_block(text, open_end).to_string()));
+        self.copied = Some((msg, open_start));
+        self.copy_epoch += 1;
+        let epoch = self.copy_epoch;
+        let background = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            background.timer(COPIED_FOR).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.copy_epoch == epoch {
+                    this.copied = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
         cx.notify();
     }
 
@@ -379,6 +566,24 @@ impl AppView {
         }
     }
 
+    fn on_toggle_sidebar(&mut self, _: &ToggleSidebar, _: &mut Window, cx: &mut Context<Self>) {
+        self.sidebar_open = !self.sidebar_open;
+        crate::menus::set(cx, self.sidebar_open);
+        cx.notify();
+    }
+
+    fn on_focus_composer(&mut self, _: &FocusComposer, window: &mut Window, cx: &mut Context<Self>) {
+        if self.composer_enabled() {
+            window.focus(&self.composer.focus_handle(cx), cx);
+        }
+    }
+
+    fn on_stop_turn(&mut self, _: &StopTurn, window: &mut Window, cx: &mut Context<Self>) {
+        if self.turn_stoppable() {
+            self.stop(window, cx);
+        }
+    }
+
     fn button_key(event: &KeyDownEvent) -> ButtonKey<'_> {
         let m = &event.keystroke.modifiers;
         ButtonKey {
@@ -390,60 +595,98 @@ impl AppView {
 
     // ── text ────────────────────────────────────────────────────────────────────────────────
 
-    fn status(&self) -> (String, bool) {
+    /// Status bar text. While no provider is connected, every engine state says so, so a
+    /// simulated reply is never mistaken for a real AI answer (ATLAS 2026-12-11).
+    fn status(&self) -> Status {
         let connection = self.state.connection();
+        let provider = connection.is_some_and(|c| c.state == ConnectionState::Ready);
+        let plain = |text: String, tone| Status { label: format!("Engine: {text}"), text, tone };
+        let busy = |text: &str| {
+            let text = if provider { text.to_string() } else { format!("{text} · no provider") };
+            plain(text, Tone::Busy)
+        };
         match self.state.phase() {
             EnginePhase::Idle | EnginePhase::Starting { .. } | EnginePhase::OpeningSession { .. } => {
-                ("Connecting to the engine…".into(), false)
+                plain("Connecting…".into(), Tone::Busy)
             }
             EnginePhase::Ready => match connection {
                 Some(c) if c.state == ConnectionState::Error => {
-                    (format!("Provider not connected ({})", c.code.as_deref().unwrap_or("error")), true)
+                    plain(format!("Provider not connected ({})", c.code.as_deref().unwrap_or("error")), Tone::Danger)
                 }
-                Some(c) if c.state == ConnectionState::Ready => {
-                    (format!("Connected · {}", c.model.as_deref().unwrap_or("engine ready")), false)
-                }
-                _ => ("Engine ready · no provider connected".into(), false),
+                Some(c) if c.state == ConnectionState::Ready => match c.model.as_deref() {
+                    Some(model) => Status {
+                        text: format!("Connected · {model}"),
+                        label: format!("Engine: Connected, {model}"),
+                        tone: Tone::Good,
+                    },
+                    None => plain("Connected".into(), Tone::Good),
+                },
+                _ => plain("Engine ready · no provider".into(), Tone::Quiet),
             },
-            EnginePhase::Streaming(turn) if turn.cancelling => ("Stopping…".into(), false),
-            EnginePhase::Streaming(turn) if turn.pending.is_some() => ("Waiting for your approval".into(), false),
-            EnginePhase::Streaming(_) => ("Responding…".into(), false),
-            EnginePhase::Failed(f) => (format!("Engine stopped: {}", failure_text(f)), true),
-            EnginePhase::Closing | EnginePhase::Closed => ("Closing…".into(), false),
+            EnginePhase::Streaming(turn) if turn.cancelling => busy("Stopping…"),
+            EnginePhase::Streaming(turn) if turn.pending.is_some() => busy("Waiting for your approval"),
+            EnginePhase::Streaming(_) => busy("Responding…"),
+            EnginePhase::Failed(_) => plain("Engine stopped".into(), Tone::Danger),
+            EnginePhase::Closing | EnginePhase::Closed => plain("Closing…".into(), Tone::Quiet),
         }
     }
 
-    fn render_message(&mut self, ix: usize, _: &mut Window, _: &mut Context<Self>) -> gpui::AnyElement {
-        let Some(row) = self.rows.get(ix) else { return div().into_any_element() };
-        let Some(message) = self.state.messages().get(row.msg) else { return div().into_any_element() };
-        let (who, color) = match message {
-            Message::User { .. } => ("You", rgb(0xe8e8e8)),
-            Message::Agent { .. } => ("RF Code", rgb(0xe8e8e8)),
-            Message::Notice(_) => ("Notice", rgb(0xd9b36c)),
-        };
-        let text = message_text(message);
-        // Only this row's slice is copied and shaped, never the whole message.
-        let slice = text.get(row.start..row.end).unwrap_or_default();
-        let body: SharedString = if text.is_empty() { "…".into() } else { slice.to_string().into() };
-        let first = row.start == 0;
-        let label = if first { format!("{who}: {body}") } else { body.to_string() };
-        let item = div()
-            .id(("message", ix))
-            .role(Role::ListItem)
-            .aria_label(SharedString::from(label))
-            .aria_position_in_set(ix + 1)
-            .aria_size_of_set(self.rows.len())
-            .w_full()
-            .px_3()
-            .flex()
-            .flex_col();
-        let item = if first {
-            item.pt_1p5().child(div().text_size(px(11.)).text_color(rgb(0x9a9a9a)).child(who))
-        } else {
-            item
-        };
-        let item = if self.rows.is_last_of_message(ix) { item.pb_1p5() } else { item };
-        item.child(div().w_full().text_color(color).child(body)).into_any_element()
+    /// The model the engine reported for a connected provider; no chip without it (v0.3 §2-d).
+    fn model(&self) -> Option<&str> {
+        self.state.connection().filter(|c| c.state == ConnectionState::Ready).and_then(|c| c.model.as_deref())
+    }
+
+    /// The current session's title: the first line of its first message.
+    fn session_title(&self) -> Option<String> {
+        self.state.messages().iter().find_map(|m| match m {
+            Message::User { text, .. } => {
+                let line = text.lines().map(str::trim).find(|l| !l.is_empty())?;
+                // Enough for the widest row; the view adds the ellipsis by grapheme.
+                Some(line.chars().take(120).collect())
+            }
+            _ => None,
+        })
+    }
+
+    fn header_meta(&self, turn: u64) -> Option<String> {
+        if let (EnginePhase::Streaming(t), Some((number, started))) = (self.state.phase(), self.turn_clock)
+            && t.number == turn
+            && number == turn
+        {
+            if t.cancelling {
+                return Some("Stopping…".into());
+            }
+            let s = started.elapsed().as_secs();
+            return Some(format!("Working {}:{:02}", s / 60, s % 60));
+        }
+        self.worked.iter().rev().find(|(n, _)| *n == turn).map(|(_, d)| format!("Worked {}", duration_text(*d)))
+    }
+}
+
+/// Rows source for a message: agent text is Markdown, everything else is shown as typed.
+fn source(message: &Message) -> Source<'_> {
+    Source { text: message_text(message), markdown: matches!(message, Message::Agent { .. }) }
+}
+
+/// "45s", "1m 56s", "2h 5m".
+fn duration_text(d: Duration) -> String {
+    let s = d.as_secs();
+    match s {
+        0..60 => format!("{s}s"),
+        60..3600 => format!("{}m {}s", s / 60, s % 60),
+        _ => format!("{}h {}m", s / 3600, (s % 3600) / 60),
+    }
+}
+
+/// Session row time: elapsed today ("now", "4m", "2h"), then days ("3d"). Short form and the
+/// spoken form.
+fn elapsed_text(d: Duration) -> (String, String) {
+    let s = d.as_secs();
+    match s {
+        0..60 => ("now".into(), "just now".into()),
+        60..3600 => (format!("{}m", s / 60), format!("{} minutes ago", s / 60)),
+        3600..86400 => (format!("{}h", s / 3600), format!("{} hours ago", s / 3600)),
+        _ => (format!("{}d", s / 86400), format!("{} days ago", s / 86400)),
     }
 }
 
@@ -501,48 +744,14 @@ fn notice_text(n: &Notice) -> String {
     }
 }
 
-/// An enabled push button. Disabled buttons are [`DisabledButton`]s (F8).
-fn button(id: &'static str, label: &'static str, primary: bool) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
-        .role(Role::Button)
-        .accessibility_id(id)
-        .aria_label(label)
-        .px_3()
-        .py_1()
-        .rounded_md()
-        .text_size(px(13.))
-        .cursor_pointer()
-        .bg(if primary { rgb(0x2f6fed) } else { rgb(0x4a4a4a) })
-        .text_color(rgb(0xffffff))
-        .child(label)
-}
-
-fn disabled_button(id: &'static str, label: &'static str) -> DisabledButton {
-    DisabledButton::new(
-        id,
-        label,
-        div().px_3().py_1().rounded_md().text_size(px(13.)).bg(rgb(0x333333)).text_color(rgb(0x7a7a7a)).child(label),
-    )
-}
-
 impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(feature = "dev-frames")]
         self.frames.frame();
-        let (status, is_error) = self.status();
-        let failed = matches!(self.state.phase(), EnginePhase::Failed(_)) && self.close == Close::Open;
-        let can_send = self.state.can_send() && !self.ime(cx).busy();
-        let can_stop = self.turn_stoppable();
-        let pending = self.state.pending_approval().cloned();
-        let allow_enabled = self.allow_enabled();
-        let deny_focused = self.deny_focus.is_focused(window);
-        let allow_focused = self.allow_focus.is_focused(window);
-
-        let messages = list(self.list.clone(), cx.processor(Self::render_message)).size_full();
-
-        div()
-            .id("root")
+        let sidebar = self.sidebar_open.then(|| self.render_sidebar(cx));
+        let main = self.render_main(window, cx);
+        theme::BODY
+            .on(div().id("root"))
             .role(Role::Application)
             .aria_label(APP_NAME)
             .key_context("RfCode")
@@ -552,154 +761,18 @@ impl Render for AppView {
             .on_action(cx.listener(Self::on_escape))
             .on_action(cx.listener(Self::on_focus_next))
             .on_action(cx.listener(Self::on_focus_prev))
+            .on_action(cx.listener(Self::on_toggle_sidebar))
+            .on_action(cx.listener(Self::on_focus_composer))
+            .on_action(cx.listener(Self::on_stop_turn))
             .on_action(cx.listener(|this, _: &CloseWindow, window, cx| this.begin_close(window, cx)))
             .on_action(cx.listener(|this, _: &Quit, window, cx| this.begin_close(window, cx)))
             .size_full()
             .flex()
-            .flex_col()
-            .bg(rgb(0x1e1e1e))
-            .text_color(rgb(0xe8e8e8))
-            .text_size(px(14.))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .px_3()
-                    .py_2()
-                    .border_b_1()
-                    .border_color(rgb(0x333333))
-                    .child(
-                        div()
-                            .id("status")
-                            .role(Role::Status)
-                            .accessibility_id("status")
-                            .aria_label(SharedString::from(status.clone()))
-                            .text_color(if is_error { rgb(0xff7b72) } else { rgb(0x9ad19a) })
-                            .child(status),
-                    )
-                    .when(failed, |d| {
-                        d.child(button("restart", "Restart engine", false).on_click(cx.listener(
-                            |this, _, window, cx| {
-                                this.apply(Input::RestartEngine, window, cx);
-                                window.focus(&this.composer.focus_handle(cx), cx);
-                            },
-                        )))
-                    }),
-            )
-            .child(
-                div()
-                    .id("messages")
-                    .role(Role::List)
-                    .accessibility_id("messages")
-                    .aria_label("Messages")
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .py_1()
-                    .child(messages),
-            )
-            .when_some(pending, |d, p| {
-                let title = p.title.clone().unwrap_or_else(|| "Use a tool".into());
-                let detail = p.target.clone();
-                d.child(
-                    div()
-                        .id("approval")
-                        .role(Role::Group)
-                        .accessibility_id("approval")
-                        .aria_label("Permission request")
-                        .key_context("Approval")
-                        .mx_3()
-                        .mb_2()
-                        .p_3()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(rgb(0x7a6a3a))
-                        .bg(rgb(0x2e2a1e))
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .child(
-                            div()
-                                .id("approval-title")
-                                .role(Role::Label)
-                                .aria_label(SharedString::from(format!("RF Code wants to: {title}")))
-                                .child(SharedString::from(format!("RF Code wants to: {title}"))),
-                        )
-                        .when_some(detail, |d, t| {
-                            d.child(div().text_size(px(12.)).text_color(rgb(0xb0b0b0)).child(SharedString::from(t)))
-                        })
-                        .child(
-                            div()
-                                .flex()
-                                .gap_2()
-                                .child(
-                                    button("deny", "Deny", false)
-                                        .track_focus(&self.deny_focus)
-                                        .border_2()
-                                        .border_color(if deny_focused { rgb(0x4c8dff) } else { rgb(0x4a4a4a) })
-                                        .on_click(
-                                            cx.listener(|this, _, window, cx| this.resolve(Decision::Deny, window, cx)),
-                                        )
-                                        .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                                            let focused = this.deny_focus.is_focused(window);
-                                            if keys::deny_key(Self::button_key(event), focused) {
-                                                cx.stop_propagation();
-                                                this.resolve(Decision::Deny, window, cx);
-                                            }
-                                        })),
-                                )
-                                .child(if allow_enabled {
-                                    button("allow", "Allow once", false)
-                                        .track_focus(&self.allow_focus)
-                                        .border_2()
-                                        .border_color(if allow_focused { rgb(0x4c8dff) } else { rgb(0x4a4a4a) })
-                                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            if this.allow_enabled() {
-                                                this.resolve(Decision::AllowOnce, window, cx)
-                                            }
-                                        }))
-                                        .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                                            let focused = this.allow_focus.is_focused(window);
-                                            if keys::allow_key(Self::button_key(event), focused, this.allow_enabled()) {
-                                                cx.stop_propagation();
-                                                this.resolve(Decision::AllowOnce, window, cx);
-                                            }
-                                        }))
-                                        .into_any_element()
-                                } else {
-                                    disabled_button("allow", "Allow once").into_any_element()
-                                }),
-                        ),
-                )
-            })
-            .child(
-                div().flex().flex_col().gap_2().px_3().pb_3().child(self.composer.clone()).child(
-                    div()
-                        .flex()
-                        .justify_end()
-                        .gap_2()
-                        .child(if can_stop {
-                            button("stop", "Stop", false)
-                                .on_click(cx.listener(|this, _, window, cx| this.stop(window, cx)))
-                                .into_any_element()
-                        } else {
-                            disabled_button("stop", "Stop").into_any_element()
-                        })
-                        .child(if can_send {
-                            button("send", "Send", true)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.submit(window, cx);
-                                    window.focus(&this.composer.focus_handle(cx), cx);
-                                }))
-                                .into_any_element()
-                        } else {
-                            disabled_button("send", "Send").into_any_element()
-                        }),
-                ),
-            )
+            .font_family(theme::UI_FONT)
+            .bg(self.chrome.bar())
+            .text_color(theme::text_primary())
+            .children(sidebar)
+            .child(main)
     }
 }
 
