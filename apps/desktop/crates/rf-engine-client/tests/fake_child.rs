@@ -1,0 +1,318 @@
+mod support;
+
+use std::fs;
+use std::process::{Command as ProcessCommand, Stdio};
+use std::time::{Duration, Instant};
+
+use rf_code_state::{
+    Command, Decision, EngineEvent, EnginePhase, EngineStop, Failure, Generation, Input, OpId, ReplyError,
+};
+use rf_engine_client::{EngineClient, EngineConfig, EngineLimits};
+use support::{Harness, TempDir, write_script};
+
+const NORMAL: &str = r#"
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*)
+      id=$(printf '%s' "$line" | /usr/bin/sed -E 's/.*"id":([0-9]+).*/\1/')
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1}}\n' "$id"
+      ;;
+    *'"method":"session/new"'*)
+      id=$(printf '%s' "$line" | /usr/bin/sed -E 's/.*"id":([0-9]+).*/\1/')
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"s"}}\n' "$id"
+      printf '{"jsonrpc":"2.0","method":"_rf/connection","params":{"seq":1,"kind":"byok","state":"ready","model":"sample"}}\n'
+      ;;
+    *'"method":"session/prompt"'*)
+      id=$(printf '%s' "$line" | /usr/bin/sed -E 's/.*"id":([0-9]+).*/\1/')
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"hello"}}}}\n'
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id"
+      ;;
+  esac
+done
+"#;
+
+const APPROVAL_PARAMS: &str = r#"{"sessionId":"s","toolCall":{"toolCallId":"call-7","title":"Write  file","target":"/tmp/a b.txt","contentHash":"sha256:00FFab"},"options":[{"optionId":"allow-1","name":"Allow once","kind":"allow_once"},{"optionId":"always-1","kind":"allow_always"},{"optionId":"reject-1","kind":"reject_once"}]}"#;
+
+fn permission_script(error_after: bool, duplicate: bool) -> String {
+    let permission = r#"
+      id=$(printf '%s' "$line" | /usr/bin/sed -E 's/.*"id":([0-9]+).*/\1/')
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"hello"}}}}\n'
+      printf '{"jsonrpc":"2.0","id":"perm-1","method":"session/request_permission","params":%s}\n' '__APPROVAL__'
+"#.replace("__APPROVAL__", APPROVAL_PARAMS);
+    let duplicate_line = if duplicate {
+        "      printf '{\"jsonrpc\":\"2.0\",\"id\":\"perm-1\",\"method\":\"session/request_permission\",\"params\":%s}\\n' '__APPROVAL__'\n".replace("__APPROVAL__", APPROVAL_PARAMS)
+    } else {
+        String::new()
+    };
+    let finish = if error_after {
+        r#"
+      printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-1,"message":"boom"}}\n' "$id"
+"#
+        .to_owned()
+    } else {
+        r#"
+      IFS= read -r answer
+      printf '%s\n' "$answer" > "$0.capture"
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id"
+"#
+        .to_owned()
+    };
+    format!(
+        r#"
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*)
+      id=$(printf '%s' "$line" | /usr/bin/sed -E 's/.*"id":([0-9]+).*/\1/')
+      printf '{{"jsonrpc":"2.0","id":%s,"result":{{"protocolVersion":1}}}}\n' "$id"
+      ;;
+    *'"method":"session/new"'*)
+      id=$(printf '%s' "$line" | /usr/bin/sed -E 's/.*"id":([0-9]+).*/\1/')
+      printf '{{"jsonrpc":"2.0","id":%s,"result":{{"sessionId":"s"}}}}\n' "$id"
+      ;;
+    *'"method":"session/prompt"'*)
+{permission}{duplicate_line}{finish}
+      ;;
+  esac
+done
+"#
+    )
+}
+
+fn stop_reason(input: &Input) -> EngineStop {
+    match input {
+        Input::Engine { event: EngineEvent::Stopped(reason), .. } => reason.clone(),
+        other => panic!("expected Stopped, got {other:?}"),
+    }
+}
+
+#[test]
+fn normal_handshake_prompt_chunk_and_reply() {
+    let mut harness = Harness::start("normal", NORMAL, EngineLimits::default());
+    harness.pump_until(Duration::from_secs(3), |state| {
+        matches!(state.phase(), EnginePhase::Ready) && state.connection().is_some()
+    });
+    assert_eq!(harness.state.connection().map(|status| status.seq), Some(1));
+    harness.send_input(Input::SetDraft("hello".into()));
+    harness.send_input(Input::Submit);
+    harness.pump_until(Duration::from_secs(3), |state| {
+        matches!(state.messages().last(), Some(rf_code_state::Message::Agent { text, .. }) if text == "hello")
+            && matches!(state.phase(), EnginePhase::Ready)
+    });
+    let report = harness.client.shutdown(Duration::from_millis(500));
+    assert_eq!(report.joined_threads, 5);
+}
+
+#[test]
+fn f5_approval_keeps_raw_params_and_allow_option_id() {
+    let mut harness = Harness::start("approval", &permission_script(false, false), EngineLimits::default());
+    harness.pump_until(Duration::from_secs(3), |state| matches!(state.phase(), EnginePhase::Ready));
+    harness.send_input(Input::SetDraft("go".into()));
+    harness.send_input(Input::Submit);
+    harness.pump_until(Duration::from_secs(3), |state| state.pending_approval().is_some());
+    let pending = harness.state.pending_approval().expect("pending approval").clone();
+    assert_eq!(pending.raw_params, APPROVAL_PARAMS);
+    assert_eq!(pending.tool_call_id.as_deref(), Some("call-7"));
+    assert_eq!(pending.target.as_deref(), Some("/tmp/a b.txt"));
+    assert_eq!(pending.content_hash.as_deref(), Some("sha256:00FFab"));
+    assert_eq!(pending.options[0].option_id, "allow-1");
+    harness.send_input(Input::ResolveApproval { request_id: pending.request_id, decision: Decision::AllowOnce });
+    harness.pump_until(Duration::from_secs(3), |state| matches!(state.phase(), EnginePhase::Ready));
+    let captured =
+        fs::read_to_string(format!("{}.capture", harness.script.display())).expect("capture permission answer");
+    assert!(captured.contains("\"optionId\":\"allow-1\""), "{captured}");
+    assert!(captured.contains("\"outcome\":\"selected\""), "{captured}");
+    harness.client.shutdown(Duration::from_millis(500));
+}
+
+#[test]
+fn f2_error_response_discards_pending_approval() {
+    let mut harness = Harness::start("error", &permission_script(true, false), EngineLimits::default());
+    harness.pump_until(Duration::from_secs(3), |state| matches!(state.phase(), EnginePhase::Ready));
+    harness.send_input(Input::SetDraft("go".into()));
+    harness.send_input(Input::Submit);
+    harness.pump_until(Duration::from_secs(3), |state| state.pending_approval().is_some());
+    harness.pump_until(Duration::from_secs(3), |state| {
+        state.pending_approval().is_none() && matches!(state.phase(), EnginePhase::Ready)
+    });
+    harness.client.shutdown(Duration::from_millis(500));
+}
+
+#[test]
+fn f5_duplicate_approval_id_fails_closed() {
+    let mut harness = Harness::start("duplicate", &permission_script(false, true), EngineLimits::default());
+    harness.pump_until(Duration::from_secs(3), |state| matches!(state.phase(), EnginePhase::Ready));
+    harness.send_input(Input::SetDraft("go".into()));
+    harness.send_input(Input::Submit);
+    harness.pump_until(Duration::from_secs(3), |state| {
+        matches!(state.phase(), EnginePhase::Failed(Failure::DuplicateRequestId))
+    });
+    harness.client.shutdown(Duration::from_millis(500));
+}
+
+#[test]
+fn handshake_error_recovers_to_failed_and_shuts_down() {
+    let script = r#"
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*)
+      id=$(printf '%s' "$line" | /usr/bin/sed -E 's/.*"id":([0-9]+).*/\1/')
+      printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-1,"message":"bad handshake"}}\n' "$id"
+      ;;
+  esac
+done
+"#;
+    let mut harness = Harness::start("handshake", script, EngineLimits::default());
+    harness.pump_until(Duration::from_secs(3), |state| {
+        matches!(state.phase(), EnginePhase::Failed(Failure::Handshake { .. }))
+    });
+    harness.client.shutdown(Duration::from_millis(500));
+}
+
+#[test]
+fn f4_truncated_line_fails_closed() {
+    let dir = TempDir::new("truncated");
+    let script = write_script(&dir, r#"printf '{"jsonrpc":"2.0","id":0'"#);
+    let mut client =
+        EngineClient::spawn(EngineConfig::for_test(script, dir.path(), Generation(1), EngineLimits::default()))
+            .unwrap();
+    let events = client.take_events().unwrap();
+    let input = events.recv_timeout(Duration::from_secs(2)).expect("stopped event");
+    assert_eq!(stop_reason(&input), EngineStop::ProtocolViolation);
+    client.shutdown(Duration::from_millis(300));
+}
+
+#[test]
+fn f4_invalid_utf8_and_stdout_noise_fail_closed() {
+    for (label, body) in [("utf8", r#"printf '\377\n'"#), ("noise", r#"printf 'not-json\n'"#)] {
+        let dir = TempDir::new(label);
+        let script = write_script(&dir, body);
+        let mut client =
+            EngineClient::spawn(EngineConfig::for_test(script, dir.path(), Generation(1), EngineLimits::default()))
+                .unwrap();
+        let events = client.take_events().unwrap();
+        let input = events.recv_timeout(Duration::from_secs(2)).expect("stopped event");
+        assert_eq!(stop_reason(&input), EngineStop::ProtocolViolation, "{label}");
+        client.shutdown(Duration::from_millis(300));
+    }
+}
+
+#[test]
+fn f4_oversized_line_fails_closed() {
+    let dir = TempDir::new("too-long");
+    let script = write_script(&dir, r#"/bin/dd if=/dev/zero bs=8388609 count=1 2>/dev/null"#);
+    let mut client =
+        EngineClient::spawn(EngineConfig::for_test(script, dir.path(), Generation(1), EngineLimits::default()))
+            .unwrap();
+    let events = client.take_events().unwrap();
+    let input = events.recv_timeout(Duration::from_secs(5)).expect("stopped event");
+    assert_eq!(stop_reason(&input), EngineStop::LineTooLong);
+    client.shutdown(Duration::from_millis(300));
+}
+
+#[test]
+fn abnormal_exit_reports_the_code() {
+    let dir = TempDir::new("exit");
+    let script = write_script(&dir, "exit 7");
+    let mut client =
+        EngineClient::spawn(EngineConfig::for_test(script, dir.path(), Generation(1), EngineLimits::default()))
+            .unwrap();
+    let events = client.take_events().unwrap();
+    let input = events.recv_timeout(Duration::from_secs(2)).expect("stopped event");
+    assert_eq!(stop_reason(&input), EngineStop::Exited { code: Some(7) });
+    let report = client.shutdown(Duration::from_millis(300));
+    assert_eq!(report.exit_code, Some(7));
+}
+
+#[test]
+fn f4_initialize_timeout_is_a_reply_not_a_hang() {
+    let dir = TempDir::new("timeout");
+    let script = write_script(&dir, "/bin/sleep 30");
+    let limits = EngineLimits { initialize_timeout: Duration::from_millis(100), ..EngineLimits::default() };
+    let mut client = EngineClient::spawn(EngineConfig::for_test(script, dir.path(), Generation(1), limits)).unwrap();
+    let events = client.take_events().unwrap();
+    client.send(Command::Initialize { generation: Generation(1), op: OpId(1) }).unwrap();
+    let input = events.recv_timeout(Duration::from_secs(2)).expect("timeout event");
+    match input {
+        Input::Engine { event: EngineEvent::Reply { result: Err(ReplyError::Timeout), .. }, .. } => {}
+        other => panic!("expected timeout, got {other:?}"),
+    }
+    client.shutdown(Duration::from_millis(300));
+}
+
+#[test]
+fn f1_shutdown_kills_the_process_group_and_joins_every_thread() {
+    let dir = TempDir::new("hang");
+    let script = write_script(&dir, "/bin/sleep 30 & echo $! > \"$0.pid\"; /bin/sleep 30");
+    let mut client =
+        EngineClient::spawn(EngineConfig::for_test(script.clone(), dir.path(), Generation(1), EngineLimits::default()))
+            .unwrap();
+    let _events = client.take_events().unwrap();
+    client
+        .send(Command::Prompt {
+            generation: Generation(1),
+            op: OpId(1),
+            session_id: "s".into(),
+            text: "x".repeat(200_000),
+        })
+        .unwrap();
+    let pid_path = format!("{}.pid", script.display());
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let pid = loop {
+        if let Ok(text) = fs::read_to_string(&pid_path)
+            && let Ok(pid) = text.trim().parse::<u32>()
+        {
+            break pid;
+        }
+        assert!(Instant::now() < deadline, "fake child did not write its pid");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let report = client.shutdown(Duration::from_millis(100));
+    assert!(report.killed && report.timed_out, "{report:?}");
+    assert_eq!(report.joined_threads, 5);
+    let alive = ProcessCommand::new("/bin/kill")
+        .args(["-0", &pid.to_string()])
+        .stderr(Stdio::null())
+        .status()
+        .expect("kill -0");
+    assert!(!alive.success(), "grandchild {pid} survived process-group shutdown");
+}
+
+#[test]
+fn f7_child_environment_is_allowlisted_and_queues_are_not_preallocated() {
+    let dir = TempDir::new("env");
+    let script = write_script(&dir, "/usr/bin/env > \"$0.env\"; /bin/sleep 1");
+    let mut client =
+        EngineClient::spawn(EngineConfig::for_test(script.clone(), dir.path(), Generation(1), EngineLimits::default()))
+            .unwrap();
+    let (lines, writes) = client.queue_stats();
+    assert_eq!(lines.capacity, 0);
+    assert_eq!(writes.capacity, 0);
+    let _events = client.take_events().unwrap();
+    let env_path = format!("{}.env", script.display());
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let env = loop {
+        if let Ok(env) = fs::read_to_string(&env_path)
+            && !env.trim().is_empty()
+        {
+            break env;
+        }
+        assert!(Instant::now() < deadline, "fake child did not write its environment");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert!(!env.contains("CARGO_MANIFEST_DIR="), "{env}");
+    assert!(!env.contains("RF_POC_ENGINE"), "{env}");
+    client.shutdown(Duration::from_millis(300));
+}
+
+#[test]
+fn idle_workers_do_not_spin() {
+    let mut harness = Harness::start("idle", NORMAL, EngineLimits::default());
+    harness.pump_until(Duration::from_secs(3), |state| {
+        matches!(state.phase(), EnginePhase::Ready) && state.connection().is_some()
+    });
+    let before = harness.client.activity();
+    std::thread::sleep(Duration::from_millis(250));
+    let after = harness.client.activity();
+    assert_eq!(before, after, "idle workers kept running: before={before:?} after={after:?}");
+    harness.client.shutdown(Duration::from_millis(500));
+}

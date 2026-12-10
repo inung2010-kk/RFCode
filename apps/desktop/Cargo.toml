@@ -3,7 +3,7 @@
 # the GPUI app/ui/platform crates arrive in G2.
 [workspace]
 resolver = "3"
-members = ["crates/rf-code-state"]
+members = ["crates/rf-code-state", "crates/rf-engine-client"]
 
 [workspace.package]
 version = "0.0.0"
@@ -19,6 +19,11 @@ publish = false
 # the first crate that uses them:
 #   gpui = "=0.3.0"
 #   gpui_platform = { version = "=0.3.0", default-features = false, features = ["font-kit"] }
+
+# G1-B: exact pins approved by ATLAS. These are the only external crates in the desktop
+# workspace; Cargo.lock is committed and every build is --locked.
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = { version = "=1.0.157", features = ["raw_value"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

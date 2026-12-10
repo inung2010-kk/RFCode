@@ -1,0 +1,60 @@
+//! The RFEngineKit transport limits, unchanged. Existing values are a contract, not tunables:
+//! first copy these, then measure before changing any of them (ADR 0007 §3.3).
+
+use std::time::Duration;
+
+#[derive(Clone, Debug)]
+pub struct EngineLimits {
+    /// Bytes before a newline, including an unfinished tail. 8 MiB.
+    pub max_line_bytes: usize,
+    /// Lines waiting for the parser. 1024 lines, at most 32 MiB in total.
+    pub max_queued_lines: usize,
+    pub max_queued_bytes: usize,
+    /// One stdout read. 64 KiB.
+    pub read_chunk_bytes: usize,
+    pub initialize_timeout: Duration,
+    pub request_timeout: Duration,
+    /// Unsent bytes and request count in the writer. 16 MiB / 64.
+    pub max_queued_write_bytes: usize,
+    pub max_queued_requests: usize,
+    /// Typed events the UI may lag behind. 256 subscriptions in RFEngineKit.
+    pub max_subscription_events: usize,
+    /// How long shutdown waits for a normal stdin EOF/exit before killing the process group.
+    pub shutdown_grace: Duration,
+}
+
+impl Default for EngineLimits {
+    fn default() -> Self {
+        Self {
+            max_line_bytes: 8 << 20,
+            max_queued_lines: 1024,
+            max_queued_bytes: 32 << 20,
+            read_chunk_bytes: 64 << 10,
+            initialize_timeout: Duration::from_secs(10),
+            request_timeout: Duration::from_secs(30),
+            max_queued_write_bytes: 16 << 20,
+            max_queued_requests: 64,
+            max_subscription_events: 256,
+            shutdown_grace: Duration::from_millis(1500),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_are_the_rfenginekit_contract() {
+        let limits = EngineLimits::default();
+        assert_eq!(limits.max_line_bytes, 8 << 20);
+        assert_eq!(limits.max_queued_lines, 1024);
+        assert_eq!(limits.max_queued_bytes, 32 << 20);
+        assert_eq!(limits.read_chunk_bytes, 64 << 10);
+        assert_eq!(limits.initialize_timeout, Duration::from_secs(10));
+        assert_eq!(limits.request_timeout, Duration::from_secs(30));
+        assert_eq!(limits.max_queued_write_bytes, 16 << 20);
+        assert_eq!(limits.max_queued_requests, 64);
+        assert_eq!(limits.max_subscription_events, 256);
+    }
+}

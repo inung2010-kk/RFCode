@@ -1,0 +1,475 @@
+use std::io::{Read, Write};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::mpsc::sync_channel;
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use rf_code_state::{Command, EngineEvent, EngineStop, Generation, OpId, ReplyBody, ReplyError};
+use serde_json::json;
+
+use crate::error::ClientError;
+use crate::event::{Activity, EventReceiver, EventSink};
+use crate::framing::{FrameError, LineFramer, LineQueue, QueueError, QueueStats};
+use crate::jsonrpc::{self, Incoming, WireId};
+use crate::limits::EngineLimits;
+use crate::pending::{PendingKind, PendingState};
+use crate::process::{EngineConfig, ExitState, ReaderDone, kill_process_group, spawn_child, start_supervisor};
+use crate::timer::Timer;
+use crate::writer::{WriteQueue, WriteStats};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShutdownReport {
+    pub exit_code: Option<i32>,
+    pub killed: bool,
+    pub timed_out: bool,
+    pub joined_threads: usize,
+}
+
+/// One engine run. The client owns the generation, command generation check and child lifecycle;
+/// a restart is a new client, never a reused one.
+pub struct EngineClient {
+    generation: Generation,
+    pid: u32,
+    cwd: PathBuf,
+    limits: EngineLimits,
+    writer: Arc<WriteQueue>,
+    lines: Arc<LineQueue>,
+    pending: Arc<PendingState>,
+    sink: Arc<EventSink>,
+    exit: Arc<ExitState>,
+    activity: Arc<Activity>,
+    timer: Option<Timer>,
+    writer_thread: Option<JoinHandle<()>>,
+    reader_thread: Option<JoinHandle<()>>,
+    parser_thread: Option<JoinHandle<()>>,
+    supervisor: Option<JoinHandle<()>>,
+    events: Option<EventReceiver>,
+    report: Option<ShutdownReport>,
+}
+
+impl EngineClient {
+    pub fn spawn(config: EngineConfig) -> Result<Self, ClientError> {
+        let child = spawn_child(&config)?;
+        let pid = child.pid;
+        let (tx, rx) = sync_channel(config.limits.max_subscription_events);
+        let sink = EventSink::new(config.generation, tx);
+        let lines = Arc::new(LineQueue::new(config.limits.max_queued_lines, config.limits.max_queued_bytes));
+        let writer = Arc::new(WriteQueue::new(config.limits.max_queued_write_bytes, config.limits.max_queued_requests));
+        let pending = Arc::new(PendingState::new());
+        let exit = Arc::new(ExitState::new());
+        let reader_done = Arc::new(ReaderDone::new());
+        let activity = Arc::new(Activity::default());
+        let supervisor = start_supervisor(child.child, exit.clone(), reader_done.clone(), sink.clone());
+        let writer_thread = spawn_writer(child.stdin, writer.clone(), sink.clone(), activity.clone());
+        let reader_thread = spawn_reader(
+            child.stdout,
+            lines.clone(),
+            sink.clone(),
+            activity.clone(),
+            reader_done,
+            config.limits.max_line_bytes,
+            config.limits.read_chunk_bytes,
+        );
+        let timer = Timer::start(pending.clone(), sink.clone(), activity.clone());
+        let parser_thread =
+            spawn_parser(lines.clone(), pending.clone(), writer.clone(), sink.clone(), activity.clone());
+        Ok(Self {
+            generation: config.generation,
+            pid,
+            cwd: config.cwd,
+            limits: config.limits,
+            writer,
+            lines,
+            pending,
+            sink,
+            exit,
+            activity,
+            timer: Some(timer),
+            writer_thread: Some(writer_thread),
+            reader_thread: Some(reader_thread),
+            parser_thread: Some(parser_thread),
+            supervisor: Some(supervisor),
+            events: Some(EventReceiver::new(rx)),
+            report: None,
+        })
+    }
+
+    pub fn generation(&self) -> Generation {
+        self.generation
+    }
+
+    pub fn pid(&self) -> u32 {
+        self.pid
+    }
+
+    /// Take the one typed event receiver. Call once, before sending commands that expect events.
+    pub fn take_events(&mut self) -> Option<EventReceiver> {
+        self.events.take()
+    }
+
+    pub fn activity(&self) -> crate::event::ActivitySnapshot {
+        self.activity.snapshot()
+    }
+
+    pub fn queue_stats(&self) -> (QueueStats, WriteStats) {
+        (self.lines.stats(), self.writer.stats())
+    }
+
+    pub fn send(&mut self, command: Command) -> Result<(), ClientError> {
+        let generation = match &command {
+            Command::SpawnEngine { generation }
+            | Command::Initialize { generation, .. }
+            | Command::NewSession { generation, .. }
+            | Command::Prompt { generation, .. }
+            | Command::CancelTurn { generation, .. }
+            | Command::RespondPermission { generation, .. }
+            | Command::ShutdownEngine { generation } => *generation,
+        };
+        if generation != self.generation {
+            return Err(ClientError::WrongGeneration);
+        }
+        match command {
+            Command::SpawnEngine { .. } => Ok(()),
+            Command::Initialize { op, .. } => {
+                let deadline = Instant::now() + self.limits.initialize_timeout;
+                self.request("initialize", initialize_params(), op, PendingKind::Initialize, Some(deadline))
+            }
+            Command::NewSession { op, .. } => {
+                let deadline = Instant::now() + self.limits.request_timeout;
+                self.request(
+                    "session/new",
+                    json!({"cwd": self.cwd.to_string_lossy()}),
+                    op,
+                    PendingKind::NewSession,
+                    Some(deadline),
+                )
+            }
+            Command::Prompt { op, session_id, text, .. } => {
+                let params = json!({"sessionId": session_id, "prompt": [{"type": "text", "text": text}]});
+                self.request("session/prompt", params, op, PendingKind::Prompt, None)
+            }
+            Command::CancelTurn { session_id, .. } => self.notify("session/cancel", json!({"sessionId": session_id})),
+            Command::RespondPermission { request_id, outcome, .. } => {
+                let line = jsonrpc::permission_result(&request_id, &outcome)
+                    .map_err(|error| ClientError::Encode(error.to_string()))?;
+                self.enqueue_write(line)
+            }
+            Command::ShutdownEngine { .. } => {
+                let _ = self.shutdown(self.limits.shutdown_grace);
+                Ok(())
+            }
+        }
+    }
+
+    fn request(
+        &self,
+        method: &str,
+        params: serde_json::Value,
+        op: OpId,
+        kind: PendingKind,
+        deadline: Option<Instant>,
+    ) -> Result<(), ClientError> {
+        let id = self.pending.allocate(op, kind);
+        let line = match jsonrpc::request(id, method, params) {
+            Ok(line) => line,
+            Err(error) => {
+                self.pending.remove(id);
+                return Err(ClientError::Encode(error.to_string()));
+            }
+        };
+        if let Err(error) = self.writer.enqueue(line) {
+            self.pending.remove(id);
+            self.sink.stop(EngineStop::BacklogFull);
+            return Err(match error {
+                QueueError::Full => ClientError::WriterFull,
+                QueueError::Closed => ClientError::WriterClosed,
+            });
+        }
+        if let Some(deadline) = deadline
+            && !self.timer.as_ref().is_some_and(|timer| timer.add(id, deadline))
+        {
+            self.pending.remove(id);
+            return Err(ClientError::TimerClosed);
+        }
+        Ok(())
+    }
+
+    fn notify(&self, method: &str, params: serde_json::Value) -> Result<(), ClientError> {
+        let line = jsonrpc::notification(method, params).map_err(|error| ClientError::Encode(error.to_string()))?;
+        self.enqueue_write(line)
+    }
+
+    fn enqueue_write(&self, line: Vec<u8>) -> Result<(), ClientError> {
+        if let Err(error) = self.writer.enqueue(line) {
+            self.sink.stop(EngineStop::BacklogFull);
+            return Err(match error {
+                QueueError::Full => ClientError::WriterFull,
+                QueueError::Closed => ClientError::WriterClosed,
+            });
+        }
+        Ok(())
+    }
+
+    /// Bounded shutdown: drain the writer, wait for a normal exit, then kill the process group and
+    /// join every thread. It never joins a thread while the child may still be blocked on a pipe.
+    pub fn shutdown(&mut self, timeout: Duration) -> ShutdownReport {
+        if let Some(report) = &self.report {
+            return report.clone();
+        }
+        let started = Instant::now();
+        self.writer.finish();
+        let deadline = started + timeout;
+        let mut timed_out = false;
+        let mut killed = false;
+        if !self.exit.wait_until(deadline) {
+            timed_out = true;
+            killed = true;
+            let _ = kill_process_group(self.pid, "TERM");
+            let grace = Instant::now() + Duration::from_millis(250);
+            if !self.exit.wait_until(grace) {
+                let _ = kill_process_group(self.pid, "KILL");
+            }
+            let _ = self.exit.wait_until(Instant::now() + Duration::from_secs(2));
+        }
+        self.lines.close();
+        self.writer.stop();
+        let mut joined_threads = 0;
+        if let Some(mut timer) = self.timer.take() {
+            timer.stop();
+            joined_threads += 1;
+        }
+        for handle in
+            [self.reader_thread.take(), self.parser_thread.take(), self.writer_thread.take(), self.supervisor.take()]
+                .into_iter()
+                .flatten()
+        {
+            let _ = handle.join();
+            joined_threads += 1;
+        }
+        let report = ShutdownReport { exit_code: self.exit.code(), killed, timed_out, joined_threads };
+        self.report = Some(report.clone());
+        report
+    }
+}
+
+impl Drop for EngineClient {
+    fn drop(&mut self) {
+        let _ = self.shutdown(self.limits.shutdown_grace);
+    }
+}
+
+fn initialize_params() -> serde_json::Value {
+    json!({
+        "protocolVersion": 1,
+        "clientCapabilities": {"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false},
+        "clientInfo": {"name": "rf-code-mac", "title": "RF Code", "version": env!("CARGO_PKG_VERSION")}
+    })
+}
+
+fn spawn_writer(
+    mut stdin: std::process::ChildStdin,
+    queue: Arc<WriteQueue>,
+    sink: Arc<EventSink>,
+    activity: Arc<Activity>,
+) -> JoinHandle<()> {
+    thread::Builder::new()
+        .name("rf-engine-client-writer".into())
+        .spawn(move || {
+            while let Some(item) = queue.pop() {
+                activity.bump_writer();
+                if stdin.write_all(&item.line).and_then(|_| stdin.flush()).is_err() {
+                    sink.stop(EngineStop::WriteFailed);
+                    queue.stop();
+                    return;
+                }
+                queue.complete(item.bytes);
+            }
+        })
+        .expect("failed to start writer thread")
+}
+
+fn spawn_reader(
+    mut stdout: std::process::ChildStdout,
+    lines: Arc<LineQueue>,
+    sink: Arc<EventSink>,
+    activity: Arc<Activity>,
+    reader_done: Arc<ReaderDone>,
+    max_line_bytes: usize,
+    read_chunk_bytes: usize,
+) -> JoinHandle<()> {
+    thread::Builder::new()
+        .name("rf-engine-client-reader".into())
+        .spawn(move || {
+            struct DoneOnDrop(Arc<ReaderDone>);
+            impl Drop for DoneOnDrop {
+                fn drop(&mut self) {
+                    self.0.mark();
+                }
+            }
+            let _done = DoneOnDrop(reader_done);
+            let mut framer = LineFramer::new(max_line_bytes);
+            let mut buffer = vec![0; read_chunk_bytes];
+            loop {
+                match stdout.read(&mut buffer) {
+                    Ok(0) => break,
+                    Ok(read) => {
+                        activity.bump_reader();
+                        match framer.push(&buffer[..read]) {
+                            Ok(lines_from_chunk) => {
+                                for line in lines_from_chunk {
+                                    if lines.push(line).is_err() {
+                                        sink.stop(EngineStop::BacklogFull);
+                                        lines.close();
+                                        return;
+                                    }
+                                }
+                            }
+                            Err(error) => {
+                                sink.stop(frame_stop(error));
+                                lines.close();
+                                return;
+                            }
+                        }
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(_) => {
+                        sink.stop(EngineStop::ProtocolViolation);
+                        lines.close();
+                        return;
+                    }
+                }
+            }
+            if framer.finish().is_err() {
+                sink.stop(EngineStop::ProtocolViolation);
+            }
+            lines.close();
+        })
+        .expect("failed to start reader thread")
+}
+
+fn frame_stop(error: FrameError) -> EngineStop {
+    match error {
+        FrameError::LineTooLong => EngineStop::LineTooLong,
+        FrameError::InvalidUtf8 | FrameError::TruncatedTail => EngineStop::ProtocolViolation,
+    }
+}
+
+fn spawn_parser(
+    lines: Arc<LineQueue>,
+    pending: Arc<PendingState>,
+    writer: Arc<WriteQueue>,
+    sink: Arc<EventSink>,
+    activity: Arc<Activity>,
+) -> JoinHandle<()> {
+    thread::Builder::new()
+        .name("rf-engine-client-parser".into())
+        .spawn(move || {
+            while let Some(line) = lines.pop() {
+                activity.bump_parser();
+                let incoming = match jsonrpc::parse(&line) {
+                    Ok(incoming) => incoming,
+                    Err(_) => {
+                        sink.stop(EngineStop::ProtocolViolation);
+                        lines.close();
+                        return;
+                    }
+                };
+                match incoming {
+                    Incoming::Response { id: WireId::Int(id), result } => {
+                        if let Some(entry) = pending.remove(id as u64) {
+                            let reply = reply_for(entry.kind, result);
+                            if !sink.send(EngineEvent::Reply { op: entry.op, result: reply }) {
+                                sink.stop(EngineStop::BacklogFull);
+                                lines.close();
+                                return;
+                            }
+                        }
+                    }
+                    Incoming::Response { id: WireId::Str(_), .. } => {}
+                    Incoming::Error { id: Some(WireId::Int(id)), code, message } => {
+                        if let Some(entry) = pending.remove(id as u64)
+                            && !sink.send(EngineEvent::Reply {
+                                op: entry.op,
+                                result: Err(ReplyError::Remote { code, message }),
+                            })
+                        {
+                            sink.stop(EngineStop::BacklogFull);
+                            lines.close();
+                            return;
+                        }
+                    }
+                    Incoming::Error { .. } => {}
+                    Incoming::Notification { method, params } => {
+                        if method == "session/update"
+                            && let Some((session_id, text)) = jsonrpc::chunk_from_params(params.as_deref())
+                            && !sink.send(EngineEvent::AgentChunk { session_id, text })
+                        {
+                            sink.stop(EngineStop::BacklogFull);
+                            lines.close();
+                            return;
+                        }
+                        if method == "_rf/connection"
+                            && let Some(status) = jsonrpc::status_from_params(params.as_deref())
+                            && !sink.send(EngineEvent::Connection(status))
+                        {
+                            sink.stop(EngineStop::BacklogFull);
+                            lines.close();
+                            return;
+                        }
+                    }
+                    Incoming::Request { id, method, params } if method == "session/request_permission" => {
+                        let approval = jsonrpc::approval_from_params(
+                            id.to_request_id(),
+                            params.unwrap_or_else(|| "{}".to_owned()),
+                        );
+                        if !sink.send(EngineEvent::PermissionRequested(approval)) {
+                            sink.stop(EngineStop::BacklogFull);
+                            lines.close();
+                            return;
+                        }
+                    }
+                    Incoming::Request { id, .. } => match jsonrpc::method_not_found(&id) {
+                        Ok(line) => {
+                            if writer.enqueue(line).is_err() {
+                                sink.stop(EngineStop::BacklogFull);
+                                lines.close();
+                                return;
+                            }
+                        }
+                        Err(_) => {
+                            sink.stop(EngineStop::ProtocolViolation);
+                            lines.close();
+                            return;
+                        }
+                    },
+                }
+                if sink.is_stopped() {
+                    return;
+                }
+            }
+        })
+        .expect("failed to start parser thread")
+}
+
+fn reply_for(kind: PendingKind, result: serde_json::Value) -> Result<ReplyBody, ReplyError> {
+    match kind {
+        PendingKind::Initialize => {
+            if result.is_object() {
+                Ok(ReplyBody::Initialized)
+            } else {
+                Err(ReplyError::Remote { code: -32603, message: "invalid initialize result".into() })
+            }
+        }
+        PendingKind::NewSession => result
+            .get("sessionId")
+            .and_then(serde_json::Value::as_str)
+            .map(|session_id| ReplyBody::SessionCreated { session_id: session_id.to_owned() })
+            .ok_or_else(|| ReplyError::Remote { code: -32603, message: "invalid session/new result".into() }),
+        PendingKind::Prompt => result
+            .get("stopReason")
+            .and_then(serde_json::Value::as_str)
+            .map(|reason| ReplyBody::PromptFinished { stop_reason: jsonrpc::stop_reason(reason) })
+            .ok_or_else(|| ReplyError::Remote { code: -32603, message: "invalid prompt result".into() }),
+    }
+}
