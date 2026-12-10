@@ -80,6 +80,10 @@ pub struct Source<'a> {
     pub text: Cow<'a, str>,
     /// Agent text is Markdown; user text and notices are shown as typed.
     pub markdown: bool,
+    /// The text may still grow (the agent message of the streaming turn). A closed message's last
+    /// line counts even without its newline, so a closing fence at its very end closes the block
+    /// (GUARD3 G3-M3). Closing re-cuts only the last row, like any other sync.
+    pub open: bool,
 }
 
 /// How the list must change after [`Rows::sync`]: remeasure `remeasure` (a row whose text grew),
@@ -168,14 +172,14 @@ impl Rows {
         let first = self.msgs.saturating_sub(1);
         let at = self.rows.len();
         for msg in first..count {
-            let Source { text, markdown } = source(msg);
+            let Source { text, markdown, open } = source(msg);
             let mut start = match resume {
                 Some(row) if row.msg == msg => row.start,
                 _ => 0,
             };
             let mut state = state_after(self.rows.last().filter(|r| r.msg == msg), &text);
             loop {
-                let (end, kind) = next_row(&text, start, state, markdown);
+                let (end, kind) = next_row(&text, start, state, markdown, open);
                 let row = Row { msg, start, end, kind };
                 self.rows.push(row);
                 if end >= text.len() {
@@ -195,9 +199,31 @@ impl Rows {
     }
 }
 
-/// End of the line that starts at `from`, after its newline (or the text's end).
-fn line_end(text: &str, from: usize) -> usize {
-    text[from..].find('\n').map_or(text.len(), |i| from + i + 1)
+/// End of the line that starts at `from`, after its newline (or the text's end), if it is at most
+/// `budget` bytes away; `None` when the line is longer. Only `budget` bytes are read, so cutting a
+/// message is O(length) whatever its lines look like (GUARD3 G3-M1: an 8 MiB line without a
+/// newline was re-scanned to its end for every 2 KiB row). Searching bytes is UTF-8 safe: `\n`
+/// never occurs inside a multi-byte character.
+fn line_end_within(text: &str, from: usize, budget: usize) -> Option<usize> {
+    let cap = from.saturating_add(budget).min(text.len());
+    match text.as_bytes()[from..cap].iter().position(|&b| b == b'\n') {
+        Some(i) => Some(from + i + 1),
+        None => (cap == text.len()).then_some(text.len()),
+    }
+}
+
+/// The last char boundary at or before `i`.
+fn floor_boundary(text: &str, mut i: usize) -> usize {
+    i = i.min(text.len());
+    while !text.is_char_boundary(i) {
+        i -= 1;
+    }
+    i
+}
+
+/// The line ends the text of a closed message (it has no newline and nothing follows).
+fn last_line_of_closed(text: &str, line_end: usize, open: bool) -> bool {
+    !open && line_end == text.len()
 }
 
 fn complete(line: &str) -> bool {
@@ -261,19 +287,24 @@ pub fn fence_language(body: &str) -> &str {
 }
 
 /// The code of the block whose opening fence row ends at `open_end`: every line up to the closing
-/// fence (or the end of the text while it streams), without the last newline. For Copy.
-pub fn code_block(text: &str, open_end: usize) -> &str {
-    let open_end = open_end.min(text.len());
+/// fence (or the end of the text while it streams), without the last newline. For Copy. Matches
+/// the rows: a closing fence line longer than [`ROW_MAX`] is code, and a closed message's last
+/// line closes the block even without its newline (GUARD3 G3-M2/M3).
+pub fn code_block(text: &str, open_end: usize, open: bool) -> &str {
+    let open_end = floor_boundary(text, open_end);
     let mut at = open_end;
     while at < text.len() {
-        let le = line_end(text, at);
-        if closing_fence(&text[at..le]) && complete(&text[at..le]) {
+        // A full scan of each line once: linear in the block, and only on a Copy click.
+        let le = text[at..].find('\n').map_or(text.len(), |i| at + i + 1);
+        let line = &text[at..le];
+        let ends = complete(line) || last_line_of_closed(text, le, open);
+        if ends && le - at <= ROW_MAX && closing_fence(line) {
             break;
         }
         at = le;
     }
     let code = &text[open_end..at];
-    code.strip_suffix('\n').unwrap_or(code)
+    code.strip_suffix('\n').map_or(code, |s| s.strip_suffix('\r').unwrap_or(s))
 }
 
 /// Characters that never start a grapheme cluster (they extend the one before). No cut is placed
@@ -328,8 +359,9 @@ fn cut_within(text: &str, start: usize, seps: &[char]) -> usize {
     limit
 }
 
-/// End and kind of the row that starts at `start`.
-fn next_row(text: &str, start: usize, at: At, markdown: bool) -> (usize, Kind) {
+/// End and kind of the row that starts at `start`. Reads at most [`ROW_MAX`] bytes past `start`
+/// and never returns a row longer than that (GUARD3 G3-M1/M2).
+fn next_row(text: &str, start: usize, at: At, markdown: bool, open: bool) -> (usize, Kind) {
     // Saturating (G2N-L2): messages are append-only today, but a shorter text must not panic.
     if start >= text.len() {
         return (text.len(), at.cont.unwrap_or(if at.in_code { Kind::Code } else { Kind::Text }));
@@ -338,31 +370,34 @@ fn next_row(text: &str, start: usize, at: At, markdown: bool) -> (usize, Kind) {
         let end = if text.len() - start <= ROW_MAX { text.len() } else { cut_within(text, start, &['\n', ' ']) };
         return (end, Kind::Text);
     }
-    let first_end = line_end(text, start);
-    let fits = |end: usize| end - start <= ROW_MAX;
+    // End of the line at `from` if the row from `start` still fits through it.
+    let line_end = |from: usize| line_end_within(text, from, ROW_MAX - (from - start));
     let long = |kind| (cut_within(text, start, &[' ']), kind);
+    let first_end = line_end(start);
 
-    // The rest of a line that was cut: same kind, up to the line's end.
+    // The rest of a line that was cut: same kind, up to the line's end. The rest of a long opening
+    // fence line is code inside the card, so the card has one header (GUARD3 G3-L1).
     if let Some(kind) = at.cont {
-        if !fits(first_end) {
-            return long(kind);
-        }
-        return (absorb_blank(text, start, first_end, kind), kind);
+        let kind = if kind == Kind::FenceOpen { Kind::Code } else { kind };
+        return match first_end {
+            Some(end) => (absorb_blank(text, start, end, kind), kind),
+            None => long(kind),
+        };
     }
 
     if at.in_code {
+        // A line longer than a row is code, even if it looks like a closing fence (G3-M2).
+        let Some(first_end) = first_end else { return long(Kind::Code) };
         if closing_fence(&text[start..first_end]) {
             return (absorb_blank(text, start, first_end, Kind::FenceClose), Kind::FenceClose);
         }
-        if !fits(first_end) {
-            return long(Kind::Code);
-        }
-        // Code lines until a complete closing fence or the size limit.
+        // Code lines until a closing fence or the size limit. A closing fence still without its
+        // newline is code while the text streams (it may yet become ```` ```rust ````).
         let mut end = first_end;
         while end < text.len() {
-            let le = line_end(text, end);
+            let Some(le) = line_end(end) else { break };
             let line = &text[end..le];
-            if (complete(line) && closing_fence(line)) || !fits(le) {
+            if (complete(line) || last_line_of_closed(text, le, open)) && closing_fence(line) {
                 break;
             }
             end = le;
@@ -370,19 +405,20 @@ fn next_row(text: &str, start: usize, at: At, markdown: bool) -> (usize, Kind) {
         return (end, Kind::Code);
     }
 
-    let kind = line_kind(&text[start..first_end]);
-    if !fits(first_end) {
+    let Some(first_end) = first_end else {
+        // A line longer than a row: its kind shows in its first bytes.
+        let kind = line_kind(&text[start..floor_boundary(text, start + ROW_MAX)]);
         return long(kind);
-    }
+    };
+    let kind = line_kind(&text[start..first_end]);
     let mut end = first_end;
     if kind == Kind::Text {
         // A paragraph: following lines until a blank or block line, or the size limit. A line
         // without its newline yet is absorbed (its kind may still change), never a boundary.
         while end < text.len() {
-            let le = line_end(text, end);
+            let Some(le) = line_end(end) else { break };
             let line = &text[end..le];
-            let boundary = complete(line) && (blank(line) || line_kind(line) != Kind::Text);
-            if boundary || !fits(le) {
+            if complete(line) && (blank(line) || line_kind(line) != Kind::Text) {
                 break;
             }
             end = le;
@@ -397,9 +433,9 @@ fn absorb_blank(text: &str, start: usize, mut end: usize, kind: Kind) -> usize {
         return end;
     }
     while end < text.len() {
-        let le = line_end(text, end);
+        let Some(le) = line_end_within(text, end, ROW_MAX - (end - start)) else { break };
         let line = &text[end..le];
-        if !(complete(line) && blank(line)) || le - start > ROW_MAX {
+        if !(complete(line) && blank(line)) {
             break;
         }
         end = le;
@@ -412,7 +448,17 @@ mod tests {
     use super::*;
 
     fn sync(rows: &mut Rows, all: &[String], markdown: bool) -> Option<Edit> {
-        rows.sync(all.len(), |i| Source { text: Cow::Borrowed(all[i].as_str()), markdown })
+        rows.sync(all.len(), |i| Source { text: Cow::Borrowed(all[i].as_str()), markdown, open: true })
+    }
+
+    fn sync_closed(rows: &mut Rows, all: &[String]) -> Option<Edit> {
+        rows.sync(all.len(), |i| Source { text: Cow::Borrowed(all[i].as_str()), markdown: true, open: false })
+    }
+
+    fn assert_rows_fit(rows: &Rows) {
+        for r in &rows.rows {
+            assert!(r.end - r.start <= ROW_MAX, "row {}..{} is {} bytes", r.start, r.end, r.end - r.start);
+        }
     }
 
     fn cut(all: &[String], markdown: bool) -> Rows {
@@ -443,8 +489,8 @@ mod tests {
         let edit = sync(&mut rows, &["b".repeat(10)], false).unwrap();
         assert_eq!((edit.insert_at, edit.old_len, edit.new_len), (0, 3, 1));
         assert_eq!(rows.get(0).map(|row| (row.start, row.end)), Some((0, 10)));
-        assert_eq!(next_row("abc", 10, At::default(), false).0, 3, "saturating: no underflow");
-        assert_eq!(next_row("abc", 10, At::default(), true).0, 3);
+        assert_eq!(next_row("abc", 10, At::default(), false, true).0, 3, "saturating: no underflow");
+        assert_eq!(next_row("abc", 10, At::default(), true, true).0, 3);
     }
 
     #[test]
@@ -541,7 +587,7 @@ mod tests {
         assert_eq!(rows.get(0).unwrap().body(&text), "Here is the change:");
         let open = rows.get(1).unwrap();
         assert_eq!(fence_language(open.body(&text)), "rust");
-        assert_eq!(code_block(&text, open.end), code.strip_suffix('\n').unwrap());
+        assert_eq!(code_block(&text, open.end, true), code.strip_suffix('\n').unwrap());
         assert_eq!(rows.get(close + 1).unwrap().body(&text), "Done.");
     }
 
@@ -576,7 +622,7 @@ mod tests {
         let text = "```\nfn main() {}\n``";
         let rows = cut(&[text.to_string()], true);
         assert_eq!(kinds(&rows), vec![Kind::FenceOpen, Kind::Code]);
-        assert_eq!(code_block(text, rows.get(0).unwrap().end), "fn main() {}\n``");
+        assert_eq!(code_block(text, rows.get(0).unwrap().end, true), "fn main() {}\n``");
     }
 
     /// The streaming invariant with Markdown: growing the text in odd steps (fences, headings and
@@ -620,5 +666,108 @@ mod tests {
         assert_eq!(sync(&mut rows, &all, true), None);
         all.push("b".into());
         assert_eq!(sync(&mut rows, &all, true), Some(Edit { remeasure: None, insert_at: 1, old_len: 1, new_len: 2 }));
+    }
+
+    /// GUARD3 §6-1 (G3-M1): an 8 MiB line without a newline is cut in linear time. Before, every
+    /// 2 KiB row re-scanned the line to its end (8 MiB took 689× the plain-text time).
+    #[test]
+    fn t_g3_m1_huge_single_line_linear_time() {
+        fn best_of_3(text: &str) -> std::time::Duration {
+            (0..3)
+                .map(|_| {
+                    let started = std::time::Instant::now();
+                    std::hint::black_box(cut(&[text.to_string()], true).len());
+                    started.elapsed()
+                })
+                .min()
+                .unwrap()
+        }
+        let big = "a".repeat(8 << 20);
+        let all = vec![big.clone()];
+        let rows = cut(&all, true);
+        assert_rows_fit(&rows);
+        assert_eq!(joined(&rows, &all), all);
+        assert_eq!(rows.len(), (8 << 20) / ROW_MAX);
+        let small = best_of_3(&big[..2 << 20]);
+        let large = best_of_3(&big);
+        // Linear: about 4×. The quadratic cut was about 16×.
+        let ratio = large.as_secs_f64() / small.as_secs_f64().max(1e-9);
+        assert!(ratio < 8.0, "8 MiB took {ratio:.1}× the 2 MiB time ({large:?} vs {small:?})");
+    }
+
+    /// GUARD3 §6-2 (G3-M2): a closing-fence-looking line longer than a row is code cut into rows,
+    /// never one huge FenceClose row.
+    #[test]
+    fn t_g3_m2_long_closing_fence_never_exceeds_row_max() {
+        let inputs = [
+            format!("```\n{}\n```{}\n", "a".repeat(2040), " ".repeat(200_000)),
+            format!("```\n{}\n{}\n", "a".repeat(2040), "`".repeat(200_000)),
+        ];
+        for text in inputs {
+            for open in [true, false] {
+                let all = vec![text.clone()];
+                let mut rows = Rows::default();
+                rows.sync(1, |_| Source { text: Cow::Borrowed(text.as_str()), markdown: true, open });
+                assert_rows_fit(&rows);
+                assert_eq!(joined(&rows, &all), all);
+                assert!(!kinds(&rows).contains(&Kind::FenceClose), "the long line is code, open={open}");
+            }
+        }
+    }
+
+    /// GUARD3 §6-3 (G3-M3): a closing fence at the very end without its newline stays code while
+    /// the text streams, and closes the block once the message is complete: no ``` in the code
+    /// rows or in Copy. Closing re-cuts only the last row.
+    #[test]
+    fn t_g3_m3_eof_closing_fence_without_newline() {
+        let long: String = (0..150).map(|i| format!("let v{i} = {i};\n")).collect();
+        for code in ["fn main() {}\n".to_string(), long] {
+            let text = format!("```rust\n{code}```");
+            let all = vec![text.clone()];
+            let mut rows = cut(&all, true);
+            let streaming = kinds(&rows);
+            assert_eq!(streaming.first(), Some(&Kind::FenceOpen));
+            assert!(streaming[1..].iter().all(|&k| k == Kind::Code), "still streaming: {streaming:?}");
+            let open_end = rows.get(0).unwrap().end;
+            assert_eq!(code_block(&text, open_end, true), format!("{code}```"));
+
+            let before = rows.rows.clone();
+            let edit = sync_closed(&mut rows, &all).expect("closing changes the last row");
+            let last = before.len() - 1;
+            assert_eq!(&rows.rows[..last], &before[..last], "only the last row is re-cut");
+            assert_eq!(edit.remeasure, Some(last));
+            assert_eq!(edit.insert_at, before.len());
+            let closed = kinds(&rows);
+            assert_eq!(closed.last(), Some(&Kind::FenceClose), "{closed:?}");
+            assert!(closed[1..closed.len() - 1].iter().all(|&k| k == Kind::Code));
+            assert_eq!(rows.rows, {
+                let mut fresh = Rows::default();
+                sync_closed(&mut fresh, &all);
+                fresh.rows
+            });
+            assert_eq!(joined(&rows, &all), all);
+            for r in &rows.rows {
+                if r.kind == Kind::Code {
+                    assert!(!r.body(&text).contains("```"), "code row {r:?} has the fence");
+                }
+            }
+            assert_eq!(code_block(&text, open_end, false), code.strip_suffix('\n').unwrap());
+        }
+    }
+
+    /// GUARD3 §6-4 (G3-L1): an opening fence line longer than a row gives one card header; the
+    /// rest of that line is code.
+    #[test]
+    fn t_g3_l1_long_fence_open_no_duplicate_header() {
+        let text = format!("```{}\nfn main() {{}}\n```\n", "x".repeat(3 * 1024));
+        let all = vec![text.clone()];
+        let rows = cut(&all, true);
+        assert_rows_fit(&rows);
+        assert_eq!(joined(&rows, &all), all);
+        let k = kinds(&rows);
+        assert_eq!(k.iter().filter(|&&x| x == Kind::FenceOpen).count(), 1, "{k:?}");
+        assert_eq!(k[0], Kind::FenceOpen);
+        assert_eq!(k.last(), Some(&Kind::FenceClose));
+        assert!(k[1..k.len() - 1].iter().all(|&x| x == Kind::Code), "{k:?}");
     }
 }

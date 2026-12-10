@@ -325,7 +325,15 @@ impl AppView {
                         .child("Connecting to the engine…"),
                 )
             })
-            .child(theme::TITLE.on(div()).text_color(theme::text_primary()).child("What should we work on?"))
+            .child(
+                // A heading in the accessibility tree too (GUARD3 G3-L4).
+                theme::TITLE
+                    .on(div().id("empty-heading"))
+                    .role(Role::Heading)
+                    .aria_label("What should we work on?")
+                    .text_color(theme::text_primary())
+                    .child("What should we work on?"),
+            )
             .when(!place.is_empty(), |d| {
                 d.child(theme::META.on(div()).text_color(theme::text_secondary()).child(place.join("  ·  ")))
             })

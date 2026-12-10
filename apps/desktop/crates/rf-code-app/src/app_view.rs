@@ -128,6 +128,9 @@ pub struct AppView {
     /// The code card (message, fence row start) that says "Copied", and the reset it waits for.
     copied: Option<(usize, usize)>,
     copy_epoch: u64,
+    /// The row of the "Engine stopped" notice while the engine error card says the same thing; it
+    /// is drawn empty until a restart (GUARD3 G3-L4: the text showed twice).
+    hidden_notice: Option<usize>,
     /// Last change to the transcript, for the session row's time.
     last_activity: Option<Instant>,
     #[cfg(feature = "dev-frames")]
@@ -192,7 +195,7 @@ impl AppView {
         });
 
         let mut rows = Rows::default();
-        rows.sync(seed.messages().len(), |i| source(&seed.messages()[i]));
+        rows.sync(seed.messages().len(), |i| source(&seed, i));
         let list = ListState::new(rows.len(), ListAlignment::Top, gpui::px(400.));
         list.set_follow_mode(gpui::FollowMode::Tail);
         // Wheel scrolling only (the list calls this with its state borrowed: no list calls here).
@@ -211,9 +214,9 @@ impl AppView {
         });
         // Reduce transparency / Increase contrast: AppKit calls back when either changes (no
         // polling); the task ends when the view, and with it the watch, is dropped.
-        let (display_watch, display_changes) = Watch::start();
+        let (display_watch, mut display_changes) = Watch::start();
         cx.spawn_in(window, async move |this, cx| {
-            while display_changes.next().await {
+            while display_changes.changed().await {
                 let applied = this.update_in(cx, |this, window, cx| {
                     this.display = rf_display_options::current();
                     this.apply_chrome(window, cx);
@@ -253,6 +256,7 @@ impl AppView {
             ticker: None,
             copied: None,
             copy_epoch: 0,
+            hidden_notice: None,
             last_activity: None,
             #[cfg(feature = "dev-frames")]
             frames: crate::frames::Frames::new(),
@@ -389,8 +393,8 @@ impl AppView {
     /// List bookkeeping, turn clock and first focus (deny-first, Restart on failure) after any
     /// state change.
     fn after_change(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let messages = self.state.messages();
-        if let Some(edit) = self.rows.sync(messages.len(), |i| source(&messages[i])) {
+        let state = &self.state;
+        if let Some(edit) = self.rows.sync(state.messages().len(), |i| source(state, i)) {
             // Streaming grows the last row in place (remeasure keeps the scroll offset); full rows
             // and new messages are appended, which keeps a tail-anchored list at the end.
             if let Some(ix) = edit.remeasure {
@@ -401,6 +405,15 @@ impl AppView {
             if self.scrolled_up {
                 self.unseen = true;
             }
+        }
+        let hidden = (matches!(self.state.phase(), EnginePhase::Failed(_))
+            && matches!(self.state.messages().last(), Some(Message::Notice(Notice::EngineFailed(_)))))
+        .then(|| self.rows.len().saturating_sub(1));
+        if hidden != self.hidden_notice {
+            for ix in [self.hidden_notice, hidden].into_iter().flatten().filter(|&ix| ix < self.rows.len()) {
+                self.list.remeasure_items(ix..ix + 1);
+            }
+            self.hidden_notice = hidden;
         }
         #[cfg(feature = "dev-frames")]
         {
@@ -501,7 +514,8 @@ impl AppView {
 
     fn copy_code(&mut self, msg: usize, open_start: usize, open_end: usize, cx: &mut Context<Self>) {
         let Some(Message::Agent { text, .. }) = self.state.messages().get(msg) else { return };
-        cx.write_to_clipboard(gpui::ClipboardItem::new_string(crate::rows::code_block(text, open_end).to_string()));
+        let code = crate::rows::code_block(text, open_end, is_open(&self.state, msg));
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(code.to_string()));
         self.copied = Some((msg, open_start));
         self.copy_epoch += 1;
         let epoch = self.copy_epoch;
@@ -746,9 +760,17 @@ impl AppView {
     }
 }
 
-/// Rows source for a message: agent text is Markdown, everything else is shown as typed.
-fn source(message: &Message) -> Source<'_> {
-    Source { text: message_text(message), markdown: matches!(message, Message::Agent { .. }) }
+/// Rows source for message `ix`: agent text is Markdown, everything else is shown as typed.
+fn source(state: &AppState, ix: usize) -> Source<'_> {
+    let message = &state.messages()[ix];
+    Source { text: message_text(message), markdown: matches!(message, Message::Agent { .. }), open: is_open(state, ix) }
+}
+
+/// Message `ix` is the agent text of the streaming turn: it may still grow.
+fn is_open(state: &AppState, ix: usize) -> bool {
+    let messages = state.messages();
+    ix + 1 == messages.len()
+        && matches!((&messages[ix], state.phase()), (Message::Agent { turn, .. }, EnginePhase::Streaming(t)) if t.number == *turn)
 }
 
 /// "45s", "1m 56s", "2h 5m".

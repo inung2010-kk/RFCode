@@ -7,7 +7,7 @@ use gpui::{
     AnyElement, Context, Div, Focusable, FontWeight, Role, SharedString, Stateful, StyledText, TextRun, Window, div,
     prelude::*, px,
 };
-use rf_code_state::{EnginePhase, Message};
+use rf_code_state::Message;
 
 use super::{AppView, message_text};
 use crate::icons::Icon;
@@ -21,6 +21,10 @@ const STREAM_MARK: &str = "▍";
 impl AppView {
     pub(super) fn render_row(&mut self, ix: usize, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(row) = self.rows.get(ix) else { return div().into_any_element() };
+        if self.hidden_notice == Some(ix) {
+            // The engine error card shows this text now (GUARD3 G3-L4).
+            return div().into_any_element();
+        }
         let messages = self.state.messages();
         let Some(message) = messages.get(row.msg) else { return div().into_any_element() };
         let text = message_text(message);
@@ -32,13 +36,20 @@ impl AppView {
             Message::Agent { .. } => "RF Code",
             Message::Notice(_) => "Notice",
         };
-        let label = if first { format!("{who}: {body}") } else { body.to_string() };
+        // Fence rows read as what they are, not as backticks (GUARD3 G3-M2 note).
+        let spoken = match row.kind {
+            Kind::FenceOpen if row.starts_line(&text) => match rows::fence_language(body) {
+                "" => "Code block".to_string(),
+                language => format!("Code block, {language}"),
+            },
+            Kind::FenceClose => "End of code block".to_string(),
+            _ => body.to_string(),
+        };
+        let label = if first { format!("{who}: {spoken}") } else { spoken };
         let content = match message {
             Message::User { .. } => user_piece(body, first, last),
             Message::Agent { turn, .. } => {
-                let streaming = last
-                    && row.msg + 1 == messages.len()
-                    && matches!(self.state.phase(), EnginePhase::Streaming(t) if t.number == *turn);
+                let streaming = last && super::is_open(&self.state, row.msg);
                 let header = first.then(|| self.agent_header(*turn));
                 let block = self.agent_block(ix, row, &text, body, first, last, streaming, cx);
                 div().flex().flex_col().children(header).child(block).into_any_element()
@@ -135,7 +146,15 @@ impl AppView {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(theme::META.on(div()).text_color(theme::text_secondary()).child(language.to_string()))
+                    // A long language name is cut, never pushing Copy out (GUARD3 G3-L1).
+                    .child(
+                        theme::META
+                            .on(div())
+                            .min_w_0()
+                            .truncate()
+                            .text_color(theme::text_secondary())
+                            .child(language.to_string()),
+                    )
                     .child(self.copy_button(ix, row, cx))
                     .into_any_element()
             }

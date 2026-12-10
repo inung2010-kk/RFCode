@@ -36,10 +36,11 @@ pub fn current() -> DisplayOptions {
 }
 
 /// Watches for option changes while it lives; dropping it unregisters the observer and ends
-/// [`Changes::next`]. Create and drop it on the main thread (it owns an AppKit observer).
+/// [`Changes::changed`]. Create and drop it on the main thread (it owns an AppKit observer).
 pub struct Watch {
     signal: Arc<Signal>,
-    _observer: platform::Observer,
+    /// `None` only inside `drop`, which unregisters it before closing the signal.
+    observer: Option<platform::Observer>,
 }
 
 impl Watch {
@@ -48,17 +49,20 @@ impl Watch {
         let signal = Arc::new(Signal::default());
         let notify = signal.clone();
         let observer = platform::Observer::register(Box::new(move || notify.raise()));
-        (Watch { signal: signal.clone(), _observer: observer }, Changes { signal })
+        (Watch { signal: signal.clone(), observer: Some(observer) }, Changes { signal })
     }
 }
 
 impl Drop for Watch {
     fn drop(&mut self) {
+        // Unregister first, so no notification can raise the signal after it closed (GUARD3 G3-L2).
+        drop(self.observer.take());
         self.signal.close();
     }
 }
 
-/// The receiving end of a [`Watch`].
+/// The receiving end of a [`Watch`]. One consumer: [`Changes::changed`] takes `&mut self`, so two
+/// futures can never share (and overwrite) the single waker slot (GUARD3 G3-L2).
 pub struct Changes {
     signal: Arc<Signal>,
 }
@@ -66,12 +70,12 @@ pub struct Changes {
 impl Changes {
     /// Resolves to `true` after the options changed (several changes since the last call count as
     /// one), or `false` once the [`Watch`] is dropped. Read [`current`] after `true`.
-    pub fn next(&self) -> Next<'_> {
+    pub fn changed(&mut self) -> Next<'_> {
         Next { signal: &self.signal }
     }
 }
 
-/// Future returned by [`Changes::next`].
+/// Future returned by [`Changes::changed`].
 pub struct Next<'a> {
     signal: &'a Signal,
 }
@@ -223,10 +227,10 @@ mod tests {
         }
     }
 
-    fn poll(changes: &Changes, wake: &Arc<CountWake>) -> Poll<bool> {
+    fn poll(changes: &mut Changes, wake: &Arc<CountWake>) -> Poll<bool> {
         let waker = Waker::from(wake.clone());
         let mut cx = Context::from_waker(&waker);
-        let mut next = changes.next();
+        let mut next = changes.changed();
         Pin::new(&mut next).poll(&mut cx)
     }
 
@@ -240,16 +244,16 @@ mod tests {
     #[test]
     fn changes_coalesce_wake_and_end_on_drop() {
         let wake = Arc::new(CountWake(AtomicUsize::new(0)));
-        let (watch, changes) = Watch::start();
-        assert_eq!(poll(&changes, &wake), Poll::Pending);
+        let (watch, mut changes) = Watch::start();
+        assert_eq!(poll(&mut changes, &wake), Poll::Pending);
         watch.signal.raise();
         watch.signal.raise();
         assert_eq!(wake.0.load(Ordering::SeqCst), 1, "the parked task is woken once");
-        assert_eq!(poll(&changes, &wake), Poll::Ready(true));
-        assert_eq!(poll(&changes, &wake), Poll::Pending, "two changes are one");
+        assert_eq!(poll(&mut changes, &wake), Poll::Ready(true));
+        assert_eq!(poll(&mut changes, &wake), Poll::Pending, "two changes are one");
         drop(watch);
         assert_eq!(wake.0.load(Ordering::SeqCst), 2, "drop wakes the task to end it");
-        assert_eq!(poll(&changes, &wake), Poll::Ready(false));
+        assert_eq!(poll(&mut changes, &wake), Poll::Ready(false));
     }
 
     #[test]
