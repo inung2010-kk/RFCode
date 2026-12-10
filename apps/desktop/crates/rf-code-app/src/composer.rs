@@ -64,6 +64,14 @@ impl Composer {
         self.inline_syllable = false;
     }
 
+    /// Focus left the composer (another control, window or app). The input method ends its
+    /// composition there, so nothing may stay open here: no marked range, no inline syllable
+    /// (GUARD3 G2-L3). The typed text is kept as it is.
+    pub fn end_composition_on_blur(&mut self) {
+        self.marked = None;
+        self.inline_syllable = false;
+    }
+
     pub fn selected_text(&self) -> &str {
         &self.text[self.selected_range()]
     }
@@ -240,8 +248,13 @@ impl Composer {
         self.offset_to_utf16(range.start)..self.offset_to_utf16(range.end)
     }
 
+    /// UTF-16 range from the platform to a byte range. A reversed range (`start > end`, from a
+    /// misbehaving input method or accessibility client) is normalized instead of panicking on
+    /// slicing (GUARD3 G2-L1).
     pub fn range_from_utf16(&self, range: &Range<usize>) -> Range<usize> {
-        self.offset_from_utf16(range.start)..self.offset_from_utf16(range.end)
+        let a = self.offset_from_utf16(range.start);
+        let b = self.offset_from_utf16(range.end);
+        a.min(b)..a.max(b)
     }
 
     pub fn text_for_range_utf16(&self, range_utf16: Range<usize>) -> (String, Range<usize>) {
@@ -456,5 +469,43 @@ mod tests {
         assert!(!c.inline_syllable_open());
         c.insert("ㄴ");
         assert!(!c.inline_syllable_open(), "paste-like inserts never open it");
+    }
+
+    #[test]
+    #[allow(clippy::reversed_empty_ranges)] // reversed on purpose: that is the input under test
+    fn inverted_utf16_range_is_normalized_without_panic() {
+        // GUARD3 G2-L1: a reversed range used to panic while slicing.
+        let mut c = typed("hello world");
+        assert_eq!(c.text_for_range_utf16(5..2), ("llo".to_string(), 2..5));
+        c.set_selected_range_utf16(5..2);
+        assert_eq!(c.selected_range(), 2..5);
+        assert_eq!(c.replace_text_in_range_utf16(Some(5..2), "x"), None);
+        assert_eq!(c.text(), "hex world");
+        c.replace_and_mark_text_in_range_utf16(Some(3..1), "YY", Some(2..0));
+        assert_eq!(c.text(), "hYY world");
+        assert_eq!(c.marked_range(), Some(1..3));
+        // Out-of-bounds and reversed together stay inside the text.
+        let (s, r) = c.text_for_range_utf16(99..4);
+        assert_eq!((s.as_str(), r), ("world", 4..9));
+    }
+
+    #[test]
+    fn blur_ends_any_open_composition_and_keeps_the_text() {
+        // GUARD3 G2-L3: Korean 2-set inline syllable, then the window or composer loses focus.
+        let mut c = Composer::new();
+        c.replace_text_in_range_utf16(None, "ㅎ");
+        c.replace_text_in_range_utf16(Some(0..1), "하");
+        c.replace_text_in_range_utf16(Some(0..1), "한");
+        assert!(c.inline_syllable_open());
+        c.end_composition_on_blur();
+        assert!(!c.inline_syllable_open());
+        assert_eq!(c.text(), "한");
+
+        // Marked-text input methods: the marked range ends, its text stays.
+        c.replace_and_mark_text_in_range_utf16(None, "かな", None);
+        assert!(c.is_composing());
+        c.end_composition_on_blur();
+        assert!(!c.is_composing());
+        assert_eq!(c.text(), "한かな");
     }
 }

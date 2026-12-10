@@ -63,6 +63,12 @@ impl ComposerInput {
         self.composer.close_inline_syllable();
     }
 
+    /// Focus left the composer or the window went inactive (GUARD3 G2-L3).
+    pub fn end_composition_on_blur(&mut self, cx: &mut Context<Self>) {
+        self.composer.end_composition_on_blur();
+        cx.notify();
+    }
+
     pub fn insert_newline(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.composer.insert("\n");
         self.changed(window, cx);

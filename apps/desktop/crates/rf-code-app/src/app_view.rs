@@ -63,6 +63,17 @@ impl AppView {
                 this.state.reduce(Input::SetDraft(text));
                 cx.notify();
             }),
+            // GUARD3 G2-L3: an app switch (Cmd+Tab) keeps GPUI focus but the input method ends the
+            // composition, and a click elsewhere moves focus: in both cases nothing stays open, so
+            // the first Return after coming back is not swallowed.
+            cx.on_blur(&composer.focus_handle(cx), window, |this, _, cx| {
+                this.composer.update(cx, |c, cx| c.end_composition_on_blur(cx));
+            }),
+            cx.observe_window_activation(window, |this, window, cx| {
+                if !window.is_window_active() {
+                    this.composer.update(cx, |c, cx| c.end_composition_on_blur(cx));
+                }
+            }),
             cx.on_app_quit(|this, _| {
                 this.quit_safety_net();
                 async {}
