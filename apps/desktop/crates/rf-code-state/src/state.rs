@@ -316,6 +316,9 @@ impl AppState {
                 }
             }
             EngineEvent::Stopped(stop) => {
+                // Contract with `rf-engine-client` (G1-H3): the client closes stdin and finishes
+                // the child process group before delivering `Stopped`, so this generation cannot
+                // take writes and no `Command::ShutdownEngine` is needed on this path.
                 self.live = false;
                 match self.phase {
                     EnginePhase::Closing | EnginePhase::Closed => self.phase = EnginePhase::Closed,

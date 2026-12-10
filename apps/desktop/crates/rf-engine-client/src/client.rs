@@ -9,12 +9,12 @@ use rf_code_state::{Command, EngineEvent, EngineStop, Generation, OpId, ReplyBod
 use serde_json::json;
 
 use crate::error::ClientError;
-use crate::event::{Activity, EventReceiver, EventSink};
+use crate::event::{Activity, EventReceiver, EventSink, StopState};
 use crate::framing::{FrameError, LineFramer, LineQueue, QueueError, QueueStats};
 use crate::jsonrpc::{self, Incoming, WireId};
 use crate::limits::EngineLimits;
 use crate::pending::{PendingKind, PendingState};
-use crate::process::{EngineConfig, ExitState, ReaderDone, kill_process_group, spawn_child, start_supervisor};
+use crate::process::{DoneSignal, EngineConfig, ExitState, spawn_child, start_supervisor, terminate_process_group};
 use crate::timer::Timer;
 use crate::writer::{WriteQueue, WriteStats};
 
@@ -38,6 +38,8 @@ pub struct EngineClient {
     pending: Arc<PendingState>,
     sink: Arc<EventSink>,
     exit: Arc<ExitState>,
+    reader_done: Arc<DoneSignal>,
+    parser_done: Arc<DoneSignal>,
     activity: Arc<Activity>,
     timer: Option<Timer>,
     writer_thread: Option<JoinHandle<()>>,
@@ -53,27 +55,35 @@ impl EngineClient {
         let child = spawn_child(&config)?;
         let pid = child.pid;
         let (tx, rx) = sync_channel(config.limits.max_subscription_events);
-        let sink = EventSink::new(config.generation, tx);
         let lines = Arc::new(LineQueue::new(config.limits.max_queued_lines, config.limits.max_queued_bytes));
         let writer = Arc::new(WriteQueue::new(config.limits.max_queued_write_bytes, config.limits.max_queued_requests));
         let pending = Arc::new(PendingState::new());
         let exit = Arc::new(ExitState::new());
-        let reader_done = Arc::new(ReaderDone::new());
+        let reader_done = Arc::new(DoneSignal::new());
+        let parser_done = Arc::new(DoneSignal::new());
         let activity = Arc::new(Activity::default());
-        let supervisor = start_supervisor(child.child, exit.clone(), reader_done.clone(), sink.clone());
+        let stop = Arc::new(StopState::default());
+        let sink = EventSink::new(config.generation, tx, stop.clone(), writer.clone(), lines.clone(), pid);
+        let supervisor = start_supervisor(child.child, exit.clone(), parser_done.clone(), sink.clone());
         let writer_thread = spawn_writer(child.stdin, writer.clone(), sink.clone(), activity.clone());
         let reader_thread = spawn_reader(
             child.stdout,
             lines.clone(),
             sink.clone(),
             activity.clone(),
-            reader_done,
+            reader_done.clone(),
             config.limits.max_line_bytes,
             config.limits.read_chunk_bytes,
         );
         let timer = Timer::start(pending.clone(), sink.clone(), activity.clone());
-        let parser_thread =
-            spawn_parser(lines.clone(), pending.clone(), writer.clone(), sink.clone(), activity.clone());
+        let parser_thread = spawn_parser(
+            lines.clone(),
+            pending.clone(),
+            writer.clone(),
+            sink.clone(),
+            activity.clone(),
+            parser_done.clone(),
+        );
         Ok(Self {
             generation: config.generation,
             pid,
@@ -84,13 +94,15 @@ impl EngineClient {
             pending,
             sink,
             exit,
+            reader_done,
+            parser_done,
             activity,
             timer: Some(timer),
             writer_thread: Some(writer_thread),
             reader_thread: Some(reader_thread),
             parser_thread: Some(parser_thread),
             supervisor: Some(supervisor),
-            events: Some(EventReceiver::new(rx)),
+            events: Some(EventReceiver::new(rx, config.generation, stop)),
             report: None,
         })
     }
@@ -180,7 +192,10 @@ impl EngineClient {
         };
         if let Err(error) = self.writer.enqueue(line) {
             self.pending.remove(id);
-            self.sink.stop(EngineStop::BacklogFull);
+            // `Closed` is the normal finishing state: never report it as a backlog failure.
+            if error == QueueError::Full {
+                self.sink.stop(EngineStop::BacklogFull);
+            }
             return Err(match error {
                 QueueError::Full => ClientError::WriterFull,
                 QueueError::Closed => ClientError::WriterClosed,
@@ -202,7 +217,9 @@ impl EngineClient {
 
     fn enqueue_write(&self, line: Vec<u8>) -> Result<(), ClientError> {
         if let Err(error) = self.writer.enqueue(line) {
-            self.sink.stop(EngineStop::BacklogFull);
+            if error == QueueError::Full {
+                self.sink.stop(EngineStop::BacklogFull);
+            }
             return Err(match error {
                 QueueError::Full => ClientError::WriterFull,
                 QueueError::Closed => ClientError::WriterClosed,
@@ -211,8 +228,9 @@ impl EngineClient {
         Ok(())
     }
 
-    /// Bounded shutdown: drain the writer, wait for a normal exit, then kill the process group and
-    /// join every thread. It never joins a thread while the child may still be blocked on a pipe.
+    /// Bounded shutdown: drain the writer, wait for a normal exit and both workers, then terminate
+    /// the process group and join every thread. It never joins a thread while the child (or a
+    /// grandchild that inherited stdout) may still be blocked on a pipe.
     pub fn shutdown(&mut self, timeout: Duration) -> ShutdownReport {
         if let Some(report) = &self.report {
             return report.clone();
@@ -220,17 +238,21 @@ impl EngineClient {
         let started = Instant::now();
         self.writer.finish();
         let deadline = started + timeout;
+        let exited = self.exit.wait_until(deadline);
+        let reader_done = self.reader_done.wait_until(deadline);
+        let parser_done = self.parser_done.wait_until(deadline);
         let mut timed_out = false;
         let mut killed = false;
-        if !self.exit.wait_until(deadline) {
-            timed_out = true;
+        if !exited || !reader_done || !parser_done {
+            // A direct child may already be gone while a grandchild still holds stdout. Terminate
+            // the whole group, not just the direct child, before any join (G1-H2).
             killed = true;
-            let _ = kill_process_group(self.pid, "TERM");
-            let grace = Instant::now() + Duration::from_millis(250);
-            if !self.exit.wait_until(grace) {
-                let _ = kill_process_group(self.pid, "KILL");
-            }
-            let _ = self.exit.wait_until(Instant::now() + Duration::from_secs(2));
+            timed_out = !exited;
+            terminate_process_group(self.pid);
+            let hard = Instant::now() + Duration::from_secs(2);
+            let _ = self.exit.wait_until(hard);
+            self.reader_done.wait_until(hard);
+            self.parser_done.wait_until(hard);
         }
         self.lines.close();
         self.writer.stop();
@@ -294,14 +316,14 @@ fn spawn_reader(
     lines: Arc<LineQueue>,
     sink: Arc<EventSink>,
     activity: Arc<Activity>,
-    reader_done: Arc<ReaderDone>,
+    reader_done: Arc<DoneSignal>,
     max_line_bytes: usize,
     read_chunk_bytes: usize,
 ) -> JoinHandle<()> {
     thread::Builder::new()
         .name("rf-engine-client-reader".into())
         .spawn(move || {
-            struct DoneOnDrop(Arc<ReaderDone>);
+            struct DoneOnDrop(Arc<DoneSignal>);
             impl Drop for DoneOnDrop {
                 fn drop(&mut self) {
                     self.0.mark();
@@ -318,8 +340,12 @@ fn spawn_reader(
                         match framer.push(&buffer[..read]) {
                             Ok(lines_from_chunk) => {
                                 for line in lines_from_chunk {
-                                    if lines.push(line).is_err() {
-                                        sink.stop(EngineStop::BacklogFull);
+                                    if let Err(error) = lines.push(line) {
+                                        // A closed queue means this generation is already ending;
+                                        // only a genuinely full queue is a backlog failure.
+                                        if error == QueueError::Full {
+                                            sink.stop(EngineStop::BacklogFull);
+                                        }
                                         lines.close();
                                         return;
                                     }
@@ -361,10 +387,18 @@ fn spawn_parser(
     writer: Arc<WriteQueue>,
     sink: Arc<EventSink>,
     activity: Arc<Activity>,
+    parser_done: Arc<DoneSignal>,
 ) -> JoinHandle<()> {
     thread::Builder::new()
         .name("rf-engine-client-parser".into())
         .spawn(move || {
+            struct DoneOnDrop(Arc<DoneSignal>);
+            impl Drop for DoneOnDrop {
+                fn drop(&mut self) {
+                    self.0.mark();
+                }
+            }
+            let _done = DoneOnDrop(parser_done);
             while let Some(line) = lines.pop() {
                 activity.bump_parser();
                 let incoming = match jsonrpc::parse(&line) {
@@ -377,7 +411,7 @@ fn spawn_parser(
                 };
                 match incoming {
                     Incoming::Response { id: WireId::Int(id), result } => {
-                        if let Some(entry) = pending.remove(id as u64) {
+                        if let Some(entry) = u64::try_from(id).ok().and_then(|id| pending.remove(id)) {
                             let reply = reply_for(entry.kind, result);
                             if !sink.send(EngineEvent::Reply { op: entry.op, result: reply }) {
                                 sink.stop(EngineStop::BacklogFull);
@@ -388,7 +422,7 @@ fn spawn_parser(
                     }
                     Incoming::Response { id: WireId::Str(_), .. } => {}
                     Incoming::Error { id: Some(WireId::Int(id)), code, message } => {
-                        if let Some(entry) = pending.remove(id as u64)
+                        if let Some(entry) = u64::try_from(id).ok().and_then(|id| pending.remove(id))
                             && !sink.send(EngineEvent::Reply {
                                 op: entry.op,
                                 result: Err(ReplyError::Remote { code, message }),
@@ -431,8 +465,10 @@ fn spawn_parser(
                     }
                     Incoming::Request { id, .. } => match jsonrpc::method_not_found(&id) {
                         Ok(line) => {
-                            if writer.enqueue(line).is_err() {
-                                sink.stop(EngineStop::BacklogFull);
+                            if let Err(error) = writer.enqueue(line) {
+                                if error == QueueError::Full {
+                                    sink.stop(EngineStop::BacklogFull);
+                                }
                                 lines.close();
                                 return;
                             }

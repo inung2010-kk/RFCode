@@ -3,7 +3,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::{Condvar, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use rf_code_state::Generation;
 
@@ -18,7 +18,9 @@ const ENV_ALLOWLIST: &[&str] = &["HOME", "PATH", "TMPDIR", "LANG", "LC_ALL", "LC
 pub struct EngineConfig {
     pub generation: Generation,
     pub cwd: PathBuf,
-    pub helper: PathBuf,
+    /// Private on purpose: production callers must use [`EngineConfig::bundled`], which is the
+    /// only place that computes the fixed `<Contents>/Helpers/rf-engine` path (G1-L1).
+    helper: PathBuf,
     pub limits: EngineLimits,
 }
 
@@ -156,81 +158,155 @@ impl Default for ExitState {
     }
 }
 
-/// Lets the supervisor wait for the stdout reader before publishing a normal exit. Without this,
-/// a truncated tail can race with `Exited` and lose its fail-closed reason.
+/// One "this worker finished" flag. The supervisor waits for the parser, not just the stdout
+/// reader, before publishing `Exited`, so a queued protocol violation or the last normal response
+/// cannot lose the race to a clean-looking exit (G1-M1).
 #[derive(Debug)]
-pub struct ReaderDone {
+pub struct DoneSignal {
     inner: Mutex<bool>,
     wake: Condvar,
 }
 
-impl ReaderDone {
+impl DoneSignal {
     pub fn new() -> Self {
         Self { inner: Mutex::new(false), wake: Condvar::new() }
     }
 
     pub fn mark(&self) {
-        let mut done = self.inner.lock().expect("reader-done mutex poisoned");
+        let mut done = self.inner.lock().expect("done-signal mutex poisoned");
         *done = true;
         self.wake.notify_all();
     }
 
-    pub fn wait_until(&self, deadline: Instant) {
-        let mut done = self.inner.lock().expect("reader-done mutex poisoned");
+    pub fn wait_until(&self, deadline: Instant) -> bool {
+        let mut done = self.inner.lock().expect("done-signal mutex poisoned");
         while !*done {
             let now = Instant::now();
             if now >= deadline {
-                return;
+                return false;
             }
             let (next, _) = self
                 .wake
                 .wait_timeout(done, deadline.saturating_duration_since(now))
-                .expect("reader-done mutex poisoned");
+                .expect("done-signal mutex poisoned");
             done = next;
         }
+        true
     }
 }
 
-impl Default for ReaderDone {
+impl Default for DoneSignal {
     fn default() -> Self {
         Self::new()
     }
 }
 
+/// How long a terminated process group gets to honour `TERM` before `KILL`.
+pub const PROCESS_GROUP_GRACE: Duration = Duration::from_millis(250);
+const PROCESS_GROUP_KILL_WAIT: Duration = Duration::from_millis(500);
+
+#[cfg(unix)]
+fn signal_group(pid: u32, signal: &str) -> bool {
+    Command::new("/bin/kill")
+        .arg(format!("-{signal}"))
+        .arg(format!("-{pid}"))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false)
+}
+
+#[cfg(unix)]
+fn group_alive(pid: u32) -> bool {
+    Command::new("/bin/kill")
+        .arg("-0")
+        .arg(format!("-{pid}"))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false)
+}
+
+/// One signal to a process group. `pid <= 1` is refused so `-0`/`-1` can never become a signal
+/// target; there is no direct-pid fallback, which keeps a recycled PID out of reach (G1-L2).
 #[cfg(unix)]
 pub fn kill_process_group(pid: u32, signal: &str) -> io::Result<()> {
-    let group = format!("-{pid}");
-    let status = Command::new("/bin/kill").arg(format!("-{signal}")).arg(&group).stderr(Stdio::null()).status()?;
-    if status.success() {
+    if pid <= 1 {
         return Ok(());
     }
-    // The group may already be gone; a direct pid signal is a harmless fallback.
-    let _ = Command::new("/bin/kill").arg(format!("-{signal}")).arg(pid.to_string()).stderr(Stdio::null()).status();
+    let _ = signal_group(pid, signal);
     Ok(())
 }
 
 #[cfg(not(unix))]
 pub fn kill_process_group(pid: u32, _signal: &str) -> io::Result<()> {
+    if pid <= 1 {
+        return Ok(());
+    }
     let _ = Command::new("taskkill").args(["/PID", &pid.to_string(), "/T", "/F"]).status()?;
     Ok(())
 }
 
+/// Terminate every process in the child's group: `TERM`, a short grace, then `KILL`. Returns only
+/// after the group is gone (or the bounded wait expires), so a grandchild holding stdout cannot
+/// leave the reader thread blocked forever. Called by the supervisor immediately after
+/// `child.wait()` and by every fail-closed `EventSink::stop()` (G1-H2/G1-H3).
+pub fn terminate_process_group(pid: u32) {
+    if pid <= 1 {
+        return;
+    }
+    #[cfg(unix)]
+    {
+        if !signal_group(pid, "TERM") {
+            return;
+        }
+        let grace = Instant::now() + PROCESS_GROUP_GRACE;
+        while group_alive(pid) {
+            if Instant::now() >= grace {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        if !group_alive(pid) {
+            return;
+        }
+        let _ = kill_process_group(pid, "KILL");
+        let hard = Instant::now() + PROCESS_GROUP_KILL_WAIT;
+        while group_alive(pid) && Instant::now() < hard {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = kill_process_group(pid, "KILL");
+    }
+}
+
 /// Wait for the child and publish its code. The supervisor is the only owner of `Child`.
+///
+/// It reclaims the child before cleaning the group (the PID cannot be reused while the group is
+/// still referenced), then waits for the parser to drain queued lines. That ordering makes a
+/// crash with a live grandchild both leak-free and join-safe, and keeps `ProtocolViolation`
+/// ahead of `Exited` (G1-H2/G1-M1).
 pub fn start_supervisor(
     mut child: Child,
     exit: std::sync::Arc<ExitState>,
-    reader_done: std::sync::Arc<ReaderDone>,
+    parser_done: std::sync::Arc<DoneSignal>,
     sink: std::sync::Arc<crate::event::EventSink>,
 ) -> std::thread::JoinHandle<()> {
     std::thread::Builder::new()
         .name("rf-engine-client-supervisor".into())
         .spawn(move || {
+            let pid = child.id();
             let status = child.wait();
-            // Give the reader a chance to turn a truncated tail into ProtocolViolation before a
-            // clean-looking exit can claim the one Stopped event.
-            reader_done.wait_until(Instant::now() + std::time::Duration::from_millis(500));
             let code = status.ok().and_then(|status| status.code());
+            // Publish the real exit first so a bounded shutdown does not misreport a crash as a
+            // timeout, then clean descendants before any join.
             exit.mark_exited(code);
+            terminate_process_group(pid);
+            parser_done.wait_until(Instant::now() + Duration::from_secs(2));
             sink.stop(rf_code_state::EngineStop::Exited { code });
         })
         .expect("failed to start supervisor thread")

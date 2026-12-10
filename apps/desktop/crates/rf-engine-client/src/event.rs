@@ -1,9 +1,13 @@
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TryRecvError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use rf_code_state::{EngineEvent, EngineStop, Generation, Input};
+
+use crate::framing::LineQueue;
+use crate::process::terminate_process_group;
+use crate::writer::WriteQueue;
 
 /// Counters that only move when a worker actually handles work. Idle workers block in read,
 /// condvar wait or channel wait, so an idle snapshot must not change (G1 performance condition).
@@ -50,29 +54,80 @@ impl Activity {
     }
 }
 
+/// The final reason, stored before the sender is dropped. `EventReceiver` replays it once at
+/// `Disconnected`, so a full subscription cannot lose a fail-closed reason (G1-H1).
+#[derive(Debug, Default)]
+pub(crate) struct StopState {
+    reason: Mutex<Option<EngineStop>>,
+}
+
+impl StopState {
+    fn set(&self, reason: EngineStop) {
+        *self.reason.lock().expect("stop reason mutex poisoned") = Some(reason);
+    }
+
+    fn reason(&self) -> Option<EngineStop> {
+        self.reason.lock().expect("stop reason mutex poisoned").clone()
+    }
+}
+
 /// One generation's typed event sink. `try_send` keeps a slow UI from blocking the parser; a full
 /// subscription is a controlled `BacklogFull` close, never a silent drop.
+///
+/// The sink owns the end of a generation: on the first `stop` it closes stdin (`writer.stop`),
+/// closes the line queue, terminates the child process group after a short grace, and only then
+/// drops the sender. The consumer therefore gets every already queued event, then exactly one
+/// `Stopped` from `EventReceiver` or the saved reason at disconnect. `rf-code-state` is not asked
+/// to send `ShutdownEngine` after `Stopped`; this client completes process cleanup itself (G1-H3).
 #[derive(Debug)]
 pub struct EventSink {
     generation: Generation,
-    tx: SyncSender<Input>,
+    tx: Mutex<Option<SyncSender<Input>>>,
     stopped: AtomicBool,
+    stop: Arc<StopState>,
+    writer: Arc<WriteQueue>,
+    lines: Arc<LineQueue>,
+    pid: u32,
 }
 
 impl EventSink {
-    pub fn new(generation: Generation, tx: SyncSender<Input>) -> Arc<Self> {
-        Arc::new(Self { generation, tx, stopped: AtomicBool::new(false) })
+    pub fn new(
+        generation: Generation,
+        tx: SyncSender<Input>,
+        stop: Arc<StopState>,
+        writer: Arc<WriteQueue>,
+        lines: Arc<LineQueue>,
+        pid: u32,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            generation,
+            tx: Mutex::new(Some(tx)),
+            stopped: AtomicBool::new(false),
+            stop,
+            writer,
+            lines,
+            pid,
+        })
     }
 
     pub fn send(&self, event: EngineEvent) -> bool {
-        self.tx.try_send(Input::Engine { generation: self.generation, event }).is_ok()
+        let guard = self.tx.lock().expect("event sink mutex poisoned");
+        let Some(tx) = guard.as_ref() else { return false };
+        tx.try_send(Input::Engine { generation: self.generation, event }).is_ok()
     }
 
+    /// End this generation once. The reason is kept even when the bounded channel is full; the
+    /// receiver returns it after draining queued events. Stdin closes and the process group is
+    /// terminated before the receiver can observe the stop, so later writes cannot reach an
+    /// orphaned engine.
     pub fn stop(&self, reason: EngineStop) {
         if !self.stopped.swap(true, Ordering::SeqCst) {
-            // A full subscription has no room for the final event; the close itself is the signal
-            // to the consumer, and every later write is impossible.
-            let _ = self.send(EngineEvent::Stopped(reason));
+            self.stop.set(reason);
+            self.writer.stop();
+            self.lines.close();
+            terminate_process_group(self.pid);
+            let tx = self.tx.lock().expect("event sink mutex poisoned").take();
+            drop(tx);
         }
     }
 
@@ -84,6 +139,9 @@ impl EventSink {
 /// Receiving half of the typed bounded channel. It is deliberately not shared: one UI consumer.
 pub struct EventReceiver {
     rx: Receiver<Input>,
+    generation: Generation,
+    stop: Arc<StopState>,
+    stop_delivered: AtomicBool,
 }
 
 impl std::fmt::Debug for EventReceiver {
@@ -93,20 +151,41 @@ impl std::fmt::Debug for EventReceiver {
 }
 
 impl EventReceiver {
-    pub fn new(rx: Receiver<Input>) -> Self {
-        Self { rx }
+    pub(crate) fn new(rx: Receiver<Input>, generation: Generation, stop: Arc<StopState>) -> Self {
+        Self { rx, generation, stop, stop_delivered: AtomicBool::new(false) }
+    }
+
+    /// One synthetic `Stopped` after the channel disconnects. A full subscription can therefore
+    /// never leave the consumer waiting forever, and the stored reason is delivered exactly once.
+    fn disconnected_stop(&self) -> Option<Input> {
+        if self.stop_delivered.swap(true, Ordering::SeqCst) {
+            return None;
+        }
+        let reason = self.stop.reason()?;
+        Some(Input::Engine { generation: self.generation, event: EngineEvent::Stopped(reason) })
     }
 
     pub fn recv(&self) -> Option<Input> {
-        self.rx.recv().ok()
+        match self.rx.recv() {
+            Ok(input) => Some(input),
+            Err(_) => self.disconnected_stop(),
+        }
     }
 
     pub fn recv_timeout(&self, timeout: Duration) -> Result<Input, RecvTimeoutError> {
-        self.rx.recv_timeout(timeout)
+        match self.rx.recv_timeout(timeout) {
+            Ok(input) => Ok(input),
+            Err(RecvTimeoutError::Timeout) => Err(RecvTimeoutError::Timeout),
+            Err(RecvTimeoutError::Disconnected) => self.disconnected_stop().ok_or(RecvTimeoutError::Disconnected),
+        }
     }
 
     pub fn try_recv(&self) -> Result<Input, TryRecvError> {
-        self.rx.try_recv()
+        match self.rx.try_recv() {
+            Ok(input) => Ok(input),
+            Err(TryRecvError::Empty) => Err(TryRecvError::Empty),
+            Err(TryRecvError::Disconnected) => self.disconnected_stop().ok_or(TryRecvError::Disconnected),
+        }
     }
 }
 
@@ -115,12 +194,50 @@ mod tests {
     use super::*;
     use std::sync::mpsc::sync_channel;
 
+    fn sink(capacity: usize) -> (Arc<EventSink>, EventReceiver, Arc<StopState>) {
+        let (tx, rx) = sync_channel(capacity);
+        let stop = Arc::new(StopState::default());
+        let writer = Arc::new(WriteQueue::new(64, 4));
+        let lines = Arc::new(LineQueue::new(4, 1024));
+        let sink = EventSink::new(Generation(1), tx, stop.clone(), writer, lines, 0);
+        let receiver = EventReceiver::new(rx, Generation(1), stop.clone());
+        (sink, receiver, stop)
+    }
+
     #[test]
     fn typed_subscription_is_bounded() {
-        let (tx, _rx) = sync_channel(2);
-        let sink = EventSink::new(Generation(1), tx);
-        assert!(sink.send(EngineEvent::Stopped(EngineStop::ProtocolViolation)));
-        assert!(sink.send(EngineEvent::Stopped(EngineStop::LineTooLong)));
-        assert!(!sink.send(EngineEvent::Stopped(EngineStop::BacklogFull)));
+        let (sink, _receiver, _stop) = sink(2);
+        assert!(sink.send(EngineEvent::AgentChunk { session_id: "s".into(), text: "a".into() }));
+        assert!(sink.send(EngineEvent::AgentChunk { session_id: "s".into(), text: "b".into() }));
+        assert!(!sink.send(EngineEvent::AgentChunk { session_id: "s".into(), text: "c".into() }));
+    }
+
+    #[test]
+    fn full_channel_drains_then_replays_the_saved_stop_once() {
+        let (sink, receiver, _stop) = sink(1);
+        assert!(sink.send(EngineEvent::AgentChunk { session_id: "s".into(), text: "kept".into() }));
+        sink.stop(EngineStop::BacklogFull);
+        assert!(!sink.send(EngineEvent::AgentChunk { session_id: "s".into(), text: "late".into() }));
+        assert_eq!(
+            receiver.recv_timeout(Duration::from_secs(1)).unwrap(),
+            Input::Engine {
+                generation: Generation(1),
+                event: EngineEvent::AgentChunk { session_id: "s".into(), text: "kept".into() }
+            }
+        );
+        assert_eq!(
+            receiver.recv_timeout(Duration::from_secs(1)).unwrap(),
+            Input::Engine { generation: Generation(1), event: EngineEvent::Stopped(EngineStop::BacklogFull) }
+        );
+        assert!(matches!(receiver.recv_timeout(Duration::from_millis(10)), Err(RecvTimeoutError::Disconnected)));
+    }
+
+    #[test]
+    fn stop_closes_the_writer_before_the_receiver_sees_it() {
+        let (sink, receiver, _stop) = sink(2);
+        sink.stop(EngineStop::ProtocolViolation);
+        let input = receiver.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert!(matches!(input, Input::Engine { event: EngineEvent::Stopped(EngineStop::ProtocolViolation), .. }));
+        assert!(!sink.send(EngineEvent::AgentChunk { session_id: "s".into(), text: "late".into() }));
     }
 }

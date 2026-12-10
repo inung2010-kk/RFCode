@@ -104,6 +104,10 @@ impl LineQueue {
     }
 
     /// Queue a framed line. A full queue is a controlled close, never a silent drop.
+    ///
+    /// This is intentionally fail-closed instead of RFEngineKit's condvar backpressure (G1-L2).
+    /// G2 load testing must confirm that fast streaming does not close a healthy session; any
+    /// change to backpressure belongs here, not in the parser.
     pub fn push(&self, line: Vec<u8>) -> Result<(), QueueError> {
         let mut inner = self.inner.lock().expect("line queue mutex poisoned");
         if inner.closed {

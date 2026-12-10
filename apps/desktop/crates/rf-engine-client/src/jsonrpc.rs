@@ -1,6 +1,8 @@
 //! JSON-RPC 2.0 envelopes on one line. `params` is kept as the original raw JSON text, which is
 //! what the approval contract requires (options/target/hash are never rebuilt by the client).
 
+use std::borrow::Cow;
+
 use rf_code_state::{
     ApprovalRequest, ConnectionState, ConnectionStatus, OptionKind, PermissionOption, RequestId, StopReason,
 };
@@ -50,12 +52,14 @@ pub struct JsonRpcError;
 
 #[derive(Deserialize)]
 struct Envelope<'a> {
+    // Cow keeps the zero-copy borrow for ordinary strings while accepting every legal RFC 8259
+    // escape (`\/`, `\uXXXX`), which must not be treated as a protocol violation (G1-M2).
     #[serde(borrow)]
-    jsonrpc: Option<&'a str>,
+    jsonrpc: Option<Cow<'a, str>>,
     #[serde(borrow)]
     id: Option<&'a RawValue>,
     #[serde(borrow)]
-    method: Option<&'a str>,
+    method: Option<Cow<'a, str>>,
     #[serde(borrow)]
     params: Option<&'a RawValue>,
     #[serde(borrow)]
@@ -77,15 +81,16 @@ fn parse_id(raw: &RawValue) -> Result<WireId, JsonRpcError> {
 pub fn parse(line: &[u8]) -> Result<Incoming, JsonRpcError> {
     let text = std::str::from_utf8(line).map_err(|_| JsonRpcError)?;
     let envelope: Envelope<'_> = serde_json::from_str(text).map_err(|_| JsonRpcError)?;
-    if envelope.jsonrpc != Some("2.0") {
+    if envelope.jsonrpc.as_deref() != Some("2.0") {
         return Err(JsonRpcError);
     }
     let id = envelope.id.map(parse_id).transpose()?;
     let params = envelope.params.map(|raw| raw.get().to_owned());
     if let Some(method) = envelope.method {
+        let method = method.into_owned();
         return match id {
-            Some(id) => Ok(Incoming::Request { id, method: method.to_owned(), params }),
-            None => Ok(Incoming::Notification { method: method.to_owned(), params }),
+            Some(id) => Ok(Incoming::Request { id, method, params }),
+            None => Ok(Incoming::Notification { method, params }),
         };
     }
     if let Some(result) = envelope.result {
@@ -147,12 +152,11 @@ pub fn stop_reason(value: &str) -> StopReason {
     }
 }
 
-fn string_at<'a>(value: &'a Value, path: &[&str]) -> Option<&'a str> {
-    let mut current = value;
-    for part in path {
-        current = current.get(*part)?;
-    }
-    current.as_str()
+/// ACP `toolCall.locations` is a JSON array; index 0 is the primary target. A plain
+/// `Value::get("0")` lookup would only find an object key and always miss the array element
+/// (G1-M3).
+fn first_location_path(tool: &Value) -> Option<&str> {
+    tool.get("locations")?.as_array()?.first()?.get("path")?.as_str()
 }
 
 /// `session/update` with `agent_message_chunk` text. Other update kinds are not UI text yet.
@@ -206,7 +210,7 @@ pub fn approval_from_params(request_id: RequestId, raw_params: String) -> Approv
         .get("target")
         .and_then(Value::as_str)
         .or_else(|| tool.and_then(|v| v.get("target")).and_then(Value::as_str))
-        .or_else(|| string_at(&value, &["toolCall", "locations", "0", "path"]))
+        .or_else(|| tool.and_then(first_location_path))
         .map(str::to_owned);
     let content_hash = value
         .get("contentHash")
@@ -276,6 +280,19 @@ mod tests {
         assert_eq!(approval.options[0].option_id, "allow-1");
         assert_eq!(approval.options[0].kind, OptionKind::AllowOnce);
         assert_eq!(approval.options[1].kind, OptionKind::RejectOnce);
+    }
+
+    #[test]
+    fn accepts_escaped_slash_and_reads_locations_array_target() {
+        let note = parse(br#"{"jsonrpc":"2.0","method":"session\/update","params":{}}"#).unwrap();
+        match note {
+            Incoming::Notification { method, .. } => assert_eq!(method, "session/update"),
+            other => panic!("expected notification, got {other:?}"),
+        }
+        let raw = r#"{"sessionId":"s","toolCall":{"locations":[{"path":"/tmp/target.rs"}]},"options":[]}"#;
+        let approval = approval_from_params(RequestId::Int(1), raw.to_owned());
+        assert_eq!(approval.target.as_deref(), Some("/tmp/target.rs"));
+        assert_eq!(approval.raw_params, raw);
     }
 
     #[test]

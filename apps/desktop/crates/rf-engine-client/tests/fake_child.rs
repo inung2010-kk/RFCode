@@ -1,13 +1,14 @@
 mod support;
 
 use std::fs;
+use std::path::Path;
 use std::process::{Command as ProcessCommand, Stdio};
 use std::time::{Duration, Instant};
 
 use rf_code_state::{
     Command, Decision, EngineEvent, EnginePhase, EngineStop, Failure, Generation, Input, OpId, ReplyError,
 };
-use rf_engine_client::{EngineClient, EngineConfig, EngineLimits};
+use rf_engine_client::{ClientError, EngineClient, EngineConfig, EngineLimits};
 use support::{Harness, TempDir, write_script};
 
 const NORMAL: &str = r#"
@@ -82,6 +83,42 @@ fn stop_reason(input: &Input) -> EngineStop {
     match input {
         Input::Engine { event: EngineEvent::Stopped(reason), .. } => reason.clone(),
         other => panic!("expected Stopped, got {other:?}"),
+    }
+}
+
+fn wait_for_pid(path: &Path) -> u32 {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        if let Ok(text) = fs::read_to_string(path)
+            && let Ok(pid) = text.trim().parse::<u32>()
+        {
+            return pid;
+        }
+        assert!(Instant::now() < deadline, "fake child did not write {}", path.display());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn assert_gone(pid: u32) {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let alive = ProcessCommand::new("/bin/kill")
+            .args(["-0", &pid.to_string()])
+            .stderr(Stdio::null())
+            .status()
+            .expect("kill -0");
+        if !alive.success() {
+            return;
+        }
+        assert!(Instant::now() < deadline, "process {pid} survived process-group cleanup");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn spawn_error(config: EngineConfig) -> ClientError {
+    match EngineClient::spawn(config) {
+        Ok(_) => panic!("client spawned with an invalid helper"),
+        Err(error) => error,
     }
 }
 
@@ -302,6 +339,178 @@ fn f7_child_environment_is_allowlisted_and_queues_are_not_preallocated() {
     assert!(!env.contains("CARGO_MANIFEST_DIR="), "{env}");
     assert!(!env.contains("RF_POC_ENGINE"), "{env}");
     client.shutdown(Duration::from_millis(300));
+}
+
+#[test]
+fn f1_crash_with_grandchild_kills_process_group_and_unblocks_shutdown() {
+    let dir = TempDir::new("crash-grandchild");
+    let script = write_script(&dir, "/bin/sleep 30 &\necho $! > \"$0.pid\"\nexit 1");
+    let mut client =
+        EngineClient::spawn(EngineConfig::for_test(script.clone(), dir.path(), Generation(1), EngineLimits::default()))
+            .unwrap();
+    let events = client.take_events().unwrap();
+    let input = events.recv_timeout(Duration::from_secs(3)).expect("stopped event");
+    assert_eq!(stop_reason(&input), EngineStop::Exited { code: Some(1) });
+    let pid_path = format!("{}.pid", script.display());
+    let grandchild = wait_for_pid(Path::new(&pid_path));
+    let started = Instant::now();
+    let report = client.shutdown(Duration::from_millis(150));
+    assert!(started.elapsed() < Duration::from_secs(1), "shutdown took {:?}", started.elapsed());
+    assert_eq!(report.joined_threads, 5, "{report:?}");
+    assert_gone(grandchild);
+}
+
+#[test]
+fn f1_term_ignoring_grandchild_is_killed_even_after_parent_exits() {
+    let dir = TempDir::new("term-grandchild");
+    let body = "/bin/sh -c 'trap \"\" TERM; while :; do /bin/sleep 1; done' &\necho $! > \"$0.pid\"\nexit 1";
+    let script = write_script(&dir, body);
+    let mut client =
+        EngineClient::spawn(EngineConfig::for_test(script.clone(), dir.path(), Generation(1), EngineLimits::default()))
+            .unwrap();
+    let events = client.take_events().unwrap();
+    let input = events.recv_timeout(Duration::from_secs(3)).expect("stopped event");
+    assert_eq!(stop_reason(&input), EngineStop::Exited { code: Some(1) });
+    let pid_path = format!("{}.pid", script.display());
+    let grandchild = wait_for_pid(Path::new(&pid_path));
+    let started = Instant::now();
+    let report = client.shutdown(Duration::from_millis(150));
+    assert!(started.elapsed() < Duration::from_secs(1), "shutdown took {:?}", started.elapsed());
+    assert_eq!(report.joined_threads, 5, "{report:?}");
+    assert_gone(grandchild);
+}
+
+#[test]
+fn f1_full_event_channel_delivers_backlog_full_and_stops_writer() {
+    let dir = TempDir::new("backlog");
+    let mut body = String::new();
+    for _ in 0..6 {
+        body.push_str(
+            "printf '{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"s\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"x\"}}}}\\n'\n",
+        );
+    }
+    body.push_str("/bin/sleep 30\n");
+    let script = write_script(&dir, &body);
+    let limits = EngineLimits { max_subscription_events: 2, ..EngineLimits::default() };
+    let mut client = EngineClient::spawn(EngineConfig::for_test(script, dir.path(), Generation(1), limits)).unwrap();
+    let events = client.take_events().unwrap();
+    // Do not consume while the parser is filling the channel: waiting for the child to be cleaned
+    // up proves the third event found the two slots full and fail-closed the generation.
+    assert_gone(client.pid());
+    for _ in 0..2 {
+        match events.recv_timeout(Duration::from_secs(2)).expect("buffered event") {
+            Input::Engine { event: EngineEvent::AgentChunk { .. }, .. } => {}
+            other => panic!("expected buffered chunk, got {other:?}"),
+        }
+    }
+    let input = events.recv_timeout(Duration::from_secs(2)).expect("synthetic backlog stop");
+    assert_eq!(stop_reason(&input), EngineStop::BacklogFull);
+    let send = client.send(Command::CancelTurn { generation: Generation(1), session_id: "s".into() });
+    assert!(matches!(send, Err(ClientError::WriterClosed)), "{send:?}");
+    assert_gone(client.pid());
+    let report = client.shutdown(Duration::from_millis(300));
+    assert_eq!(report.joined_threads, 5, "{report:?}");
+}
+
+#[test]
+fn f4_protocol_violation_on_live_child_closes_writer_and_terminates_child() {
+    let cases: [(&str, &str, EngineLimits, EngineStop); 2] = [
+        ("violation", "printf 'not-json\\n'\n/bin/sleep 30\n", EngineLimits::default(), EngineStop::ProtocolViolation),
+        (
+            "line-too-long",
+            "/bin/dd if=/dev/zero bs=4096 count=1 2>/dev/null\n/bin/sleep 30\n",
+            EngineLimits { max_line_bytes: 64, ..EngineLimits::default() },
+            EngineStop::LineTooLong,
+        ),
+    ];
+    for (label, body, limits, expected) in cases {
+        let dir = TempDir::new(label);
+        let script = write_script(&dir, body);
+        let mut client =
+            EngineClient::spawn(EngineConfig::for_test(script, dir.path(), Generation(1), limits)).unwrap();
+        let events = client.take_events().unwrap();
+        let input = events.recv_timeout(Duration::from_secs(3)).expect("stopped event");
+        assert_eq!(stop_reason(&input), expected, "{label}");
+        let send = client.send(Command::CancelTurn { generation: Generation(1), session_id: "s".into() });
+        assert!(matches!(send, Err(ClientError::WriterClosed)), "{label}: {send:?}");
+        assert_gone(client.pid());
+        let report = client.shutdown(Duration::from_millis(300));
+        assert_eq!(report.joined_threads, 5, "{label}: {report:?}");
+    }
+}
+
+#[test]
+fn f4_burst_valid_then_noise_exit_still_reports_protocol_violation() {
+    let mut body = String::new();
+    for _ in 0..500 {
+        body.push_str(
+            "printf '{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"s\",\"update\":{\"sessionUpdate\":\"tool_call\"}}}\\n'\n",
+        );
+    }
+    body.push_str("printf 'not-json\\n'\nexit 0\n");
+    for run in 0..5 {
+        let dir = TempDir::new("burst");
+        let script = write_script(&dir, &body);
+        let mut client =
+            EngineClient::spawn(EngineConfig::for_test(script, dir.path(), Generation(1), EngineLimits::default()))
+                .unwrap();
+        let events = client.take_events().unwrap();
+        let input = events.recv_timeout(Duration::from_secs(3)).expect("stopped event");
+        assert_eq!(stop_reason(&input), EngineStop::ProtocolViolation, "run {run}");
+        client.shutdown(Duration::from_millis(300));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn f7_spawn_rejects_symlink_and_directory_helper() {
+    let dir = TempDir::new("invalid-helper");
+    let target = write_script(&dir, "exit 0");
+    let link = dir.path().join("engine-link");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    let error = spawn_error(EngineConfig::for_test(&link, dir.path(), Generation(1), EngineLimits::default()));
+    assert!(matches!(error, ClientError::InvalidHelper(_)), "symlink: {error:?}");
+    let error = spawn_error(EngineConfig::for_test(dir.path(), dir.path(), Generation(1), EngineLimits::default()));
+    assert!(matches!(error, ClientError::InvalidHelper(_)), "directory: {error:?}");
+}
+
+#[test]
+fn client_rejects_wrong_generation_and_replies_method_not_found() {
+    let script = r#"
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*)
+      id=$(printf '%s' "$line" | /usr/bin/sed -E 's/.*"id":([0-9]+).*/\1/')
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1}}\n' "$id"
+      ;;
+    *'"method":"session/new"'*)
+      id=$(printf '%s' "$line" | /usr/bin/sed -E 's/.*"id":([0-9]+).*/\1/')
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"s"}}\n' "$id"
+      printf '{"jsonrpc":"2.0","id":"srv-1","method":"fs/write_text_file","params":{"path":"/tmp/x"}}\n'
+      IFS= read -r answer
+      printf '%s\n' "$answer" > "$0.capture"
+      ;;
+  esac
+done
+"#;
+    let mut harness = Harness::start("method-not-found", script, EngineLimits::default());
+    harness.pump_until(Duration::from_secs(3), |state| matches!(state.phase(), EnginePhase::Ready));
+    let capture_path = format!("{}.capture", harness.script.display());
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let capture = loop {
+        if let Ok(text) = fs::read_to_string(&capture_path)
+            && !text.trim().is_empty()
+        {
+            break text;
+        }
+        assert!(Instant::now() < deadline, "client did not answer the unknown engine request");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    assert!(capture.contains("\"code\":-32601"), "{capture}");
+    assert!(capture.contains("\"id\":\"srv-1\""), "{capture}");
+    let wrong = harness.client.send(Command::CancelTurn { generation: Generation(2), session_id: "s".into() });
+    assert!(matches!(wrong, Err(ClientError::WrongGeneration)), "{wrong:?}");
+    harness.client.shutdown(Duration::from_millis(300));
 }
 
 #[test]
