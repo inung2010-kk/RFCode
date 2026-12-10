@@ -1,9 +1,9 @@
 # RF Code desktop UI workspace (ADR 0007 §3.2). Separate from engine-rust: own lock, own toolchain,
 # no path link to the engine. G1 holds the pure state crate (G1-A) and the engine client (G1-B);
-# the GPUI app/ui/platform crates arrive in G2.
+# G2-A adds the first GPUI crate, the `rf-code-app` binary.
 [workspace]
 resolver = "3"
-members = ["crates/rf-code-state", "crates/rf-engine-client"]
+members = ["crates/rf-code-state", "crates/rf-engine-client", "crates/rf-code-app"]
 
 [workspace.package]
 version = "0.0.0"
@@ -13,15 +13,14 @@ license = "MIT"
 publish = false
 
 [workspace.dependencies]
-# GPUI pins (GUARD3 G0 §9.1-2: official crates.io releases, exact pins, no kit/fork/git, always
-# built with `--locked`). No G1 crate uses GPUI (state and client stay GPUI-free, ADR 0007 §3.3),
-# and Cargo warns on unused workspace dependencies, so G2 adds these two lines, unchanged, with
-# the first crate that uses them:
-#   gpui = "=0.3.0"
-#   gpui_platform = { version = "=0.3.0", default-features = false, features = ["font-kit"] }
+# GPUI pins (GUARD3 G0 §9.1-2, ATLAS G2 §2-5: official crates.io releases, exact pins, no
+# kit/fork/git, always built with `--locked`). Only `rf-code-app` uses them; the state and client
+# crates stay GPUI-free (ADR 0007 §3.3).
+gpui = "=0.3.0"
+gpui_platform = { version = "=0.3.0", default-features = false, features = ["font-kit"] }
 
-# G1-B: exact pins approved by ATLAS. These are the only external crates in the desktop
-# workspace; Cargo.lock is committed and every build is --locked.
+# G1-B: exact pins approved by ATLAS. With the two GPUI pins above these are the only direct
+# external crates in the desktop workspace; Cargo.lock is committed and every build is --locked.
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = { version = "=1.0.157", features = ["raw_value"] }
 

@@ -90,4 +90,7 @@ pub enum EngineStop {
     WriteFailed,
     /// The client killed it (shutdown timeout).
     Killed,
+    /// The child could not be started (missing or invalid helper, spawn error). Reported by the
+    /// app's worker bridge, never by a running client (G2-A).
+    SpawnFailed,
 }

@@ -448,3 +448,20 @@ fn chunks_append_to_the_current_turn_only() {
     engine(&mut state, EngineEvent::AgentChunk { session_id: SESSION.into(), text: "after".into() });
     assert_eq!(state.messages().last(), Some(&Message::Agent { turn: 1, text: "Hello".into() }));
 }
+
+// ── G2-A: the app's worker reports a child that never started ─────────────────────────────────
+
+#[test]
+fn g2_spawn_failure_fails_without_writing_and_can_restart() {
+    let mut state = AppState::new();
+    state.reduce(Input::StartEngine);
+    let out = engine(&mut state, EngineEvent::Stopped(EngineStop::SpawnFailed));
+    assert!(out.is_empty(), "a child that never started takes no writes: {out:?}");
+    assert_eq!(state.phase(), &EnginePhase::Failed(Failure::Stopped(EngineStop::SpawnFailed)));
+    assert_eq!(state.messages(), &[Message::Notice(Notice::EngineFailed(Failure::Stopped(EngineStop::SpawnFailed)))]);
+    let restart = state.reduce(Input::RestartEngine);
+    assert!(matches!(
+        &restart[..],
+        [Command::SpawnEngine { generation: Generation(2) }, Command::Initialize { generation: Generation(2), .. }]
+    ));
+}

@@ -1,0 +1,31 @@
+[package]
+name = "rf-code-app"
+description = "RF Code desktop: the GPUI window (G2 first slice)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "rf-code-app"
+path = "src/main.rs"
+
+[features]
+# Development only: `--seed-messages N` fills the list with synthetic messages for the 1,000-message
+# memory/scroll measurement. Off in every normal build.
+dev-seed = []
+
+[dependencies]
+gpui.workspace = true
+gpui_platform.workspace = true
+rf-code-state = { path = "../rf-code-state" }
+rf-engine-client = { path = "../rf-engine-client" }
+
+[dev-dependencies]
+# The development fake engine (examples/fake_engine.rs) speaks JSON-RPC; serde_json is already a
+# pinned workspace dependency, so nothing new enters Cargo.lock.
+serde_json.workspace = true
+
+[lints]
+workspace = true

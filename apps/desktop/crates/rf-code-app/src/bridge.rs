@@ -1,0 +1,249 @@
+//! Worker bridge between the UI and `rf-engine-client` (ATLAS G2 §2-4, GUARD3 G1 §8-1).
+//!
+//! `EngineClient::spawn`, `send` and `shutdown` may block (process start, process-group
+//! termination up to ~750 ms, shutdown grace 1.5 s + 2 s hard limit). They all run on one worker
+//! thread that owns the client. The UI thread only pushes commands into an unbounded std channel
+//! (never blocks) and receives one-shot replies. GPUI-free so it can be tested here.
+
+use std::sync::mpsc::{Receiver, Sender, SyncSender, channel, sync_channel};
+use std::thread::{self, JoinHandle};
+
+use rf_code_state::{Command, Generation};
+use rf_engine_client::{EngineClient, EventReceiver};
+
+/// Builds the client for one generation. Production uses the bundled helper; tests inject scripts.
+pub type EngineFactory = Box<dyn FnMut(Generation) -> Result<EngineClient, String> + Send>;
+
+/// Reply to `SpawnEngine`: the generation's event receiver, or why the child did not start.
+pub type SpawnReply = Result<EventReceiver, String>;
+
+enum Job {
+    Command(Command, Option<SyncSender<SpawnReply>>),
+    Finish(SyncSender<()>),
+}
+
+pub struct Bridge {
+    jobs: Sender<Job>,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl Bridge {
+    pub fn start(factory: EngineFactory) -> std::io::Result<Self> {
+        let (jobs, rx) = channel();
+        let worker = thread::Builder::new().name("rf-code-engine-worker".into()).spawn(move || run(factory, rx))?;
+        Ok(Self { jobs, worker: Some(worker) })
+    }
+
+    /// Queue one command; returns at once. `SpawnEngine` also returns where its result arrives.
+    pub fn dispatch(&self, command: Command) -> Option<Receiver<SpawnReply>> {
+        let (reply, rx) = if matches!(command, Command::SpawnEngine { .. }) {
+            let (tx, rx) = sync_channel(1);
+            (Some(tx), Some(rx))
+        } else {
+            (None, None)
+        };
+        // A send error means the worker already finished; the command has no engine to reach.
+        let _ = self.jobs.send(Job::Command(command, reply));
+        rx
+    }
+
+    /// Ask the worker to shut down any live client (after the queued commands) and exit. The
+    /// receiver gets one `()` when the child is gone; it disconnects if the worker died.
+    pub fn finish(&self) -> Receiver<()> {
+        let (tx, rx) = sync_channel(1);
+        let _ = self.jobs.send(Job::Finish(tx));
+        rx
+    }
+
+    /// Wait for the worker thread. Only after `finish()` reported done, so this never blocks long.
+    pub fn join(&mut self) {
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+fn command_generation(command: &Command) -> Generation {
+    match command {
+        Command::SpawnEngine { generation }
+        | Command::Initialize { generation, .. }
+        | Command::NewSession { generation, .. }
+        | Command::Prompt { generation, .. }
+        | Command::CancelTurn { generation, .. }
+        | Command::RespondPermission { generation, .. }
+        | Command::ShutdownEngine { generation } => *generation,
+    }
+}
+
+fn run(mut factory: EngineFactory, jobs: Receiver<Job>) {
+    let mut client: Option<EngineClient> = None;
+    // Ends when the UI dropped the bridge (sender gone) or asked to finish.
+    while let Ok(job) = jobs.recv() {
+        match job {
+            Job::Command(Command::SpawnEngine { generation }, reply) => {
+                // A restart is a new client; the old one is finished first (Drop is a bounded
+                // shutdown, kept off the UI thread here).
+                drop(client.take());
+                let result = factory(generation).and_then(|mut c| {
+                    let events = c.take_events().ok_or_else(|| "event receiver already taken".to_string());
+                    client = Some(c);
+                    events
+                });
+                if let Some(reply) = reply {
+                    let _ = reply.send(result);
+                }
+            }
+            Job::Command(command @ Command::ShutdownEngine { .. }, _) => {
+                if client.as_ref().is_some_and(|c| c.generation() == command_generation(&command))
+                    && let Some(mut c) = client.take()
+                {
+                    let _ = c.send(command);
+                }
+            }
+            Job::Command(command, _) => {
+                if let Some(c) = client.as_mut() {
+                    // Wrong generation and closed writers are refused by the client; a failed
+                    // write ends the run with `Stopped`, which reaches the state as an event.
+                    let _ = c.send(command);
+                }
+            }
+            Job::Finish(done) => {
+                drop(client.take());
+                let _ = done.send(());
+                return;
+            }
+        }
+    }
+    drop(client.take());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::time::{Duration, Instant};
+
+    use rf_code_state::{EngineEvent, EngineStop, Input, OpId, ReplyBody};
+    use rf_engine_client::{EngineConfig, EngineLimits};
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("rf-code-app-bridge-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("temp dir");
+        dir
+    }
+
+    fn script(dir: &Path, body: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join("engine.sh");
+        fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("write script");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod");
+        path
+    }
+
+    fn factory(helper: PathBuf, cwd: PathBuf, limits: EngineLimits) -> EngineFactory {
+        Box::new(move |generation| {
+            EngineClient::spawn(EngineConfig::for_test(helper.clone(), cwd.clone(), generation, limits.clone()))
+                .map_err(|e| e.to_string())
+        })
+    }
+
+    /// Answers `initialize` once, then reads stdin until EOF.
+    const INIT_THEN_WAIT: &str = r#"read line
+id=$(printf '%s' "$line" | /usr/bin/sed -E 's/.*"id":([0-9]+).*/\1/')
+printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id"
+while read line; do :; done"#;
+
+    #[test]
+    fn commands_reach_the_engine_and_events_come_back() {
+        let dir = temp_dir("roundtrip");
+        let helper = script(&dir, INIT_THEN_WAIT);
+        let mut bridge = Bridge::start(factory(helper, dir.clone(), EngineLimits::default())).expect("bridge");
+        let generation = Generation(1);
+        let events = bridge
+            .dispatch(Command::SpawnEngine { generation })
+            .expect("spawn reply")
+            .recv_timeout(Duration::from_secs(5))
+            .expect("worker replied")
+            .expect("spawned");
+        bridge.dispatch(Command::Initialize { generation, op: OpId(1) });
+        let input = events.recv_timeout(Duration::from_secs(5)).expect("event");
+        assert_eq!(
+            input,
+            Input::Engine { generation, event: EngineEvent::Reply { op: OpId(1), result: Ok(ReplyBody::Initialized) } }
+        );
+        bridge.finish().recv_timeout(Duration::from_secs(10)).expect("finished");
+        bridge.join();
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn dispatch_never_blocks_on_a_slow_shutdown() {
+        let dir = temp_dir("slow");
+        // Ignores stdin EOF and SIGTERM-less exit for a while: shutdown must wait out the grace.
+        let helper = script(&dir, "trap '' TERM\nwhile read line; do :; done\n/bin/sleep 3");
+        let limits = EngineLimits { shutdown_grace: Duration::from_millis(800), ..EngineLimits::default() };
+        let mut bridge = Bridge::start(factory(helper, dir.clone(), limits)).expect("bridge");
+        let generation = Generation(1);
+        let _events = bridge
+            .dispatch(Command::SpawnEngine { generation })
+            .expect("reply")
+            .recv_timeout(Duration::from_secs(5))
+            .expect("worker replied")
+            .expect("spawned");
+        let started = Instant::now();
+        bridge.dispatch(Command::ShutdownEngine { generation });
+        bridge.dispatch(Command::Initialize { generation, op: OpId(9) });
+        let done = bridge.finish();
+        let enqueue_time = started.elapsed();
+        assert!(enqueue_time < Duration::from_millis(50), "UI-side calls took {enqueue_time:?}");
+        done.recv_timeout(Duration::from_secs(10)).expect("worker finished");
+        assert!(started.elapsed() >= Duration::from_millis(700), "the shutdown wait happened on the worker");
+        bridge.join();
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn spawn_failure_is_reported_not_panicked() {
+        let dir = temp_dir("missing");
+        let mut bridge =
+            Bridge::start(factory(dir.join("no-such-engine"), dir.clone(), EngineLimits::default())).expect("bridge");
+        let reply = bridge
+            .dispatch(Command::SpawnEngine { generation: Generation(1) })
+            .expect("reply")
+            .recv_timeout(Duration::from_secs(5))
+            .expect("worker replied");
+        assert!(reply.is_err());
+        // Commands without a client are dropped; the worker keeps serving.
+        bridge.dispatch(Command::Initialize { generation: Generation(1), op: OpId(1) });
+        bridge.finish().recv_timeout(Duration::from_secs(5)).expect("finished");
+        bridge.join();
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn finish_shuts_the_child_down_and_events_end_with_stopped() {
+        let dir = temp_dir("finish");
+        let helper = script(&dir, "while read line; do :; done");
+        let mut bridge = Bridge::start(factory(helper, dir.clone(), EngineLimits::default())).expect("bridge");
+        let generation = Generation(1);
+        let events = bridge
+            .dispatch(Command::SpawnEngine { generation })
+            .expect("reply")
+            .recv_timeout(Duration::from_secs(5))
+            .expect("worker replied")
+            .expect("spawned");
+        bridge.finish().recv_timeout(Duration::from_secs(10)).expect("finished");
+        bridge.join();
+        let mut last = None;
+        while let Some(input) = events.recv() {
+            last = Some(input);
+        }
+        assert!(
+            matches!(last, Some(Input::Engine { event: EngineEvent::Stopped(EngineStop::Exited { .. }), .. })),
+            "{last:?}"
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+}
