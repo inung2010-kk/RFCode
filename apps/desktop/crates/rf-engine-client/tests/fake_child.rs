@@ -363,7 +363,12 @@ fn f1_crash_with_grandchild_kills_process_group_and_unblocks_shutdown() {
 #[test]
 fn f1_term_ignoring_grandchild_is_killed_even_after_parent_exits() {
     let dir = TempDir::new("term-grandchild");
-    let body = "/bin/sh -c 'trap \"\" TERM; while :; do /bin/sleep 1; done' &\necho $! > \"$0.pid\"\nexit 1";
+    // The grandchild installs its TERM trap and writes the PID only then; the parent waits for
+    // that file before exiting. Without this handshake a fast parent exit lets TERM kill the
+    // grandchild before the trap exists, so a missing KILL escalation would go unnoticed (G1-R1).
+    let body = r#"/bin/sh -c 'trap "" TERM; echo $$ > "$1"; while :; do /bin/sleep 1; done' _ "$0.pid" &
+while [ ! -s "$0.pid" ]; do /bin/sleep 0.01; done
+exit 1"#;
     let script = write_script(&dir, body);
     let mut client =
         EngineClient::spawn(EngineConfig::for_test(script.clone(), dir.path(), Generation(1), EngineLimits::default()))
@@ -511,6 +516,75 @@ done
     let wrong = harness.client.send(Command::CancelTurn { generation: Generation(2), session_id: "s".into() });
     assert!(matches!(wrong, Err(ClientError::WrongGeneration)), "{wrong:?}");
     harness.client.shutdown(Duration::from_millis(300));
+}
+
+#[test]
+fn line_queue_fast_stream_stays_below_fail_closed_thresholds() {
+    use std::sync::mpsc;
+
+    let mut metrics = Vec::new();
+    for (label, count, size) in [("10k-1KiB", 10_000usize, 1024usize), ("2k-16KiB", 2_000, 16 * 1024)] {
+        let dir = TempDir::new(label);
+        let body = r#"while [ ! -f "$0.go" ]; do /bin/sleep 0.01; done
+/usr/bin/awk 'BEGIN { s=""; for(i=0;i<@SIZE@;i++) s=s "x"; for(i=0;i<@COUNT@;i++) printf "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"s\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"%s\"}}}}\n", s }'"#
+            .replace("@SIZE@", &size.to_string())
+            .replace("@COUNT@", &count.to_string());
+        let script = write_script(&dir, &body);
+        let go = format!("{}.go", script.display());
+        let mut client =
+            EngineClient::spawn(EngineConfig::for_test(script, dir.path(), Generation(1), EngineLimits::default()))
+                .unwrap();
+        let events = client.take_events().unwrap();
+        let (done_tx, done_rx) = mpsc::channel();
+        let consumer = std::thread::spawn(move || {
+            let mut chunks = 0usize;
+            let stop = loop {
+                match events.recv_timeout(Duration::from_secs(10)).expect("event before deadline") {
+                    Input::Engine { event: EngineEvent::AgentChunk { .. }, .. } => chunks += 1,
+                    Input::Engine { event: EngineEvent::Stopped(reason), .. } => break reason,
+                    _ => {}
+                }
+            };
+            done_tx.send((chunks, Some(stop))).unwrap();
+        });
+        // The consumer runs before the producer starts, like the G2 UI worker.
+        fs::write(&go, b"go").unwrap();
+        let started = Instant::now();
+        let (mut max_lines, mut max_bytes) = (0usize, 0usize);
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let (chunks, stop) = loop {
+            if let Ok(result) = done_rx.recv_timeout(Duration::from_millis(2)) {
+                break result;
+            }
+            let (queue, _) = client.queue_stats();
+            max_lines = max_lines.max(queue.lines);
+            max_bytes = max_bytes.max(queue.bytes);
+            assert!(Instant::now() < deadline, "{label}: consumer did not finish");
+        };
+        consumer.join().unwrap();
+        let elapsed = started.elapsed();
+        assert_eq!(
+            stop,
+            Some(EngineStop::Exited { code: Some(0) }),
+            "{label}: chunks={chunks} max_lines={max_lines} max_bytes={max_bytes}"
+        );
+        assert_eq!(chunks, count, "{label}: every chunk must reach the consumer");
+        assert!(max_lines <= 1024, "{label}: line queue exceeded its cap ({max_lines})");
+        assert!(max_bytes <= 32 << 20, "{label}: byte queue exceeded its cap ({max_bytes})");
+        let report = client.shutdown(Duration::from_millis(500));
+        assert_eq!(report.joined_threads, 5, "{label}: {report:?}");
+        metrics.push(serde_json::json!({
+            "case": label,
+            "chunks": chunks,
+            "chunk_bytes": size,
+            "elapsed_ms": elapsed.as_millis(),
+            "max_queued_lines_sampled": max_lines,
+            "max_queued_bytes_sampled": max_bytes,
+        }));
+    }
+    if let Some(path) = std::env::var_os("RF_G2_LOAD_METRICS") {
+        fs::write(path, serde_json::to_string_pretty(&metrics).unwrap()).expect("write load metrics");
+    }
 }
 
 #[test]

@@ -2,7 +2,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use std::sync::{Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use rf_code_state::Generation;
@@ -284,6 +284,30 @@ pub fn terminate_process_group(pid: u32) {
     }
 }
 
+/// One cleanup gate per engine generation. Every path that ends a run (supervisor after
+/// `child.wait()`, a fail-closed sink stop, or a bounded shutdown) goes through [`ensure`], so the
+/// process group is signalled exactly once and a concurrent caller waits for that cleanup to
+/// finish instead of publishing `Stopped` early (G1-R2, G1-H3).
+#[derive(Debug)]
+pub struct GroupCleanup {
+    pid: u32,
+    cleaned: Mutex<bool>,
+}
+
+impl GroupCleanup {
+    pub fn new(pid: u32) -> Arc<Self> {
+        Arc::new(Self { pid, cleaned: Mutex::new(false) })
+    }
+
+    pub fn ensure(&self) {
+        let mut cleaned = self.cleaned.lock().expect("group cleanup mutex poisoned");
+        if !*cleaned {
+            terminate_process_group(self.pid);
+            *cleaned = true;
+        }
+    }
+}
+
 /// Wait for the child and publish its code. The supervisor is the only owner of `Child`.
 ///
 /// It reclaims the child before cleaning the group (the PID cannot be reused while the group is
@@ -292,20 +316,20 @@ pub fn terminate_process_group(pid: u32) {
 /// ahead of `Exited` (G1-H2/G1-M1).
 pub fn start_supervisor(
     mut child: Child,
-    exit: std::sync::Arc<ExitState>,
-    parser_done: std::sync::Arc<DoneSignal>,
-    sink: std::sync::Arc<crate::event::EventSink>,
+    exit: Arc<ExitState>,
+    cleanup: Arc<GroupCleanup>,
+    parser_done: Arc<DoneSignal>,
+    sink: Arc<crate::event::EventSink>,
 ) -> std::thread::JoinHandle<()> {
     std::thread::Builder::new()
         .name("rf-engine-client-supervisor".into())
         .spawn(move || {
-            let pid = child.id();
             let status = child.wait();
             let code = status.ok().and_then(|status| status.code());
             // Publish the real exit first so a bounded shutdown does not misreport a crash as a
             // timeout, then clean descendants before any join.
             exit.mark_exited(code);
-            terminate_process_group(pid);
+            cleanup.ensure();
             parser_done.wait_until(Instant::now() + Duration::from_secs(2));
             sink.stop(rf_code_state::EngineStop::Exited { code });
         })

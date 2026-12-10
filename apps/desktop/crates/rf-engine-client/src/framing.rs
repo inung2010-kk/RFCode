@@ -74,7 +74,10 @@ pub enum QueueError {
 #[derive(Debug)]
 pub struct LineQueue {
     inner: Mutex<LineQueueInner>,
+    /// Parser waits here for a line.
     wake: Condvar,
+    /// Reader waits here for room; this is RFEngineKit's bounded backpressure (G2 load finding).
+    space: Condvar,
     max_lines: usize,
     max_bytes: usize,
 }
@@ -98,6 +101,7 @@ impl LineQueue {
         Self {
             inner: Mutex::new(LineQueueInner { lines: VecDeque::new(), bytes: 0, closed: false }),
             wake: Condvar::new(),
+            space: Condvar::new(),
             max_lines,
             max_bytes,
         }
@@ -122,12 +126,35 @@ impl LineQueue {
         Ok(())
     }
 
+    /// Reader-side bounded backpressure: wait for room instead of failing a healthy stream.
+    /// Memory stays capped (1024 lines / 32 MiB); `close()` wakes the reader so shutdown cannot
+    /// wait forever. A line that can never fit is still refused.
+    pub fn push_blocking(&self, line: Vec<u8>) -> Result<(), QueueError> {
+        if line.len() > self.max_bytes {
+            return Err(QueueError::Full);
+        }
+        let mut inner = self.inner.lock().expect("line queue mutex poisoned");
+        loop {
+            if inner.closed {
+                return Err(QueueError::Closed);
+            }
+            if inner.lines.len() < self.max_lines && inner.bytes.saturating_add(line.len()) <= self.max_bytes {
+                inner.bytes += line.len();
+                inner.lines.push_back(line);
+                self.wake.notify_one();
+                return Ok(());
+            }
+            inner = self.space.wait(inner).expect("line queue mutex poisoned");
+        }
+    }
+
     /// Wait for the next line. `None` means closed after all already queued lines were drained.
     pub fn pop(&self) -> Option<Vec<u8>> {
         let mut inner = self.inner.lock().expect("line queue mutex poisoned");
         loop {
             if let Some(line) = inner.lines.pop_front() {
                 inner.bytes -= line.len();
+                self.space.notify_one();
                 return Some(line);
             }
             if inner.closed {
@@ -141,6 +168,7 @@ impl LineQueue {
         let mut inner = self.inner.lock().expect("line queue mutex poisoned");
         inner.closed = true;
         self.wake.notify_all();
+        self.space.notify_all();
     }
 
     pub fn stats(&self) -> QueueStats {
@@ -217,5 +245,35 @@ mod tests {
         queue.close();
         assert_eq!(queue.pop(), Some(vec![3]));
         assert_eq!(queue.pop(), None);
+    }
+
+    #[test]
+    fn blocking_push_waits_for_room_and_close_wakes_it() {
+        use std::sync::Arc;
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let queue = Arc::new(LineQueue::new(1, 16));
+        queue.push(vec![1]).unwrap();
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let waiter = queue.clone();
+        let thread = std::thread::spawn(move || {
+            ready_tx.send(()).unwrap();
+            waiter.push_blocking(vec![2])
+        });
+        ready_rx.recv().unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        assert!(!thread.is_finished(), "a full queue must pause the reader");
+        assert_eq!(queue.pop(), Some(vec![1]));
+        assert_eq!(thread.join().unwrap(), Ok(()));
+        assert_eq!(queue.pop(), Some(vec![2]));
+
+        let queue = Arc::new(LineQueue::new(1, 16));
+        queue.push(vec![3]).unwrap();
+        let waiter = queue.clone();
+        let thread = std::thread::spawn(move || waiter.push_blocking(vec![4]));
+        std::thread::sleep(Duration::from_millis(20));
+        queue.close();
+        assert_eq!(thread.join().unwrap(), Err(QueueError::Closed));
     }
 }

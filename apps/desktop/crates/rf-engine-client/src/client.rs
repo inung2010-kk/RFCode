@@ -14,7 +14,7 @@ use crate::framing::{FrameError, LineFramer, LineQueue, QueueError, QueueStats};
 use crate::jsonrpc::{self, Incoming, WireId};
 use crate::limits::EngineLimits;
 use crate::pending::{PendingKind, PendingState};
-use crate::process::{DoneSignal, EngineConfig, ExitState, spawn_child, start_supervisor, terminate_process_group};
+use crate::process::{DoneSignal, EngineConfig, ExitState, GroupCleanup, spawn_child, start_supervisor};
 use crate::timer::Timer;
 use crate::writer::{WriteQueue, WriteStats};
 
@@ -38,6 +38,7 @@ pub struct EngineClient {
     pending: Arc<PendingState>,
     sink: Arc<EventSink>,
     exit: Arc<ExitState>,
+    cleanup: Arc<GroupCleanup>,
     reader_done: Arc<DoneSignal>,
     parser_done: Arc<DoneSignal>,
     activity: Arc<Activity>,
@@ -63,8 +64,10 @@ impl EngineClient {
         let parser_done = Arc::new(DoneSignal::new());
         let activity = Arc::new(Activity::default());
         let stop = Arc::new(StopState::default());
-        let sink = EventSink::new(config.generation, tx, stop.clone(), writer.clone(), lines.clone(), pid);
-        let supervisor = start_supervisor(child.child, exit.clone(), parser_done.clone(), sink.clone());
+        let cleanup = GroupCleanup::new(pid);
+        let sink = EventSink::new(config.generation, tx, stop.clone(), writer.clone(), lines.clone(), cleanup.clone());
+        let supervisor =
+            start_supervisor(child.child, exit.clone(), cleanup.clone(), parser_done.clone(), sink.clone());
         let writer_thread = spawn_writer(child.stdin, writer.clone(), sink.clone(), activity.clone());
         let reader_thread = spawn_reader(
             child.stdout,
@@ -94,6 +97,7 @@ impl EngineClient {
             pending,
             sink,
             exit,
+            cleanup,
             reader_done,
             parser_done,
             activity,
@@ -190,16 +194,9 @@ impl EngineClient {
                 return Err(ClientError::Encode(error.to_string()));
             }
         };
-        if let Err(error) = self.writer.enqueue(line) {
+        if let Err(error) = enqueue_or_stop(&self.writer, &self.sink, line) {
             self.pending.remove(id);
-            // `Closed` is the normal finishing state: never report it as a backlog failure.
-            if error == QueueError::Full {
-                self.sink.stop(EngineStop::BacklogFull);
-            }
-            return Err(match error {
-                QueueError::Full => ClientError::WriterFull,
-                QueueError::Closed => ClientError::WriterClosed,
-            });
+            return Err(error);
         }
         if let Some(deadline) = deadline
             && !self.timer.as_ref().is_some_and(|timer| timer.add(id, deadline))
@@ -216,16 +213,7 @@ impl EngineClient {
     }
 
     fn enqueue_write(&self, line: Vec<u8>) -> Result<(), ClientError> {
-        if let Err(error) = self.writer.enqueue(line) {
-            if error == QueueError::Full {
-                self.sink.stop(EngineStop::BacklogFull);
-            }
-            return Err(match error {
-                QueueError::Full => ClientError::WriterFull,
-                QueueError::Closed => ClientError::WriterClosed,
-            });
-        }
-        Ok(())
+        enqueue_or_stop(&self.writer, &self.sink, line)
     }
 
     /// Bounded shutdown: drain the writer, wait for a normal exit and both workers, then terminate
@@ -248,7 +236,7 @@ impl EngineClient {
             // the whole group, not just the direct child, before any join (G1-H2).
             killed = true;
             timed_out = !exited;
-            terminate_process_group(self.pid);
+            self.cleanup.ensure();
             let hard = Instant::now() + Duration::from_secs(2);
             let _ = self.exit.wait_until(hard);
             self.reader_done.wait_until(hard);
@@ -279,6 +267,21 @@ impl Drop for EngineClient {
     fn drop(&mut self) {
         let _ = self.shutdown(self.limits.shutdown_grace);
     }
+}
+
+/// A full writer is a controlled `BacklogFull` close. A writer that is merely `Finishing` during
+/// shutdown is normal: it must never overwrite the real stop reason (G1-R3/M22).
+fn enqueue_or_stop(writer: &WriteQueue, sink: &EventSink, line: Vec<u8>) -> Result<(), ClientError> {
+    if let Err(error) = writer.enqueue(line) {
+        if error == QueueError::Full {
+            sink.stop(EngineStop::BacklogFull);
+        }
+        return Err(match error {
+            QueueError::Full => ClientError::WriterFull,
+            QueueError::Closed => ClientError::WriterClosed,
+        });
+    }
+    Ok(())
 }
 
 fn initialize_params() -> serde_json::Value {
@@ -340,9 +343,11 @@ fn spawn_reader(
                         match framer.push(&buffer[..read]) {
                             Ok(lines_from_chunk) => {
                                 for line in lines_from_chunk {
-                                    if let Err(error) = lines.push(line) {
-                                        // A closed queue means this generation is already ending;
-                                        // only a genuinely full queue is a backlog failure.
+                                    // Bounded backpressure, not a burst fail-closed: a fast stream
+                                    // pauses the reader while the parser drains (G2 load finding).
+                                    if let Err(error) = lines.push_blocking(line) {
+                                        // Closed means this generation is already ending; only a
+                                        // line that can never fit is a backlog failure.
                                         if error == QueueError::Full {
                                             sink.stop(EngineStop::BacklogFull);
                                         }
@@ -507,5 +512,43 @@ fn reply_for(kind: PendingKind, result: serde_json::Value) -> Result<ReplyBody, 
             .and_then(serde_json::Value::as_str)
             .map(|reason| ReplyBody::PromptFinished { stop_reason: jsonrpc::stop_reason(reason) })
             .ok_or_else(|| ReplyError::Remote { code: -32603, message: "invalid prompt result".into() }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc::sync_channel;
+
+    fn queues(bytes: usize, jobs: usize) -> (Arc<WriteQueue>, Arc<EventSink>) {
+        let (tx, _rx) = sync_channel(2);
+        let writer = Arc::new(WriteQueue::new(bytes, jobs));
+        let sink = EventSink::new(
+            Generation(1),
+            tx,
+            Arc::new(StopState::default()),
+            writer.clone(),
+            Arc::new(LineQueue::new(2, 64)),
+            GroupCleanup::new(0),
+        );
+        (writer, sink)
+    }
+
+    #[test]
+    fn finishing_writer_keeps_the_real_stop_reason() {
+        let (writer, sink) = queues(8, 2);
+        writer.finish();
+        let error = enqueue_or_stop(&writer, &sink, b"x".to_vec()).expect_err("finishing writer refuses");
+        assert!(matches!(error, ClientError::WriterClosed), "{error:?}");
+        assert!(!sink.is_stopped(), "a normal finish must not become BacklogFull");
+    }
+
+    #[test]
+    fn full_writer_is_a_controlled_backlog_close() {
+        let (writer, sink) = queues(1, 1);
+        writer.enqueue(b"a".to_vec()).unwrap();
+        let error = enqueue_or_stop(&writer, &sink, b"b".to_vec()).expect_err("full writer refuses");
+        assert!(matches!(error, ClientError::WriterFull), "{error:?}");
+        assert!(sink.is_stopped());
     }
 }

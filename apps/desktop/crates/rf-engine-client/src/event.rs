@@ -6,7 +6,7 @@ use std::time::Duration;
 use rf_code_state::{EngineEvent, EngineStop, Generation, Input};
 
 use crate::framing::LineQueue;
-use crate::process::terminate_process_group;
+use crate::process::GroupCleanup;
 use crate::writer::WriteQueue;
 
 /// Counters that only move when a worker actually handles work. Idle workers block in read,
@@ -87,7 +87,7 @@ pub struct EventSink {
     stop: Arc<StopState>,
     writer: Arc<WriteQueue>,
     lines: Arc<LineQueue>,
-    pid: u32,
+    cleanup: Arc<GroupCleanup>,
 }
 
 impl EventSink {
@@ -97,7 +97,7 @@ impl EventSink {
         stop: Arc<StopState>,
         writer: Arc<WriteQueue>,
         lines: Arc<LineQueue>,
-        pid: u32,
+        cleanup: Arc<GroupCleanup>,
     ) -> Arc<Self> {
         Arc::new(Self {
             generation,
@@ -106,7 +106,7 @@ impl EventSink {
             stop,
             writer,
             lines,
-            pid,
+            cleanup,
         })
     }
 
@@ -125,7 +125,7 @@ impl EventSink {
             self.stop.set(reason);
             self.writer.stop();
             self.lines.close();
-            terminate_process_group(self.pid);
+            self.cleanup.ensure();
             let tx = self.tx.lock().expect("event sink mutex poisoned").take();
             drop(tx);
         }
@@ -194,19 +194,19 @@ mod tests {
     use super::*;
     use std::sync::mpsc::sync_channel;
 
-    fn sink(capacity: usize) -> (Arc<EventSink>, EventReceiver, Arc<StopState>) {
+    fn sink(capacity: usize) -> (Arc<EventSink>, EventReceiver, Arc<StopState>, Arc<WriteQueue>) {
         let (tx, rx) = sync_channel(capacity);
         let stop = Arc::new(StopState::default());
         let writer = Arc::new(WriteQueue::new(64, 4));
         let lines = Arc::new(LineQueue::new(4, 1024));
-        let sink = EventSink::new(Generation(1), tx, stop.clone(), writer, lines, 0);
+        let sink = EventSink::new(Generation(1), tx, stop.clone(), writer.clone(), lines, GroupCleanup::new(0));
         let receiver = EventReceiver::new(rx, Generation(1), stop.clone());
-        (sink, receiver, stop)
+        (sink, receiver, stop, writer)
     }
 
     #[test]
     fn typed_subscription_is_bounded() {
-        let (sink, _receiver, _stop) = sink(2);
+        let (sink, _receiver, _stop, _writer) = sink(2);
         assert!(sink.send(EngineEvent::AgentChunk { session_id: "s".into(), text: "a".into() }));
         assert!(sink.send(EngineEvent::AgentChunk { session_id: "s".into(), text: "b".into() }));
         assert!(!sink.send(EngineEvent::AgentChunk { session_id: "s".into(), text: "c".into() }));
@@ -214,7 +214,7 @@ mod tests {
 
     #[test]
     fn full_channel_drains_then_replays_the_saved_stop_once() {
-        let (sink, receiver, _stop) = sink(1);
+        let (sink, receiver, _stop, _writer) = sink(1);
         assert!(sink.send(EngineEvent::AgentChunk { session_id: "s".into(), text: "kept".into() }));
         sink.stop(EngineStop::BacklogFull);
         assert!(!sink.send(EngineEvent::AgentChunk { session_id: "s".into(), text: "late".into() }));
@@ -234,8 +234,9 @@ mod tests {
 
     #[test]
     fn stop_closes_the_writer_before_the_receiver_sees_it() {
-        let (sink, receiver, _stop) = sink(2);
+        let (sink, receiver, _stop, writer) = sink(2);
         sink.stop(EngineStop::ProtocolViolation);
+        assert_eq!(writer.enqueue(vec![b'x']), Err(crate::framing::QueueError::Closed));
         let input = receiver.recv_timeout(Duration::from_secs(1)).unwrap();
         assert!(matches!(input, Input::Engine { event: EngineEvent::Stopped(EngineStop::ProtocolViolation), .. }));
         assert!(!sink.send(EngineEvent::AgentChunk { session_id: "s".into(), text: "late".into() }));
