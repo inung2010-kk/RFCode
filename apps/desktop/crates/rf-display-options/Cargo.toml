@@ -1,0 +1,28 @@
+[package]
+name = "rf-display-options"
+description = "RF Code desktop: macOS accessibility display options (Reduce transparency, Increase contrast) and their change notification. The only desktop crate allowed `unsafe` (ATLAS G3-2 decision iii)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Only crates and versions already in the desktop Cargo.lock (through GPUI); no new versions.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = { version = "=0.5.3", default-features = false, features = ["std"] }
+objc2-app-kit = { version = "=0.2.2", default-features = false, features = ["std", "NSWorkspace", "NSAccessibility", "block2"] }
+objc2-foundation = { version = "=0.2.2", default-features = false, features = ["std", "NSNotification", "NSOperation", "NSString", "block2"] }
+block2 = { version = "=0.5.1", default-features = false, features = ["std"] }
+
+[lints.rust]
+# The workspace forbids `unsafe`; this crate is the one exception. Every `unsafe` block carries a
+# SAFETY note, and unsafe operations inside unsafe fns still need their own block.
+unsafe_code = "allow"
+unsafe_op_in_unsafe_fn = "deny"
+missing_docs = "warn"
+
+[lints.clippy]
+print_stdout = "deny"
+print_stderr = "deny"
+dbg_macro = "deny"
+undocumented_unsafe_blocks = "deny"

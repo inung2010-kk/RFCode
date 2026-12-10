@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     App, Context, Entity, FocusHandle, Focusable, KeyDownEvent, ListAlignment, ListState, Role, Subscription, Task,
-    Window, actions, div, prelude::*,
+    Window, WindowBackgroundAppearance, actions, div, prelude::*,
 };
 use rf_code_state::{
     AppState, Command, ConnectionState, Decision, EnginePhase, EngineStop, Failure, HandshakeStep, Input, Message,
@@ -33,6 +33,7 @@ use crate::keys::{self, ButtonKey, EscapeAction, ReturnAction};
 use crate::rows::{Rows, Source};
 use crate::theme::{self, Chrome};
 use crate::workspace::Workspace;
+use rf_display_options::{DisplayOptions, Watch};
 
 actions!(
     rf_code,
@@ -45,6 +46,7 @@ actions!(
         FocusNext,
         FocusPrev,
         ToggleSidebar,
+        ToggleTranslucency,
         FocusComposer,
         StopTurn,
         OpenSettings
@@ -104,8 +106,15 @@ pub struct AppView {
     /// Read-only folder and branch (ATLAS 2026-12-11: nothing while the cwd is the temp folder).
     workspace: Workspace,
     sidebar_open: bool,
-    /// G3-1 draws opaque chrome; translucency arrives with G3-2.
+    /// How titlebar, sidebar and status bar are drawn now (G3-2): see [`AppView::wanted_chrome`].
     chrome: Chrome,
+    /// View › Translucent Window (on by default; not saved across launches in G3).
+    translucent_choice: bool,
+    /// Reduce transparency / Increase contrast, kept current by the system's change notification.
+    display: DisplayOptions,
+    _display_watch: Watch,
+    /// The window is in full screen (always opaque there).
+    fullscreen: bool,
     /// The user scrolled away from the end: show Jump to latest.
     scrolled_up: bool,
     /// Rows arrived while scrolled up: a dot on Jump to latest.
@@ -132,6 +141,7 @@ impl AppView {
         seed: AppState,
         start: Input,
         workspace: Workspace,
+        translucent: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -151,6 +161,14 @@ impl AppView {
             cx.observe_window_activation(window, |this, window, cx| {
                 if !window.is_window_active() {
                     this.composer.update(cx, |c, cx| c.end_composition_on_blur(cx));
+                }
+            }),
+            // Full screen in or out: the window resizes, so this is the change notification.
+            cx.observe_window_bounds(window, |this, window, cx| {
+                let fullscreen = window.is_fullscreen();
+                if this.fullscreen != fullscreen {
+                    this.fullscreen = fullscreen;
+                    this.apply_chrome(window, cx);
                 }
             }),
             cx.on_app_quit(|this, _| {
@@ -191,6 +209,21 @@ impl AppView {
                 }
             });
         });
+        // Reduce transparency / Increase contrast: AppKit calls back when either changes (no
+        // polling); the task ends when the view, and with it the watch, is dropped.
+        let (display_watch, display_changes) = Watch::start();
+        cx.spawn_in(window, async move |this, cx| {
+            while display_changes.next().await {
+                let applied = this.update_in(cx, |this, window, cx| {
+                    this.display = rf_display_options::current();
+                    this.apply_chrome(window, cx);
+                });
+                if applied.is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
         window.focus(&composer.focus_handle(cx), cx);
 
         let mut this = Self {
@@ -209,6 +242,10 @@ impl AppView {
             workspace,
             sidebar_open: true,
             chrome: Chrome::Opaque,
+            translucent_choice: translucent,
+            display: rf_display_options::current(),
+            _display_watch: display_watch,
+            fullscreen: window.is_fullscreen(),
             scrolled_up: false,
             unseen: false,
             turn_clock: None,
@@ -221,8 +258,54 @@ impl AppView {
             frames: crate::frames::Frames::new(),
             _subscriptions: subscriptions,
         };
+        this.apply_chrome(window, cx);
+        this.update_menus(cx);
         this.apply(start, window, cx);
         this
+    }
+
+    // ── translucency (G3-2, option B) ───────────────────────────────────────────────────────
+
+    /// Translucent only when the user wants it, the system allows it, and not in full screen.
+    fn wanted_chrome(&self) -> Chrome {
+        if self.translucent_choice && !self.display.force_opaque() && !self.fullscreen {
+            Chrome::Translucent
+        } else {
+            Chrome::Opaque
+        }
+    }
+
+    /// Bring the window background and the chrome tint in line with [`Self::wanted_chrome`].
+    fn apply_chrome(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let wanted = self.wanted_chrome();
+        if wanted != self.chrome {
+            self.chrome = wanted;
+            window.set_background_appearance(match wanted {
+                Chrome::Translucent => WindowBackgroundAppearance::Blurred,
+                Chrome::Opaque => WindowBackgroundAppearance::Opaque,
+            });
+            cx.notify();
+        }
+        self.update_menus(cx);
+    }
+
+    fn update_menus(&self, cx: &mut App) {
+        crate::menus::set(
+            cx,
+            crate::menus::MenuState {
+                sidebar_open: self.sidebar_open,
+                translucent: self.translucent_choice,
+                translucency_allowed: !self.display.force_opaque() && !self.fullscreen,
+            },
+        );
+    }
+
+    fn on_toggle_translucency(&mut self, _: &ToggleTranslucency, window: &mut Window, cx: &mut Context<Self>) {
+        if self.display.force_opaque() || self.fullscreen {
+            return;
+        }
+        self.translucent_choice = !self.translucent_choice;
+        self.apply_chrome(window, cx);
     }
 
     // ── state and engine ────────────────────────────────────────────────────────────────────
@@ -568,7 +651,7 @@ impl AppView {
 
     fn on_toggle_sidebar(&mut self, _: &ToggleSidebar, _: &mut Window, cx: &mut Context<Self>) {
         self.sidebar_open = !self.sidebar_open;
-        crate::menus::set(cx, self.sidebar_open);
+        self.update_menus(cx);
         cx.notify();
     }
 
@@ -762,6 +845,7 @@ impl Render for AppView {
             .on_action(cx.listener(Self::on_focus_next))
             .on_action(cx.listener(Self::on_focus_prev))
             .on_action(cx.listener(Self::on_toggle_sidebar))
+            .on_action(cx.listener(Self::on_toggle_translucency))
             .on_action(cx.listener(Self::on_focus_composer))
             .on_action(cx.listener(Self::on_stop_turn))
             .on_action(cx.listener(|this, _: &CloseWindow, window, cx| this.begin_close(window, cx)))

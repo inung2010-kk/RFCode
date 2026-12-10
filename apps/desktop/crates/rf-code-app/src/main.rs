@@ -37,16 +37,19 @@ use bridge::Bridge;
 
 struct Options {
     log_startup_timing: bool,
+    /// `--opaque`: start with View › Translucent Window off (for the ON/OFF measurements).
+    translucent: bool,
     #[cfg_attr(not(feature = "dev-seed"), allow(dead_code))]
     seed_messages: usize,
 }
 
 fn options() -> Options {
-    let mut options = Options { log_startup_timing: false, seed_messages: 0 };
+    let mut options = Options { log_startup_timing: false, translucent: true, seed_messages: 0 };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--log-startup-timing" => options.log_startup_timing = true,
+            "--opaque" => options.translucent = false,
             "--seed-messages" => options.seed_messages = args.next().and_then(|n| n.parse().ok()).unwrap_or(0),
             _ => {}
         }
@@ -136,7 +139,6 @@ fn main() {
 
     application().with_assets(icons::Assets).with_quit_mode(QuitMode::LastWindowClosed).run(move |cx: &mut App| {
         bind_keys(cx);
-        menus::set(cx, true);
         // Quit with no window to route it (the view handles it otherwise): GPUI then runs the
         // view's `on_app_quit` safety net.
         cx.on_action(|_: &Quit, cx| cx.quit());
@@ -158,6 +160,7 @@ fn main() {
         let workspace = workspace::Workspace::detect(&temp, &temp);
         let seed = seeded_state(options.seed_messages);
         let log_timing = options.log_startup_timing;
+        let translucent = options.translucent;
 
         let bounds = Bounds::centered(None, size(px(theme::WINDOW_W), px(theme::WINDOW_H)), cx);
         let (lights_x, lights_y) = theme::TRAFFIC_LIGHTS;
@@ -181,7 +184,7 @@ fn main() {
                 } else {
                     Input::StartEngine
                 };
-                cx.new(|cx| AppView::new(bridge, seed, start, workspace, window, cx))
+                cx.new(|cx| AppView::new(bridge, seed, start, workspace, translucent, window, cx))
             },
         );
         cx.spawn(async move |cx| {

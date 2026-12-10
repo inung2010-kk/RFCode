@@ -3,11 +3,24 @@
 
 use gpui::{App, Menu, MenuItem, OsAction, SystemMenuType};
 
-use crate::app_view::{APP_NAME, CloseWindow, FocusComposer, OpenSettings, Quit, StopTurn, ToggleSidebar};
+use crate::app_view::{
+    APP_NAME, CloseWindow, FocusComposer, OpenSettings, Quit, StopTurn, ToggleSidebar, ToggleTranslucency,
+};
 use crate::composer_view::{Copy, Cut, Paste, SelectAll};
 
-pub fn set(cx: &mut App, sidebar_open: bool) {
-    let sidebar = if sidebar_open { "Hide Sidebar" } else { "Show Sidebar" };
+/// What the menus show: titles and check marks that follow the window.
+#[derive(Clone, Copy, Debug)]
+pub struct MenuState {
+    pub sidebar_open: bool,
+    /// The user's View › Translucent Window choice.
+    pub translucent: bool,
+    /// False while Reduce transparency / Increase contrast is on or the window is in full screen:
+    /// the item is then disabled (the window is opaque whatever the choice).
+    pub translucency_allowed: bool,
+}
+
+pub fn set(cx: &mut App, state: MenuState) {
+    let sidebar = if state.sidebar_open { "Hide Sidebar" } else { "Show Sidebar" };
     cx.set_menus([
         Menu::new(APP_NAME).items([
             // Settings arrive in a later version; the item is shown, disabled (ATLAS G3 work order).
@@ -24,7 +37,13 @@ pub fn set(cx: &mut App, sidebar_open: bool) {
             MenuItem::separator(),
             MenuItem::os_action("Select All", SelectAll, OsAction::SelectAll),
         ]),
-        Menu::new("View").items([MenuItem::action(sidebar, ToggleSidebar)]),
+        Menu::new("View").items([
+            MenuItem::action(sidebar, ToggleSidebar),
+            MenuItem::separator(),
+            MenuItem::action("Translucent Window", ToggleTranslucency)
+                .checked(state.translucent && state.translucency_allowed)
+                .disabled(!state.translucency_allowed),
+        ]),
         Menu::new("Conversation").items([
             MenuItem::action("Focus Message Field", FocusComposer),
             MenuItem::action("Stop Response", StopTurn),

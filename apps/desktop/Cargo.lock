@@ -3813,6 +3813,7 @@ dependencies = [
  "gpui",
  "gpui_platform",
  "rf-code-state",
+ "rf-display-options",
  "rf-engine-client",
  "serde_json",
 ]
@@ -3820,6 +3821,16 @@ dependencies = [
 [[package]]
 name = "rf-code-state"
 version = "0.0.0"
+
+[[package]]
+name = "rf-display-options"
+version = "0.0.0"
+dependencies = [
+ "block2 0.5.1",
+ "objc2 0.5.3",
+ "objc2-app-kit 0.2.2",
+ "objc2-foundation 0.2.2",
+]
 
 [[package]]
 name = "rf-engine-client"

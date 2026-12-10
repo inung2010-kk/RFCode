@@ -89,7 +89,7 @@ pub fn border_chrome() -> Rgba {
 }
 
 /// `tint.chrome` alpha, kept as a number for the floor test.
-#[allow(dead_code)] // G3-2 switches it on.
+#[cfg(test)]
 pub const TINT_CHROME_ALPHA: f32 = 0.90;
 
 /// How the window chrome (titlebar, sidebar band, status bar) is drawn. Conversation, composer,
@@ -98,7 +98,6 @@ pub const TINT_CHROME_ALPHA: f32 = 0.90;
 pub enum Chrome {
     Opaque,
     /// The window is `Blurred`; chrome areas are `tint.chrome` over the blur.
-    #[allow(dead_code)] // G3-2 switches it on.
     Translucent,
 }
 
