@@ -1,0 +1,12 @@
+# ADR 0005 / ADR 0007 §3.4: the UI never reads, writes or deletes credentials. Keys go to the engine
+# once over stdin; storage belongs to the engine (GUARD3 G0 §9.1-2, F9).
+disallowed-methods = [
+  { path = "gpui::App::read_credentials", reason = "ADR 0005: credentials are the engine's; the UI has no credential API" },
+  { path = "gpui::App::write_credentials", reason = "ADR 0005: credentials are the engine's; the UI has no credential API" },
+  { path = "gpui::App::write_credentials_if_not_exists", reason = "ADR 0005: credentials are the engine's; the UI has no credential API" },
+  { path = "gpui::App::delete_credentials", reason = "ADR 0005: credentials are the engine's; the UI has no credential API" },
+  { path = "gpui::Platform::read_credentials", reason = "ADR 0005: credentials are the engine's; the UI has no credential API" },
+  { path = "gpui::Platform::write_credentials", reason = "ADR 0005: credentials are the engine's; the UI has no credential API" },
+  { path = "gpui::Platform::write_credentials_if_not_exists", reason = "ADR 0005: credentials are the engine's; the UI has no credential API" },
+  { path = "gpui::Platform::delete_credentials", reason = "ADR 0005: credentials are the engine's; the UI has no credential API" },
+]

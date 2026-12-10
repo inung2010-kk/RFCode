@@ -1,0 +1,14 @@
+[package]
+name = "rf-code-state"
+description = "RF Code desktop: pure conversation/engine state and reducer (no GPUI, no I/O)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# No dependencies on purpose: the reducer takes typed inputs and returns commands. Parsing JSON and
+# owning the child process is rf-engine-client's job (G1-B).
+
+[lints]
+workspace = true

@@ -1,0 +1,6 @@
+# GPUI 0.3.0 needs this exact release (ADR 0007 §3.2). Applies to apps/desktop only; engine-rust
+# keeps its own MSRV.
+[toolchain]
+channel = "1.100.0"
+profile = "minimal"
+components = ["clippy", "rustfmt"]

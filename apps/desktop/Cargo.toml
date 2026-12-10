@@ -1,0 +1,30 @@
+# RF Code desktop UI workspace (ADR 0007 §3.2). Separate from engine-rust: own lock, own toolchain,
+# no path link to the engine. G1 holds the pure state crate (G1-A) and the engine client (G1-B);
+# the GPUI app/ui/platform crates arrive in G2.
+[workspace]
+resolver = "3"
+members = ["crates/rf-code-state"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT"
+publish = false
+
+[workspace.dependencies]
+# GPUI pins (GUARD3 G0 §9.1-2: official crates.io releases, exact pins, no kit/fork/git, always
+# built with `--locked`). No G1 crate uses GPUI (state and client stay GPUI-free, ADR 0007 §3.3),
+# and Cargo warns on unused workspace dependencies, so G2 adds these two lines, unchanged, with
+# the first crate that uses them:
+#   gpui = "=0.3.0"
+#   gpui_platform = { version = "=0.3.0", default-features = false, features = ["font-kit"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+# stdout/stderr are not logs: user prompts and keys must never reach them (GUARD3 G0 F7).
+print_stdout = "deny"
+print_stderr = "deny"
+dbg_macro = "deny"

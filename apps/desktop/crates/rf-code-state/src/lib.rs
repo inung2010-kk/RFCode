@@ -1,0 +1,33 @@
+//! Pure state for the RF Code desktop app (ADR 0007 §3.3).
+//!
+//! The UI and the engine client feed [`Input`]s into [`AppState::reduce`], which updates the state
+//! and returns the [`Command`]s the client must carry out, in order. Nothing here touches I/O, time,
+//! threads or GPUI, so every rule is proven by plain unit tests.
+//!
+//! The input enum is this crate's own: `rf-engine-client` (G1-B) maps wire messages onto it. This
+//! crate never sees JSON-RPC ids, raw lines or process handles.
+//!
+//! What the state guarantees (GUARD3 G0 F2·F5, ADR 0007 §3.3, RFEngineKit `JSONRPCConnection`):
+//! - An approval exists only inside a running, not-cancelling turn; it lives in [`Turn`], so it is
+//!   dropped with the turn by construction.
+//! - Each engine request id is answered at most once per engine generation; a repeated id is
+//!   refused at once and never shown.
+//! - Allow is sent only as the engine's own `allow_once` option id. Nothing else is ever chosen as
+//!   an allow: no default, no `allow_always`, no invented id.
+//! - An unanswered approval that goes away (turn ended, turn error, stop, window closing) is
+//!   answered with a refusal while the connection still exists.
+//! - The approval request is kept exactly as the client gave it (`raw_params`, options, target,
+//!   hash); the reducer never rebuilds it.
+//! - Inputs from an older engine generation change nothing.
+
+mod approval;
+mod connection;
+mod ids;
+mod input;
+mod state;
+
+pub use approval::{ApprovalRequest, Decision, OptionKind, PermissionOption, PermissionOutcome, choose_outcome};
+pub use connection::{ConnectionState, ConnectionStatus};
+pub use ids::{Generation, OpId, RequestId};
+pub use input::{EngineEvent, EngineStop, Input, ReplyBody, ReplyError, StopReason};
+pub use state::{AppState, Command, EnginePhase, Failure, HandshakeStep, Message, Notice, Turn};
