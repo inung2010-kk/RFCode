@@ -22,13 +22,10 @@ pub const DRAIN_MAX: usize = 4096;
 /// event; the rest stays queued, in order, for the next wake. 1 KiB chunks never reach it.
 pub const DRAIN_MAX_BYTES: usize = 2 << 20;
 
-/// Bytes an event adds to a batch: the text that merging or reducing copies.
+/// Bytes an event adds to a batch: the same count the engine client's event queue uses
+/// (G2N-R3), so a wake never takes more than the queue's own byte ceiling would admit.
 fn payload_bytes(input: &Input) -> usize {
-    match input {
-        Input::Engine { event: EngineEvent::AgentChunk { text, .. }, .. } => text.len(),
-        Input::Engine { event: EngineEvent::PermissionRequested(request), .. } => request.raw_params.len(),
-        _ => 0,
-    }
+    rf_engine_client::input_bytes(input)
 }
 
 /// Append `input`, merging it into the previous entry when both are chunks of the same generation
@@ -178,7 +175,7 @@ mod tests {
     fn t_n4_byte_cap_cuts_a_wake_and_keeps_the_rest_in_order() {
         const MIB: usize = 1 << 20;
         let queue: Vec<Input> =
-            (0..7u8).map(|i| chunk(1, "s", &String::from_utf8(vec![b'a' + i; MIB]).unwrap())).collect();
+            (0..7u8).map(|i| chunk(1, "", &String::from_utf8(vec![b'a' + i; MIB]).unwrap())).collect();
         let mut rest = queue.clone().into_iter();
         let mut wakes = Vec::new();
         while let Some(first) = rest.next() {
@@ -205,14 +202,45 @@ mod tests {
         assert!(joined == expected, "lossless and ordered across wakes");
 
         // One oversized event is never refused; it simply ends its wake.
-        let big = chunk(1, "s", &"x".repeat(3 * MIB));
+        let big = chunk(1, "", &"x".repeat(3 * MIB));
         let batch = collect(big, || Some(reply(1)), Duration::from_secs(5), DRAIN_MAX, DRAIN_MAX_BYTES);
         assert_eq!(batch.len(), 1);
         // Small chunks are not affected: 1024 × 1 KiB is one wake.
-        let mut small = (0..1024).map(|_| chunk(1, "s", &"y".repeat(1024)));
+        let mut small = (0..1024).map(|_| chunk(1, "", &"y".repeat(1024)));
         let first = small.next().unwrap();
         let batch = collect(first, || small.next(), Duration::from_secs(5), DRAIN_MAX, DRAIN_MAX_BYTES);
         assert_eq!(batch.iter().map(payload_bytes).sum::<usize>(), 1 << 20);
+    }
+
+    /// G2N-R3: the batch counts the same bytes as the engine client's queue, including a string
+    /// approval request id and a remote error message.
+    #[test]
+    fn r3_payload_bytes_match_the_event_queue() {
+        let approval = Input::Engine {
+            generation: Generation(1),
+            event: EngineEvent::PermissionRequested(rf_code_state::ApprovalRequest {
+                request_id: rf_code_state::RequestId::Str("r".repeat(100)),
+                session_id: String::new(),
+                tool_call_id: None,
+                title: None,
+                target: None,
+                content_hash: None,
+                options: Vec::new(),
+                raw_params: "{}".into(),
+            }),
+        };
+        assert_eq!(payload_bytes(&approval), 102);
+        let error = Input::Engine {
+            generation: Generation(1),
+            event: EngineEvent::Reply {
+                op: rf_code_state::OpId(1),
+                result: Err(rf_code_state::ReplyError::Remote { code: -1, message: "m".repeat(50) }),
+            },
+        };
+        assert_eq!(payload_bytes(&error), 50);
+        for input in [approval, error, chunk(1, "s", "abc")] {
+            assert_eq!(payload_bytes(&input), rf_engine_client::input_bytes(&input));
+        }
     }
 
     /// The merged batch reduces to exactly the state of the raw stream.

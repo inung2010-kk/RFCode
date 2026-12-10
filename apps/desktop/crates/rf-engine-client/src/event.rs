@@ -4,7 +4,10 @@ use std::sync::mpsc::{RecvTimeoutError, TryRecvError};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use rf_code_state::{EngineEvent, EngineStop, Generation, Input, ReplyBody, ReplyError, StopReason};
+use rf_code_state::{
+    EngineEvent, EngineStop, Generation, Input, OptionKind, PermissionOption, ReplyBody, ReplyError, RequestId,
+    StopReason,
+};
 
 use crate::framing::LineQueue;
 use crate::process::GroupCleanup;
@@ -238,32 +241,57 @@ impl EventQueue {
     }
 }
 
-/// Payload bytes an event holds on the heap, counted for the byte ceiling. Only the variable-size
-/// text is counted; the fixed part of each event is covered by the event-count ceiling.
-fn input_bytes(input: &Input) -> usize {
+/// Payload bytes an event holds on the heap, counted for the byte ceiling: every engine-supplied
+/// string, plus the struct of each approval option (a vector the engine sizes). The fixed part of
+/// each event is covered by the event-count ceiling. The UI batch counts with the same function,
+/// so both bounds agree (G2N-R3).
+pub fn input_bytes(input: &Input) -> usize {
     let Input::Engine { event, .. } = input else {
         return 0;
     };
     let opt = |text: &Option<String>| text.as_deref().map_or(0, str::len);
     match event {
-        EngineEvent::AgentChunk { session_id, text } => session_id.len() + text.len(),
+        EngineEvent::AgentChunk { session_id, text } => session_id.len().saturating_add(text.len()),
         EngineEvent::PermissionRequested(request) => {
-            request.session_id.len()
-                + request.raw_params.len()
-                + opt(&request.tool_call_id)
-                + opt(&request.title)
-                + opt(&request.target)
-                + opt(&request.content_hash)
-                + request.options.iter().map(|option| option.option_id.len() + option.name.len()).sum::<usize>()
+            // G2N-R1: a string request id and `OptionKind::Other` are engine text too, and each
+            // option costs its struct even when its strings are empty (an 8 MiB line of `{}`
+            // options would otherwise hold ~40 MiB the ceiling never saw).
+            let request_id = match &request.request_id {
+                RequestId::Str(id) => id.len(),
+                RequestId::Int(_) => 0,
+            };
+            let options = request
+                .options
+                .iter()
+                .map(|option| {
+                    let kind = match &option.kind {
+                        OptionKind::Other(text) => text.len(),
+                        _ => 0,
+                    };
+                    std::mem::size_of::<PermissionOption>()
+                        .saturating_add(option.option_id.len())
+                        .saturating_add(option.name.len())
+                        .saturating_add(kind)
+                })
+                .fold(0usize, usize::saturating_add);
+            request_id
+                .saturating_add(request.session_id.len())
+                .saturating_add(request.raw_params.len())
+                .saturating_add(opt(&request.tool_call_id))
+                .saturating_add(opt(&request.title))
+                .saturating_add(opt(&request.target))
+                .saturating_add(opt(&request.content_hash))
+                .saturating_add(options)
         }
         EngineEvent::Reply { result: Err(ReplyError::Remote { message, .. }), .. } => message.len(),
         EngineEvent::Reply { result: Ok(ReplyBody::SessionCreated { session_id }), .. } => session_id.len(),
         EngineEvent::Reply {
             result: Ok(ReplyBody::PromptFinished { stop_reason: StopReason::Other(text) }), ..
         } => text.len(),
-        EngineEvent::Connection(status) => {
-            opt(&status.kind) + opt(&status.code) + opt(&status.model) + opt(&status.key_hint)
-        }
+        EngineEvent::Connection(status) => opt(&status.kind)
+            .saturating_add(opt(&status.code))
+            .saturating_add(opt(&status.model))
+            .saturating_add(opt(&status.key_hint)),
         _ => 0,
     }
 }
@@ -669,6 +697,66 @@ mod tests {
         }
         assert_eq!(sent, 32, "32 MiB / 1 MiB");
         assert_eq!(f.queue.bytes(), 32 * MIB);
+    }
+
+    fn approval(request_id: RequestId, options: Vec<PermissionOption>) -> EngineEvent {
+        EngineEvent::PermissionRequested(rf_code_state::ApprovalRequest {
+            request_id,
+            session_id: String::new(),
+            tool_call_id: None,
+            title: None,
+            target: None,
+            content_hash: None,
+            options,
+            raw_params: "{}".into(),
+        })
+    }
+
+    /// T-R1 (G2N-R1): approvals with a 1 MiB string request id hit the 4 MiB byte ceiling like
+    /// chunks do: four fit, the fifth waits, then fails closed as `Backlog`.
+    #[test]
+    fn t_r1_string_request_ids_count_against_the_byte_ceiling() {
+        const MIB: usize = 1 << 20;
+        let f = sink_bytes(1024, 4 * MIB, Duration::from_millis(80));
+        // Each approval is exactly 1 MiB: the id plus the 2-byte `{}` params.
+        let id = |i: u8| RequestId::Str(String::from_utf8(vec![b'a' + i; MIB - 2]).unwrap());
+        for i in 0..4 {
+            assert_eq!(f.sink.send(approval(id(i), Vec::new())), SendResult::Sent, "approval {i} fits");
+        }
+        assert_eq!(f.queue.bytes(), 4 * MIB, "the ids were counted");
+        let started = Instant::now();
+        assert_eq!(f.sink.send(approval(id(4), Vec::new())), SendResult::Backlog, "the 5th must wait, then fail");
+        assert!(started.elapsed() >= Duration::from_millis(75), "it waited for room first");
+        assert_eq!(f.queue.len(), 4);
+    }
+
+    /// T-R1: every string of an approval and each option's struct is counted, and a numeric id
+    /// costs nothing extra.
+    #[test]
+    fn t_r1_approval_bytes_cover_every_engine_string() {
+        let option =
+            |id: &str, name: &str, kind: OptionKind| PermissionOption { option_id: id.into(), name: name.into(), kind };
+        let input = |event| Input::Engine { generation: Generation(1), event };
+        let bare = input(approval(RequestId::Int(7), Vec::new()));
+        assert_eq!(input_bytes(&bare), 2, "raw_params only");
+        let full = input(EngineEvent::PermissionRequested(rf_code_state::ApprovalRequest {
+            request_id: RequestId::Str("rid".into()),
+            session_id: "sess".into(),
+            tool_call_id: Some("tc".into()),
+            title: Some("title".into()),
+            target: Some("tgt".into()),
+            content_hash: Some("hash".into()),
+            options: vec![
+                option("o1", "Allow", OptionKind::AllowOnce),
+                option("o2", "Maybe", OptionKind::Other("x".repeat(10))),
+            ],
+            raw_params: "{}".into(),
+        }));
+        let each = std::mem::size_of::<PermissionOption>();
+        assert_eq!(input_bytes(&full), 3 + 4 + 2 + 5 + 3 + 4 + 2 + (each + 2 + 5) + (each + 2 + 5 + 10));
+        // Many empty options: the vector itself is counted, not just its (empty) strings.
+        let many = input(approval(RequestId::Int(1), vec![option("", "", OptionKind::RejectOnce); 1000]));
+        assert_eq!(input_bytes(&many), 2 + 1000 * each);
     }
 
     /// T-N1: one pop that frees a large event's bytes wakes every waiting sender (parser and

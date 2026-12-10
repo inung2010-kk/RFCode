@@ -331,6 +331,9 @@ impl GroupCleanup {
 /// `BacklogFull` inside the first window, and `shutdown` releases it at once (`begin_shutdown`).
 /// When a window passes with no progress, `Exited` is offered anyway; the first recorded reason
 /// still wins (`EventSink::stop`), so a reason the parser already set is never overwritten.
+/// `parser_wait_max` caps the whole wait regardless of progress (G2N-R2): a descendant that left
+/// the process group and keeps stdout open cannot renew the windows forever.
+#[allow(clippy::too_many_arguments)]
 pub fn start_supervisor(
     mut child: Child,
     exit: Arc<ExitState>,
@@ -338,6 +341,7 @@ pub fn start_supervisor(
     parser_done: Arc<DoneSignal>,
     activity: Arc<crate::event::Activity>,
     parser_stall: Duration,
+    parser_wait_max: Duration,
     sink: Arc<crate::event::EventSink>,
 ) -> std::thread::JoinHandle<()> {
     std::thread::Builder::new()
@@ -349,20 +353,32 @@ pub fn start_supervisor(
             // timeout, then clean descendants before any join.
             exit.mark_exited(code);
             cleanup.ensure();
-            wait_for_parser(&parser_done, &activity, parser_stall);
+            wait_for_parser(&parser_done, &activity, parser_stall, parser_wait_max);
             sink.stop(rf_code_state::EngineStop::Exited { code });
         })
         .expect("failed to start supervisor thread")
 }
 
 /// Wait for the parser while it makes progress: `true` when it finished, `false` when a whole
-/// `stall` window passed without it handling a single line.
-fn wait_for_parser(parser_done: &DoneSignal, activity: &crate::event::Activity, stall: Duration) -> bool {
+/// `stall` window passed without it handling a single line, or `max_total` passed in all.
+fn wait_for_parser(
+    parser_done: &DoneSignal,
+    activity: &crate::event::Activity,
+    stall: Duration,
+    max_total: Duration,
+) -> bool {
+    // `None`: a cap too large for the clock, i.e. no total cap.
+    let total = Instant::now().checked_add(max_total);
     let mut seen = activity.parser.load(std::sync::atomic::Ordering::Relaxed);
     loop {
-        let finished = match Instant::now().checked_add(stall) {
+        let window = Instant::now().checked_add(stall);
+        let deadline = match (window, total) {
+            (Some(window), Some(total)) => Some(window.min(total)),
+            (window, total) => window.or(total),
+        };
+        let finished = match deadline {
             Some(deadline) => parser_done.wait_until(deadline),
-            // A window too large for the clock: the parser's own timeout or `stop` ends it.
+            // Neither bound fits the clock: the parser's own timeout or `stop` ends it.
             None => {
                 parser_done.wait();
                 true
@@ -370,6 +386,9 @@ fn wait_for_parser(parser_done: &DoneSignal, activity: &crate::event::Activity, 
         };
         if finished {
             return true;
+        }
+        if total.is_some_and(|total| Instant::now() >= total) {
+            return false;
         }
         let now = activity.parser.load(std::sync::atomic::Ordering::Relaxed);
         if now == seen {
@@ -393,7 +412,7 @@ mod tests {
         // No progress: one window, then give up.
         let (done, activity) = (DoneSignal::new(), Activity::default());
         let started = Instant::now();
-        assert!(!wait_for_parser(&done, &activity, stall));
+        assert!(!wait_for_parser(&done, &activity, stall, Duration::MAX));
         let waited = started.elapsed();
         assert!(waited >= stall && waited < Duration::from_secs(1), "{waited:?}");
 
@@ -410,7 +429,7 @@ mod tests {
             })
         };
         let started = Instant::now();
-        assert!(wait_for_parser(&done, &activity, stall), "a working parser is not cut off");
+        assert!(wait_for_parser(&done, &activity, stall, Duration::MAX), "a working parser is not cut off");
         assert!(started.elapsed() >= Duration::from_millis(550), "{:?}", started.elapsed());
         worker.join().unwrap();
 
@@ -423,8 +442,46 @@ mod tests {
                 done.mark();
             })
         };
-        assert!(wait_for_parser(&done, &Activity::default(), Duration::MAX));
+        assert!(wait_for_parser(&done, &Activity::default(), Duration::MAX, Duration::MAX));
         marker.join().unwrap();
+    }
+
+    /// G2N-R2 (T-R2): a parser that keeps making progress, but never finishes, cannot hold the
+    /// supervisor past `max_total`.
+    #[test]
+    fn t_r2_parser_wait_has_a_total_cap_even_with_progress() {
+        use crate::event::Activity;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let (stall, max_total) = (Duration::from_millis(100), Duration::from_millis(350));
+        let (done, activity) = (Arc::new(DoneSignal::new()), Arc::new(Activity::default()));
+        let running = Arc::new(AtomicBool::new(true));
+        let ticker = {
+            let (activity, running) = (activity.clone(), running.clone());
+            std::thread::spawn(move || {
+                while running.load(Ordering::Relaxed) {
+                    std::thread::sleep(Duration::from_millis(50));
+                    activity.bump_parser();
+                }
+            })
+        };
+        // The wait runs on its own thread so a missing cap fails this test instead of hanging it.
+        let (tx, rx) = std::sync::mpsc::channel();
+        {
+            let (done, activity) = (done.clone(), activity.clone());
+            std::thread::spawn(move || {
+                let started = Instant::now();
+                let finished = wait_for_parser(&done, &activity, stall, max_total);
+                let _ = tx.send((finished, started.elapsed()));
+            });
+        }
+        let outcome = rx.recv_timeout(Duration::from_secs(3));
+        running.store(false, Ordering::Relaxed);
+        ticker.join().unwrap();
+        let (finished, waited) =
+            outcome.expect("the total cap must end the wait while the parser keeps making progress");
+        assert!(!finished, "the total cap ends the wait");
+        assert!(activity.parser.load(Ordering::Relaxed) >= 4, "the parser really kept making progress");
+        assert!(waited >= max_total && waited < Duration::from_millis(700), "{waited:?}");
     }
 
     #[test]

@@ -18,7 +18,7 @@ mod writer;
 
 pub use client::{EngineClient, ShutdownReport};
 pub use error::ClientError;
-pub use event::{ActivitySnapshot, EventReceiver};
+pub use event::{ActivitySnapshot, EventReceiver, input_bytes};
 pub use framing::{FrameError, LineFramer, LineQueue, QueueError, QueueStats};
 pub use jsonrpc::{Incoming, JsonRpcError, WireId};
 pub use limits::EngineLimits;

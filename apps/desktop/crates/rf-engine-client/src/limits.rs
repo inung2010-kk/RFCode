@@ -32,6 +32,12 @@ pub struct EngineLimits {
     /// 30 s: the G2-M worst UI stall under 4×ncpu load was far below one second, and a healthy
     /// stream must never reach it; only a UI that is truly stuck does.
     pub event_send_timeout: Duration,
+    /// Longest the supervisor waits for the parser after the child exited, progress or not
+    /// (G2N-R2). Each no-progress window is `event_send_timeout` plus a margin; this caps the sum,
+    /// so a descendant that escaped the process group and keeps the stdout pipe open, writing a
+    /// line now and then, cannot hold `Exited` back forever. 120 s: a normal drain of the full line
+    /// queue takes milliseconds to seconds. The first recorded stop reason still wins.
+    pub parser_wait_max: Duration,
     /// How long shutdown waits for a normal stdin EOF/exit before killing the process group.
     pub shutdown_grace: Duration,
 }
@@ -50,6 +56,7 @@ impl Default for EngineLimits {
             max_subscription_events: 1024,
             max_subscription_bytes: 32 << 20,
             event_send_timeout: Duration::from_secs(30),
+            parser_wait_max: Duration::from_secs(120),
             shutdown_grace: Duration::from_millis(1500),
         }
     }
@@ -73,5 +80,6 @@ mod tests {
         assert_eq!(limits.max_subscription_events, 1024);
         assert_eq!(limits.max_subscription_bytes, 32 << 20);
         assert_eq!(limits.event_send_timeout, Duration::from_secs(30));
+        assert_eq!(limits.parser_wait_max, Duration::from_secs(120));
     }
 }

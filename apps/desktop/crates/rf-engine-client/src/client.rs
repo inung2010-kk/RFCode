@@ -80,6 +80,7 @@ impl EngineClient {
             parser_done.clone(),
             activity.clone(),
             parser_stall(config.limits.event_send_timeout),
+            config.limits.parser_wait_max,
             sink.clone(),
         );
         let writer_thread = spawn_writer(child.stdin, writer.clone(), sink.clone(), activity.clone());
