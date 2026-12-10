@@ -1,6 +1,9 @@
 //! Line-delimited JSON-RPC 2.0 (RF-ENGINE-ARCH §2). Same wire contract as engine/src/protocol/jsonrpc.ts.
 
-use serde_json::{Map, Value};
+use serde::de::{self, MapAccess, SeqAccess, Visitor};
+use serde::Deserialize;
+use serde_json::{Map, Number, Value};
+use std::fmt;
 use std::io::{self, BufRead};
 
 pub const PARSE_ERROR: i64 = -32700;
@@ -76,10 +79,101 @@ pub fn read_line<R: BufRead>(r: &mut R, max: usize, line: &mut Vec<u8>) -> io::R
 
 #[derive(Debug, PartialEq)]
 pub enum Incoming {
-    Request { id: Value, method: String, params: Option<Value> },
-    Notification { method: String, params: Option<Value> },
-    Response,
-    Invalid { id: Value, code: i64, message: &'static str },
+    Request {
+        id: Value,
+        method: String,
+        params: Option<Value>,
+    },
+    Notification {
+        method: String,
+        params: Option<Value>,
+    },
+    /// A response to an engine request. `id` and the single `result`/`error` are preserved for the
+    /// permission pending table (G2-E); the old parser dropped both.
+    Response {
+        id: Value,
+        result: Result<Value, Value>,
+    },
+    Invalid {
+        id: Value,
+        code: i64,
+        message: &'static str,
+    },
+}
+
+/// A JSON value that refuses duplicate object keys after unescaping. `serde_json::Value` silently
+/// keeps the last duplicate, which would let a permission result carry two `outcome` fields.
+struct Strict(Value);
+
+impl<'de> Deserialize<'de> for Strict {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(StrictVisitor)
+    }
+}
+
+struct StrictVisitor;
+
+impl<'de> Visitor<'de> for StrictVisitor {
+    type Value = Strict;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a JSON value without duplicate object keys")
+    }
+
+    fn visit_bool<E: de::Error>(self, v: bool) -> Result<Self::Value, E> {
+        Ok(Strict(Value::Bool(v)))
+    }
+
+    fn visit_i64<E: de::Error>(self, v: i64) -> Result<Self::Value, E> {
+        Ok(Strict(Value::Number(Number::from(v))))
+    }
+
+    fn visit_u64<E: de::Error>(self, v: u64) -> Result<Self::Value, E> {
+        Ok(Strict(Value::Number(Number::from(v))))
+    }
+
+    fn visit_f64<E: de::Error>(self, v: f64) -> Result<Self::Value, E> {
+        Number::from_f64(v).map(|n| Strict(Value::Number(n))).ok_or_else(|| E::custom("invalid number"))
+    }
+
+    fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+        Ok(Strict(Value::String(v.to_owned())))
+    }
+
+    fn visit_string<E: de::Error>(self, v: String) -> Result<Self::Value, E> {
+        Ok(Strict(Value::String(v)))
+    }
+
+    fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+        Ok(Strict(Value::Null))
+    }
+
+    fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+        Ok(Strict(Value::Null))
+    }
+
+    fn visit_some<D: serde::Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+        Strict::deserialize(d)
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+        let mut out = Vec::new();
+        while let Some(item) = seq.next_element::<Strict>()? {
+            out.push(item.0);
+        }
+        Ok(Strict(Value::Array(out)))
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        let mut out = Map::new();
+        while let Some((key, value)) = map.next_entry::<String, Strict>()? {
+            if out.contains_key(&key) {
+                return Err(de::Error::custom("duplicate object key"));
+            }
+            out.insert(key, value.0);
+        }
+        Ok(Strict(Value::Object(out)))
+    }
 }
 
 /// Ids are strings or integers. An integral float (JSON `1.0`) counts, as in the Bun engine, and is echoed as an integer.
@@ -99,8 +193,8 @@ pub fn parse_line(bytes: &[u8]) -> Incoming {
     let Ok(text) = std::str::from_utf8(bytes) else {
         return invalid(Value::Null, PARSE_ERROR, "Parse error");
     };
-    let msg: Map<String, Value> = match serde_json::from_str::<Value>(text) {
-        Ok(Value::Object(m)) => m,
+    let msg: Map<String, Value> = match serde_json::from_str::<Strict>(text) {
+        Ok(Strict(Value::Object(m))) => m,
         // Batches are not part of ACP; refuse them rather than half-support them.
         Ok(_) => return invalid(Value::Null, INVALID_REQUEST, "Invalid Request"),
         Err(_) => return invalid(Value::Null, PARSE_ERROR, "Parse error"),
@@ -116,8 +210,19 @@ pub fn parse_line(bytes: &[u8]) -> Incoming {
     if msg.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
         return invalid(echo, INVALID_REQUEST, "Invalid Request");
     }
-    if !msg.contains_key("method") && (msg.contains_key("result") || msg.contains_key("error")) {
-        return Incoming::Response;
+    if !msg.contains_key("method") {
+        let has_result = msg.contains_key("result");
+        let has_error = msg.contains_key("error");
+        if has_result || has_error {
+            if has_result == has_error || msg.contains_key("params") {
+                return invalid(echo, INVALID_REQUEST, "Invalid Request");
+            }
+            let Some(id) = id else {
+                return invalid(Value::Null, INVALID_REQUEST, "Invalid Request");
+            };
+            let result = if has_result { Ok(msg["result"].clone()) } else { Err(msg["error"].clone()) };
+            return Incoming::Response { id, result };
+        }
     }
     let method = match msg.get("method").and_then(Value::as_str) {
         Some(m) if !m.is_empty() => m.to_owned(),
@@ -147,4 +252,11 @@ pub fn encode_error(id: &Value, code: i64, message: &str) -> String {
 pub fn encode_notification(method: &str, params: &Value) -> String {
     let method = Value::from(method);
     format!("{{\"jsonrpc\":\"2.0\",\"method\":{method},\"params\":{params}}}\n")
+}
+
+/// An engine-to-app request. The id is always a string for permission requests (`p_<n>`).
+pub fn encode_request(id: &Value, method: &str, params: &Value) -> String {
+    let method = Value::from(method);
+    let params = serde_json::to_string(params).unwrap_or_else(|_| "null".into());
+    format!("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"method\":{method},\"params\":{params}}}\n")
 }

@@ -1,11 +1,14 @@
 //! `session/prompt` (R3c, RF-ENGINE-ARCH §2.2, §3.6): the user's text goes to the model, the answer comes back
 //! to the app as `session/update` text chunks, and the reply carries the ACP `stopReason`.
-//! No HTTP here: a `Model` opens the byte stream (the https client is the next PR; tests use a fake server).
-//! Leaks (ADR-0001 §3): the only provider text that reaches the app is the answer text itself. Failures go out
-//! as `_rf/error` with a code from this file, plus at most a sanitised provider code or an HTTP status.
+//! G2-E adds the synthetic permission path: a complete tool call asks the app once and never runs
+//! a tool, writes a file, starts a process or opens a network connection.
+//! Leaks (ADR-0001 §3): the only provider text that reaches the app is the answer text itself.
 
-use crate::io::{AsyncHandler, Ctx};
+use crate::io::{AsyncHandler, Ctx, HandlerError};
+#[cfg(feature = "test-provider")]
+use crate::permission::{self, PermissionDecision, MAX_SYNTHETIC_ARGS_BYTES};
 use crate::provider::{Delta, Stream, StreamError};
+use crate::session::Sessions;
 use serde_json::{json, Value};
 use std::{future::Future, pin::Pin, rc::Rc};
 use tokio::io::{AsyncRead, AsyncReadExt};
@@ -23,6 +26,8 @@ pub enum OpenError {
     Unreachable,
     /// The kind passed the lock and its checks, but its turn is not wired yet (E-C3b).
     NotWired,
+    /// A test-provider scenario that does not exist (never accepted from a real provider).
+    InvalidParams,
 }
 
 /// One configured connection (E13 decides which). `open` sends the prompt and returns the stream.
@@ -33,28 +38,42 @@ pub trait Model {
 /// Prompt text, all text blocks together.
 pub const MAX_PROMPT_BYTES: usize = 1 << 20;
 const READ_BYTES: usize = 16 * 1024;
+#[cfg(feature = "test-provider")]
+const SIMULATED_TEXT: &str = "Simulated approval accepted; no tool executed.";
 
 /// Where each turn gets its model (ADR 0005 §5.1): the model, or the `_rf/error` code when there is none
 /// (`no_connection`, `connection_locked`, ...). Called once per turn, after the prompt is parsed.
 pub(crate) type Pick = Rc<dyn Fn() -> Result<Rc<dyn Model>, &'static str>>;
 
-/// The `session/prompt` handler that asks `pick` for the model on every turn. Crate-only (GUARD3 #68 L1):
-/// the one public way in is `connection::register`, whose pick goes through `open_kind`.
-pub(crate) fn handler_from(pick: Pick) -> AsyncHandler {
+/// The `session/prompt` handler. `sessions` is `Some` in the production/test engine; existing
+/// connection unit tests pass `None` and keep their old no-session behaviour.
+pub(crate) fn handler_from(pick: Pick, sessions: Option<Rc<Sessions>>) -> AsyncHandler {
     Rc::new(move |params, ctx| {
         let pick = pick.clone();
-        Box::pin(async move { run(pick, params, ctx).await })
+        let sessions = sessions.clone();
+        Box::pin(async move { run(pick, sessions, params, ctx).await })
     })
 }
 
-async fn run(pick: Pick, params: Option<Value>, ctx: Ctx) -> Result<Value, ()> {
+async fn run(
+    pick: Pick,
+    sessions: Option<Rc<Sessions>>,
+    params: Option<Value>,
+    ctx: Ctx,
+) -> Result<Value, HandlerError> {
     let Some((session, text)) = parse(params) else {
         return fail(&ctx, Value::Null, json!({"code": "invalid_params"})).await;
     };
-    let session = Value::String(session);
+    let _guard = match &sessions {
+        Some(sessions) => Some(sessions.begin_prompt(&session)?),
+        None => None,
+    };
+    #[cfg(feature = "test-provider")]
+    let turn = _guard.as_ref().map_or(0, |guard| guard.turn());
+    let session_value = Value::String(session.clone());
     let model = match pick() {
         Ok(m) => m,
-        Err(code) => return fail(&ctx, session, json!({"code": code})).await,
+        Err(code) => return fail(&ctx, session_value, json!({"code": code})).await,
     };
     let opened = tokio::select! {
         biased;
@@ -65,12 +84,14 @@ async fn run(pick: Pick, params: Option<Value>, ctx: Ctx) -> Result<Value, ()> {
         Ok(b) => b,
         Err(OpenError::Status(s)) => {
             let status = if (100..=599).contains(&s) { s } else { 0 };
-            return fail(&ctx, session, json!({"code": "provider_status", "status": status})).await;
+            return fail(&ctx, session_value, json!({"code": "provider_status", "status": status})).await;
         }
-        Err(OpenError::Unreachable) => return fail(&ctx, session, json!({"code": "provider_unreachable"})).await,
-        Err(OpenError::NotWired) => return fail(&ctx, session, json!({"code": "unsupported"})).await,
+        Err(OpenError::Unreachable) => return fail(&ctx, session_value, json!({"code": "provider_unreachable"})).await,
+        Err(OpenError::NotWired) => return fail(&ctx, session_value, json!({"code": "unsupported"})).await,
+        Err(OpenError::InvalidParams) => return fail(&ctx, session_value, json!({"code": "invalid_params"})).await,
     };
     let (mut stream, mut buf, mut deltas, mut stop) = (Stream::new(), vec![0; READ_BYTES], vec![], "end_turn");
+    let mut tools = ToolCalls::default();
     loop {
         let read = tokio::select! {
             biased;
@@ -80,7 +101,7 @@ async fn run(pick: Pick, params: Option<Value>, ctx: Ctx) -> Result<Value, ()> {
         let (r, eof) = match read {
             Ok(0) => (stream.finish(), true),
             Ok(n) => (stream.push(&buf[..n], &mut deltas), false),
-            Err(_) => return fail(&ctx, session, json!({"code": "provider_unreachable"})).await,
+            Err(_) => return fail(&ctx, session_value, json!({"code": "provider_unreachable"})).await,
         };
         let mut done = eof;
         for d in deltas.drain(..) {
@@ -92,21 +113,160 @@ async fn run(pick: Pick, params: Option<Value>, ctx: Ctx) -> Result<Value, ()> {
                         return Ok(cancelled());
                     }
                 }
-                Delta::Finish(reason) => stop = stop_reason(&reason),
+                Delta::Finish(reason) => {
+                    if reason == "tool_calls" {
+                        tools.tool_finish = true;
+                    }
+                    stop = stop_reason(&reason);
+                }
                 // `code` is already from provider.rs's lists (GUARD #23 MEDIUM-1), never provider text.
                 Delta::Error { code } => {
-                    return fail(&ctx, session, json!({"code": "provider_error", "providerCode": code})).await
+                    return fail(&ctx, session_value, json!({"code": "provider_error", "providerCode": code})).await
                 }
                 Delta::Done => done = true,
-                // Tool calls wait for the agent loop (E3); usage for its update shape. Neither is shown yet.
-                Delta::ToolCall { .. } | Delta::Usage { .. } => {}
+                Delta::ToolCall { index, id, name, args } => {
+                    if tools.push(index, id, name, args).is_err() {
+                        return tool_failure(&ctx, session_value, "tool_execution_unavailable").await;
+                    }
+                }
+                Delta::Usage { .. } => {}
             }
         }
         if let Err(e) = r {
-            return fail(&ctx, session, json!({"code": stream_code(&e)})).await;
+            return fail(&ctx, session_value, json!({"code": stream_code(&e)})).await;
         }
         if done {
+            if tools.seen {
+                #[cfg(feature = "test-provider")]
+                {
+                    return finish_tools(&ctx, &session, turn, session_value, tools, stop).await;
+                }
+                #[cfg(not(feature = "test-provider"))]
+                {
+                    // A real provider's tool call is not an execution path in G2-E: fail closed,
+                    // never emit a permission request or the simulation success text.
+                    return tool_failure(&ctx, session_value, "tool_execution_unavailable").await;
+                }
+            }
             return Ok(json!({"stopReason": stop}));
+        }
+    }
+}
+
+/// A complete tool call must end with `tool_calls` and a normal stream end. Only one call is
+/// accepted; it is a simulation and never reaches any executor.
+#[cfg(feature = "test-provider")]
+async fn finish_tools(
+    ctx: &Ctx,
+    session: &str,
+    turn: u64,
+    session_value: Value,
+    mut tools: ToolCalls,
+    stop: &str,
+) -> Result<Value, HandlerError> {
+    if !tools.tool_finish || stop != "end_turn" {
+        return tool_failure(ctx, session_value, "tool_execution_unavailable").await;
+    }
+    let Some(call) = tools.one_complete() else {
+        return tool_failure(ctx, session_value, "tool_execution_unavailable").await;
+    };
+    let Some(call_id) = call.id else {
+        return tool_failure(ctx, session_value, "tool_execution_unavailable").await;
+    };
+    let Some(name) = call.name else {
+        return tool_failure(ctx, session_value, "tool_execution_unavailable").await;
+    };
+    if name.is_empty() {
+        return tool_failure(ctx, session_value, "tool_execution_unavailable").await;
+    }
+    let Ok(args) = serde_json::from_str::<Value>(&call.args) else {
+        return tool_failure(ctx, session_value, "tool_execution_unavailable").await;
+    };
+    if !args.is_object() || args.to_string().len() > MAX_SYNTHETIC_ARGS_BYTES {
+        return tool_failure(ctx, session_value, "tool_execution_unavailable").await;
+    }
+    let params = permission::request_params(session, &call_id, &args);
+    match ctx.request_permission(session, turn, &call_id, &params).await {
+        PermissionDecision::Allowed => {
+            let update = json!({"sessionId": session, "update": {
+                "sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": SIMULATED_TEXT}
+            }});
+            if ctx.notify("session/update", &update).await.is_err() {
+                return Ok(cancelled());
+            }
+            Ok(json!({"stopReason": "end_turn"}))
+        }
+        PermissionDecision::Denied => Ok(json!({"stopReason": "refusal"})),
+        PermissionDecision::Cancelled => Ok(cancelled()),
+        PermissionDecision::Timeout => {
+            let _ = ctx.notify("_rf/error", &json!({"sessionId": session, "code": "permission_timeout"})).await;
+            Ok(json!({"stopReason": "refusal"}))
+        }
+        PermissionDecision::Invalid => {
+            let _ =
+                ctx.notify("_rf/error", &json!({"sessionId": session, "code": "permission_invalid_response"})).await;
+            Err(HandlerError::Internal)
+        }
+    }
+}
+
+async fn tool_failure(ctx: &Ctx, session: Value, code: &str) -> Result<Value, HandlerError> {
+    let _ = ctx.notify("_rf/error", &json!({"sessionId": session, "code": code})).await;
+    Err(HandlerError::Internal)
+}
+
+#[derive(Default)]
+struct ToolCalls {
+    calls: Vec<Option<Call>>,
+    seen: bool,
+    tool_finish: bool,
+}
+
+struct Call {
+    id: Option<String>,
+    name: Option<String>,
+    args: String,
+}
+
+impl ToolCalls {
+    fn push(&mut self, index: usize, id: Option<String>, name: Option<String>, args: String) -> Result<(), ()> {
+        if index >= crate::provider::MAX_TOOL_CALLS {
+            return Err(());
+        }
+        self.seen = true;
+        if self.calls.len() <= index {
+            self.calls.resize_with(index + 1, || None);
+        }
+        let slot = self.calls[index].get_or_insert_with(|| Call { id: None, name: None, args: String::new() });
+        if let Some(id) = id {
+            match &slot.id {
+                Some(old) if old != &id => return Err(()),
+                Some(_) => {}
+                None => slot.id = Some(id),
+            }
+        }
+        if let Some(name) = name {
+            match &slot.name {
+                Some(old) if old != &name => return Err(()),
+                Some(_) => {}
+                None => slot.name = Some(name),
+            }
+        }
+        if slot.args.len().saturating_add(args.len()) > crate::provider::MAX_TOOL_ARGS_BYTES {
+            return Err(());
+        }
+        slot.args.push_str(&args);
+        Ok(())
+    }
+
+    #[cfg(feature = "test-provider")]
+    fn one_complete(&mut self) -> Option<Call> {
+        let calls: Vec<Call> = self.calls.iter_mut().filter_map(Option::take).collect();
+        if calls.len() == 1 {
+            calls.into_iter().next()
+        } else {
+            None
         }
     }
 }
@@ -155,10 +315,38 @@ fn cancelled() -> Value {
 }
 
 /// Tells the app why (best effort: the output may be gone), then the request ends as -32603 "Internal error".
-async fn fail(ctx: &Ctx, session: Value, mut error: Value) -> Result<Value, ()> {
+async fn fail(ctx: &Ctx, session: Value, mut error: Value) -> Result<Value, HandlerError> {
     if !session.is_null() {
         error["sessionId"] = session;
     }
     let _ = ctx.notify("_rf/error", &error).await;
-    Err(())
+    Err(HandlerError::Internal)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(feature = "test-provider")]
+    #[test]
+    fn tool_calls_require_one_complete_call() {
+        let mut tools = ToolCalls::default();
+        tools.push(0, Some("g2_demo_1".into()), Some("write".into()), "{\"a\":1}".into()).unwrap();
+        tools.push(0, None, None, "}".into()).unwrap();
+        assert_eq!(tools.one_complete().unwrap().args, "{\"a\":1}}".to_owned());
+    }
+
+    #[test]
+    fn tool_call_conflicts_are_rejected() {
+        let mut tools = ToolCalls::default();
+        tools.push(0, Some("a".into()), Some("x".into()), "{}".into()).unwrap();
+        assert!(tools.push(0, Some("b".into()), None, String::new()).is_err());
+        assert!(tools.push(0, None, Some("y".into()), String::new()).is_err());
+    }
+
+    #[cfg(feature = "test-provider")]
+    #[test]
+    fn simulated_text_is_the_fixed_contract_text() {
+        assert_eq!(SIMULATED_TEXT, "Simulated approval accepted; no tool executed.");
+    }
 }

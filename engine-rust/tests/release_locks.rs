@@ -53,7 +53,7 @@ fn the_direct_test_path_is_compiled_only_for_tests() {
     assert!(makers >= 1, "open_kind makes the proof");
     // The feature is off by default and turned on only by this crate's own dev-dependency.
     let toml = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml")).unwrap();
-    assert!(!toml.contains("default ="), "no default features");
+    assert!(toml.contains("default = []"), "default features must be explicitly empty");
     let on: Vec<&str> = toml.lines().filter(|l| l.contains("\"test-support\"")).collect();
     assert_eq!(on, [r#"rf-engine = { path = ".", features = ["test-support"] }"#]);
     let dev = toml.split("[dev-dependencies]").nth(1).unwrap().split("\n[").next().unwrap();

@@ -39,6 +39,17 @@ fn malformed_input_becomes_an_error_reply() {
 }
 
 #[test]
+fn duplicate_object_keys_are_rejected_after_unescaping() {
+    for line in [
+        br#"{"jsonrpc":"2.0","id":1,"method":"session/new","params":{"cwd":"/tmp","cwd":"/tmp"}}"#.as_slice(),
+        br#"{"jsonrpc":"2.0","id":"p_1","result":{"outcome":{"outcome":"cancelled"},"outcome":{"outcome":"selected"}}}"#.as_slice(),
+        br#"{"jsonrpc":"2.0","id":1,"method":"m","params":{"a":1,"\u0061":2}}"#.as_slice(),
+    ] {
+        assert!(matches!(parse_line(line), Incoming::Invalid { .. }), "accepted {line:?}");
+    }
+}
+
+#[test]
 fn crlf_integral_float_ids_and_message_kinds() {
     let r = parse_line(b"{\"jsonrpc\":\"2.0\",\"id\":\"a\",\"method\":\"m\"}\r");
     assert_eq!(r, Incoming::Request { id: json!("a"), method: "m".into(), params: None });
@@ -46,6 +57,17 @@ fn crlf_integral_float_ids_and_message_kinds() {
         matches!(parse_line(br#"{"jsonrpc":"2.0","id":1.0,"method":"m"}"#), Incoming::Request { id, .. } if id == json!(1))
     );
     assert!(matches!(parse_line(br#"{"jsonrpc":"2.0","method":"m"}"#), Incoming::Notification { .. }));
-    assert_eq!(parse_line(br#"{"jsonrpc":"2.0","id":5,"result":{}}"#), Incoming::Response);
+    assert_eq!(
+        parse_line(br#"{"jsonrpc":"2.0","id":5,"result":{}}"#),
+        Incoming::Response { id: json!(5), result: Ok(json!({})) }
+    );
+    assert_eq!(
+        parse_line(br#"{"jsonrpc":"2.0","id":"p_1","error":{"code":-1}}"#),
+        Incoming::Response { id: json!("p_1"), result: Err(json!({"code":-1})) }
+    );
+    assert!(matches!(
+        parse_line(br#"{"jsonrpc":"2.0","id":1,"result":{},"error":{}}"#),
+        Incoming::Invalid { code: INVALID_REQUEST, .. }
+    ));
     assert!(!encode_error(&json!(1), -1, "a\nb").trim_end().contains('\n'));
 }

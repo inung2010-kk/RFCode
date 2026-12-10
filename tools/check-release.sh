@@ -29,8 +29,11 @@ tree_f="$(cargo tree -p rf-engine -e features --locked --depth 0 --prefix none -
 case ",$tree_f," in *,dev-unlock,*) fail "cargo tree shows dev-unlock";; esac
 
 # 2. Build exactly as shipped: no --features, no debug-assertions override.
-cargo build --release --locked --bin rf-engine 2>&1 | tail -1
+cargo build --release --locked --no-default-features --bin rf-engine 2>&1 | tail -1
 BIN="$PWD/target/release/rf-engine"; [ -x "$BIN" ] || fail "no release binary"
+
+# 2b. G2-E: the synthetic test provider and its release/build gate.
+"$PWD/../tools/check-engine-release.sh"
 
 # 3. ADR 0005 L2: the env name is not in the binary.
 n=$(strings -a "$BIN" | grep -c 'RF_ENGINE_DEV_UNLOCK' || true)

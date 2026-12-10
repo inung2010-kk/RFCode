@@ -69,6 +69,16 @@ pub enum Step {
         method: String,
         params: Option<Value>,
     },
+    /// A response to an engine request (permission). `id` and the single result/error are preserved.
+    Response {
+        id: Value,
+        result: Result<Value, Value>,
+    },
+    /// A malformed message with a usable id: send the error and invalidate a matching permission.
+    Invalid {
+        id: Value,
+        text: String,
+    },
     /// `session/cancel` for this session id.
     Cancel(String),
     Quiet,
@@ -108,19 +118,22 @@ impl Connection {
     /// Sync-only use (contract replay): async calls are not run here.
     pub fn handle(&mut self, line: &[u8]) -> Option<String> {
         match self.route(line) {
-            Step::Reply(text) => Some(text),
-            Step::Call { .. } | Step::Cancel(_) | Step::Quiet => None,
+            Step::Reply(text) | Step::Invalid { text, .. } => Some(text),
+            Step::Call { .. } | Step::Response { .. } | Step::Cancel(_) | Step::Quiet => None,
         }
     }
 
     pub fn route(&mut self, line: &[u8]) -> Step {
         match parse_line(line) {
-            Incoming::Invalid { id, code, message } => Step::Reply(encode_error(&id, code, message)),
-            Incoming::Response => {
-                // Nothing is requested yet, so any response is unsolicited. Drop it.
-                (self.diag)("unsolicited response ignored");
-                Step::Quiet
+            Incoming::Invalid { id, code, message } => {
+                let text = encode_error(&id, code, message);
+                if id.is_null() {
+                    Step::Reply(text)
+                } else {
+                    Step::Invalid { id, text }
+                }
             }
+            Incoming::Response { id, result } => Step::Response { id, result },
             Incoming::Notification { method, params } => {
                 // Notifications never get a reply (JSON-RPC 2.0 §4.1).
                 let session = params.as_ref().and_then(|p| p.get("sessionId")).and_then(Value::as_str);

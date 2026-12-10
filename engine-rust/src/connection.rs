@@ -6,6 +6,7 @@
 
 use crate::io::{AsyncHandler, Engine};
 use crate::prompt::{handler_from, Model, OpenError, Opening, Pick};
+use crate::session::Sessions;
 use serde_json::{json, Map, Value};
 use std::{cell::Cell, cell::RefCell, path::PathBuf, rc::Rc};
 
@@ -444,7 +445,16 @@ pub const CHATGPT_METHODS: [&str; 6] = [
 /// Registers `session/prompt` (its model comes from `picker`, so every turn goes through `open_kind`) and
 /// the connection methods. `_rf/connection` goes out when a request changed the Status.
 pub fn register(engine: &mut Engine, c: &Rc<Connections>) {
-    engine.register("session/prompt", handler_from(c.picker()));
+    register_inner(engine, c, None);
+}
+
+/// G2 production entry: the same registration, with the one-session guard on prompt.
+pub fn register_with_sessions(engine: &mut Engine, c: &Rc<Connections>, sessions: Rc<Sessions>) {
+    register_inner(engine, c, Some(sessions));
+}
+
+fn register_inner(engine: &mut Engine, c: &Rc<Connections>, sessions: Option<Rc<Sessions>>) {
+    engine.register("session/prompt", handler_from(c.picker(), sessions));
     let h = |f: fn(&Connections, Option<Value>) -> (Value, bool)| -> AsyncHandler {
         let c = c.clone();
         Rc::new(move |p, ctx| {

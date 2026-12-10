@@ -1,22 +1,24 @@
 #!/bin/sh
-# G2-B real-engine check. Builds the engine in its own isolated cache/target, then runs the
-# ignored client tests against those binaries. No network, account, Keychain or provider call.
+# G2-E real-engine check. Builds the release engine and the debug-only synthetic test engine in
+# isolated caches/targets, then runs the ignored client tests. No network, account, Keychain,
+# provider or real tool is touched.
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../../../../.." && pwd)
 ENGINE="$ROOT/engine-rust"
 : "${RF_ENGINE_CARGO_HOME:?set RF_ENGINE_CARGO_HOME to an isolated Cargo home for engine-rust}"
 : "${RF_CLIENT_CARGO_HOME:?set RF_CLIENT_CARGO_HOME to an isolated Cargo home for apps/desktop}"
-ENGINE_TARGET=${RF_ENGINE_TARGET_DIR:-/tmp/forge2-g2-engine-target}
-CLIENT_TARGET=${RF_CLIENT_TARGET_DIR:-/tmp/forge2-g2-client-target}
+ENGINE_TARGET=${RF_ENGINE_TARGET_DIR:-/tmp/forge2-g2e-engine-target}
+CLIENT_TARGET=${RF_CLIENT_TARGET_DIR:-/tmp/forge2-g2e-client-target}
 
 cd "$ENGINE"
-CARGO_HOME="$RF_ENGINE_CARGO_HOME" CARGO_TARGET_DIR="$ENGINE_TARGET" cargo build --release --locked --offline
 CARGO_HOME="$RF_ENGINE_CARGO_HOME" CARGO_TARGET_DIR="$ENGINE_TARGET" \
-    cargo build --release --locked --offline --example slow_engine
+    cargo build --release --locked --offline --no-default-features --bin rf-engine
+CARGO_HOME="$RF_ENGINE_CARGO_HOME" CARGO_TARGET_DIR="$ENGINE_TARGET" \
+    cargo build --locked --offline --features test-provider --bin rf-engine-g2-test
 
 cd "$ROOT/apps/desktop"
 RF_ENGINE_REAL_BINARY="$ENGINE_TARGET/release/rf-engine" \
-RF_ENGINE_SLOW_BINARY="$ENGINE_TARGET/release/examples/slow_engine" \
+RF_ENGINE_G2_TEST_BINARY="$ENGINE_TARGET/debug/rf-engine-g2-test" \
 CARGO_HOME="$RF_CLIENT_CARGO_HOME" CARGO_TARGET_DIR="$CLIENT_TARGET" \
     cargo test --locked --offline --test real_engine -- --ignored --test-threads=1

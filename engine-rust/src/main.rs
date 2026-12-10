@@ -23,7 +23,7 @@ fn main() {
         diag("runtime start failed");
         std::process::exit(rf_engine::EXIT_PEER);
     };
-    use rf_engine::connection::{default_store, register, Connections, Unwired};
+    use rf_engine::connection::{default_store, register_with_sessions, Connections, Unwired};
     // Terminal mode (E17a, RF-ENGINE-ARCH §3.3): same connection layer, no protocol on stdout.
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().is_some_and(|a| rf_engine::cli::COMMANDS.contains(&a.as_str())) {
@@ -32,7 +32,11 @@ fn main() {
     }
     let mut engine = rf_engine::io::Engine::new(env!("CARGO_PKG_VERSION"), Default::default(), diag);
     // ADR 0005: session/prompt and the connection methods; every turn goes through the lock check (§5.1).
-    register(&mut engine, &Connections::new(Box::new(Unwired), default_store()));
+    // G2-E adds the one-session guard and session/new; no provider is opened by session creation.
+    let connections = Connections::new(Box::new(Unwired), default_store());
+    let sessions = rf_engine::session::Sessions::new();
+    register_with_sessions(&mut engine, &connections, sessions.clone());
+    rf_engine::session::register(&mut engine, sessions);
     let input = tokio::io::BufReader::with_capacity(64 * 1024, tokio::io::stdin());
     let code = rt.block_on(engine.serve(input, tokio::io::stdout()));
     // Exit without dropping the runtime: a blocking stdin read may still be parked on its thread.

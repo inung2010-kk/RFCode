@@ -130,7 +130,7 @@ impl LineQueue {
     /// Memory stays capped (1024 lines / 32 MiB); `close()` wakes the reader so shutdown cannot
     /// wait forever. A line that can never fit is still refused.
     pub fn push_blocking(&self, line: Vec<u8>) -> Result<(), QueueError> {
-        if line.len() > self.max_bytes {
+        if self.max_lines == 0 || line.len() > self.max_bytes {
             return Err(QueueError::Full);
         }
         let mut inner = self.inner.lock().expect("line queue mutex poisoned");
@@ -245,6 +245,12 @@ mod tests {
         queue.close();
         assert_eq!(queue.pop(), Some(vec![3]));
         assert_eq!(queue.pop(), None);
+    }
+
+    #[test]
+    fn blocking_push_refuses_a_zero_line_capacity() {
+        let queue = LineQueue::new(0, 16);
+        assert_eq!(queue.push_blocking(vec![1]), Err(QueueError::Full));
     }
 
     #[test]

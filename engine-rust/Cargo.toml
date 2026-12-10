@@ -6,20 +6,29 @@ rust-version = "1.82"
 license = "MIT"
 publish = false
 description = "RF Code agent engine: line-delimited JSON-RPC (ACP v1) over stdio"
+build = "build.rs"
 
 [dependencies]
 getrandom = "0.3"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = "1.0.157"
 sha2 = { version = "0.10", default-features = false }
 tokio = { version = "1", default-features = false, features = ["rt", "io-std", "io-util", "sync", "time", "macros"] }
 zeroize = { version = "~1.8", default-features = false, features = ["alloc"] }
 
 [features]
+default = []
 # ADR 0005 §5.1: RF_ENGINE_DEV_UNLOCK is read only with this feature and debug assertions both on.
 dev-unlock = []
 # GUARD3 #77 L1: `Unlocked::for_tests` for the provider integration tests; on only through the dev-dependency below.
 test-support = []
+# G2-E: synthetic provider, only in the separate debug test binary (build.rs rejects release).
+test-provider = []
+
+[[bin]]
+name = "rf-engine-g2-test"
+path = "src/bin/rf-engine-g2-test.rs"
+required-features = ["test-provider"]
 
 [dev-dependencies]
 rf-engine = { path = ".", features = ["test-support"] }

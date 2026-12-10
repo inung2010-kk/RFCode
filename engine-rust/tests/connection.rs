@@ -78,7 +78,8 @@ fn l1_locked_kinds_are_shown_locked_and_every_path_refuses() {
         assert_eq!(res["code"], "connection_locked", "call {}", i + 1);
         assert_eq!(res["seq"], 0, "a refusal changes nothing");
     }
-    assert!(text.contains(r#""code":"no_connection""#));
+    // G2-E: an unknown session is refused before any provider lookup.
+    assert_eq!(r[7]["code"], -32602);
     assert!(!text.contains("_rf/connection\""), "no state change, no notification");
     assert!(!store(&h).exists(), "nothing saved");
     std::fs::remove_dir_all(&h).unwrap();

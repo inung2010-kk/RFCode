@@ -6,12 +6,16 @@ pub mod connection;
 mod connection_url;
 pub mod io;
 pub mod jsonrpc;
+pub mod permission;
 pub mod presets;
 pub mod prompt;
 pub mod provider;
 pub mod redact;
 pub mod server;
+pub mod session;
 pub mod sse;
+#[cfg(feature = "test-provider")]
+pub mod test_provider;
 pub mod tools;
 
 /// Exit codes the app relies on (§2.4): 0 = stdin EOF or the app closed our stdout, 2 = broken peer.

@@ -5,12 +5,23 @@
 //! I3: the writer task alone owns stdout and is drained and flushed before the process exits.
 
 use crate::jsonrpc::{
-    encode_error, encode_notification, encode_result, scan, ReadLine, Scan, INTERNAL_ERROR, MAX_LINE_BYTES, SERVER_BUSY,
+    encode_error, encode_notification, encode_request, encode_result, scan, ReadLine, Scan, INTERNAL_ERROR,
+    INVALID_PARAMS, MAX_LINE_BYTES, SERVER_BUSY,
+};
+use crate::permission::{
+    self, PendingPermission, PermissionDecision, PermissionState, MAX_PERMISSION_LINE_BYTES, PERMISSION_TIMEOUT,
 };
 use crate::server::{truncate, Connection, Step};
 use crate::{EXIT_OK, EXIT_PEER};
 use serde_json::Value;
-use std::{collections::HashMap, future::Future, pin::Pin, rc::Rc, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    future::Future,
+    pin::Pin,
+    rc::Rc,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{mpsc, watch, Semaphore};
 use tokio::task::{JoinSet, LocalSet};
@@ -28,17 +39,51 @@ impl Default for Limits {
     }
 }
 
-pub type Reply = Pin<Box<dyn Future<Output = Result<Value, ()>>>>;
+pub type Reply = Pin<Box<dyn Future<Output = Result<Value, HandlerError>>>>;
 pub type AsyncHandler = Rc<dyn Fn(Option<Value>, Ctx) -> Reply>;
+
+/// A handler failure that keeps the JSON-RPC error code instead of collapsing every case to -32603.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HandlerError {
+    Internal,
+    InvalidParams,
+    ServerBusy,
+}
+
+impl HandlerError {
+    pub fn code(self) -> i64 {
+        match self {
+            Self::Internal => INTERNAL_ERROR,
+            Self::InvalidParams => INVALID_PARAMS,
+            Self::ServerBusy => SERVER_BUSY,
+        }
+    }
+
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::Internal => "Internal error",
+            Self::InvalidParams => "Invalid params",
+            Self::ServerBusy => "Server busy",
+        }
+    }
+}
+
+impl From<()> for HandlerError {
+    fn from((): ()) -> Self {
+        Self::Internal
+    }
+}
 
 /// The output went away or the request was cancelled; the handler should wind down.
 #[derive(Debug, PartialEq)]
 pub struct Stopped;
 
-/// What a running request may do: stream notifications and watch for its cancellation.
+/// What a running request may do: stream notifications, ask for one simulation-only approval and
+/// watch for its cancellation.
 pub struct Ctx {
     out: mpsc::Sender<String>,
     cancel: watch::Receiver<bool>,
+    permissions: Rc<PermissionState>,
 }
 impl Ctx {
     pub fn is_cancelled(&self) -> bool {
@@ -48,17 +93,80 @@ impl Ctx {
     pub async fn cancelled(&self) {
         let _ = self.cancel.clone().wait_for(|c| *c).await;
     }
-    /// Delivered in order, or Err. Once cancelled nothing more is sent, even if it was waiting for room.
-    /// Updates already in the output queue when the cancel arrives (at most `out_queue`) still go out;
-    /// the app drops late updates for a cancelled prompt (GUARD #14 LOW-2, ADR §4.3).
-    pub async fn notify(&self, method: &str, params: &Value) -> Result<(), Stopped> {
+
+    async fn send_text(&self, text: String) -> Result<(), Stopped> {
         if self.is_cancelled() {
             return Err(Stopped);
         }
         tokio::select! {
             biased;
             _ = self.cancelled() => Err(Stopped),
-            r = self.out.send(encode_notification(method, params)) => r.map_err(|_| Stopped),
+            r = self.out.send(text) => r.map_err(|_| Stopped),
+        }
+    }
+
+    /// Delivered in order, or Err. Once cancelled nothing more is sent, even if it was waiting for room.
+    /// Updates already in the output queue when the cancel arrives (at most `out_queue`) still go out;
+    /// the app drops late updates for a cancelled prompt (GUARD #14 LOW-2, ADR §4.3).
+    pub async fn notify(&self, method: &str, params: &Value) -> Result<(), Stopped> {
+        self.send_text(encode_notification(method, params)).await
+    }
+
+    /// Send one `session/request_permission` and wait for its JSON-RPC response. The reader keeps
+    /// routing cancel/EOF/responses while this waits; no polling.
+    pub async fn request_permission(
+        &self,
+        session: &str,
+        turn: u64,
+        call_id: &str,
+        params: &Value,
+    ) -> PermissionDecision {
+        self.request_permission_for(session, turn, call_id, params, PERMISSION_TIMEOUT).await
+    }
+
+    /// The 600 s production wait, with an explicit deadline for unit tests.
+    async fn request_permission_for(
+        &self,
+        session: &str,
+        turn: u64,
+        call_id: &str,
+        params: &Value,
+        timeout: Duration,
+    ) -> PermissionDecision {
+        let deadline = Instant::now() + timeout;
+        let hash = params
+            .get("toolCall")
+            .and_then(|tool| tool.get("contentHash"))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let Ok(pending) = self.permissions.begin(session, turn, call_id, hash, &permission::OPTIONS, deadline) else {
+            return PermissionDecision::Invalid;
+        };
+        let PendingPermission { id, options, reply } = pending;
+        let line = encode_request(&Value::String(id.clone()), "session/request_permission", params);
+        if line.len().saturating_sub(1) > MAX_PERMISSION_LINE_BYTES {
+            self.permissions.cancel(&id);
+            return PermissionDecision::Invalid;
+        }
+        if self.send_text(line).await.is_err() {
+            self.permissions.cancel(&id);
+            return PermissionDecision::Cancelled;
+        }
+        tokio::select! {
+            biased;
+            _ = self.cancelled() => {
+                self.permissions.cancel(&id);
+                PermissionDecision::Cancelled
+            }
+            reply = reply => match reply {
+                Ok(reply) => permission::decide(&options, reply),
+                Err(_) => PermissionDecision::Invalid,
+            },
+            _ = tokio::time::sleep(timeout) => {
+                self.permissions.cancel(&id);
+                PermissionDecision::Timeout
+            }
         }
     }
 }
@@ -94,6 +202,7 @@ impl Engine {
         let (tx, rx) = mpsc::channel::<String>(self.limits.out_queue);
         let mut writer = tokio::task::spawn_local(write_out(rx, output, diag));
         let gate = Arc::new(Semaphore::new(self.limits.in_flight));
+        let permissions = PermissionState::new();
         // Keyed by sessionId; requests without one (None) are reached only by shutdown, never by a cancel.
         let mut tokens: HashMap<Option<String>, Vec<watch::Sender<bool>>> = HashMap::new();
         let mut tasks = JoinSet::new();
@@ -133,6 +242,17 @@ impl Engine {
                         break EXIT_OK;
                     }
                 }
+                Step::Response { id, result } => {
+                    if !permissions.deliver(&id, result) {
+                        diag("permission response ignored");
+                    }
+                }
+                Step::Invalid { id, text } => {
+                    permissions.invalidate(&id);
+                    if tx.send(text).await.is_err() {
+                        break EXIT_OK;
+                    }
+                }
                 Step::Cancel(session) => {
                     for t in tokens.get(&Some(session)).into_iter().flatten() {
                         let _ = t.send(true);
@@ -157,13 +277,14 @@ impl Engine {
                     tokens.entry(session.map(str::to_owned)).or_default().push(fire);
                     let handler = self.handlers[&method].clone();
                     let out = tx.clone();
+                    let permissions = permissions.clone();
                     tasks.spawn_local(async move {
-                        let ctx = Ctx { out: out.clone(), cancel };
+                        let ctx = Ctx { out: out.clone(), cancel, permissions };
                         let text = match handler(params, ctx).await {
                             Ok(v) => encode_result(&id, &v),
-                            Err(()) => {
+                            Err(error) => {
                                 diag(&format!("handler failed: {}", truncate(&method, 64)));
-                                encode_error(&id, INTERNAL_ERROR, "Internal error")
+                                encode_error(&id, error.code(), error.message())
                             }
                         };
                         let _ = out.send(text).await; // Err: the writer is gone, which is the exit path already.
@@ -177,6 +298,7 @@ impl Engine {
         for t in tokens.values().flatten() {
             let _ = t.send(true);
         }
+        permissions.cancel_all();
         let grace = self.limits.shutdown_grace;
         if tokio::time::timeout(grace, async { while tasks.join_next().await.is_some() {} }).await.is_err() {
             diag("shutdown: requests ignored cancel; stopped");
@@ -248,4 +370,24 @@ async fn write_out<W: AsyncWrite + Unpin>(mut rx: mpsc::Receiver<String>, mut ou
         }
     }
     out.flush().await.map_or_else(fail, |_| EXIT_OK)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn permission_timeout_clears_the_pending_slot() {
+        let (tx, mut rx) = mpsc::channel(8);
+        let (_fire, cancel) = watch::channel(false);
+        let permissions = PermissionState::new();
+        let ctx = Ctx { out: tx, cancel, permissions: permissions.clone() };
+        let params = json!({"sessionId":"s","toolCall":{"toolCallId":"c"},"options":[]});
+        let (decision, line) =
+            tokio::join!(ctx.request_permission_for("s", 1, "c", &params, Duration::from_millis(20)), rx.recv());
+        assert_eq!(decision, PermissionDecision::Timeout);
+        assert!(line.unwrap().contains("session/request_permission"));
+        assert_eq!(permissions.pending_count(), 0);
+    }
 }
