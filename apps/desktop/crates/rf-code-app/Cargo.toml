@@ -15,6 +15,9 @@ path = "src/main.rs"
 # Development only: `--seed-messages N` fills the list with synthetic messages for the 1,000-message
 # memory/scroll measurement. Off in every normal build.
 dev-seed = []
+# Development only (G2-N): counts drawn frames and times each turn, printed to stderr, for the FPS
+# measurement of the seeded scroll and the [g2:load] stream. No new dependency; off by default.
+dev-frames = []
 
 [dependencies]
 gpui.workspace = true

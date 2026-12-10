@@ -5,6 +5,7 @@
 //! task that blocks on the generation's `EventReceiver` and wakes the foreground only when an event
 //! exists (no polling, no timer).
 
+use std::borrow::Cow;
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
@@ -18,15 +19,15 @@ use rf_code_state::{
 };
 
 use crate::a11y::DisabledButton;
+use crate::batch;
 use crate::bridge::{Bridge, SpawnReply};
 use crate::composer_view::{ComposerInput, Edited};
 use crate::keys::{self, ButtonKey, EscapeAction, ReturnAction};
+use crate::rows::Rows;
 
 actions!(rf_code, [Quit, CloseWindow, Submit, NewLine, Escape, FocusNext, FocusPrev]);
 
 pub const APP_NAME: &str = "RF Code";
-/// Engine events handled per foreground wake-up, so a fast stream renders in batches.
-const EVENT_BATCH: usize = 64;
 /// Termination-only wait for the worker (shutdown grace 1.5 s + hard limit 2 s, ATLAS G1-B).
 const QUIT_WAIT: Duration = Duration::from_secs(4);
 
@@ -47,10 +48,13 @@ pub struct AppView {
     state: AppState,
     bridge: Bridge,
     list: ListState,
-    list_len: usize,
+    /// List rows: messages cut into ≤2 KiB pieces so only visible text is laid out (G2-N).
+    rows: Rows,
     /// The approval that already received first focus (deny-first, once per request).
     focused_approval: Option<RequestId>,
     close: Close,
+    #[cfg(feature = "dev-frames")]
+    frames: crate::frames::Frames,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -94,8 +98,9 @@ impl AppView {
             .unwrap_or(true)
         });
 
-        let count = seed.messages().len();
-        let list = ListState::new(count, ListAlignment::Top, px(400.));
+        let mut rows = Rows::default();
+        rows.sync(seed.messages().len(), |i| message_text(&seed.messages()[i]));
+        let list = ListState::new(rows.len(), ListAlignment::Top, px(400.));
         list.set_follow_mode(gpui::FollowMode::Tail);
         window.focus(&composer.focus_handle(cx), cx);
 
@@ -107,9 +112,11 @@ impl AppView {
             state: seed,
             bridge,
             list,
-            list_len: count,
+            rows,
             focused_approval: None,
             close: Close::Open,
+            #[cfg(feature = "dev-frames")]
+            frames: crate::frames::Frames::new(),
             _subscriptions: subscriptions,
         };
         this.apply(start, window, cx);
@@ -145,7 +152,11 @@ impl AppView {
     }
 
     /// Deliver one generation's events. Each wait is a blocking `recv` on a background-executor
-    /// thread; the foreground task sleeps until it returns.
+    /// thread; the foreground task sleeps until it returns. Everything already queued is taken in
+    /// the same wake (bounded by `batch::DRAIN_BUDGET`/`DRAIN_MAX`) and consecutive chunks are
+    /// merged, so the growing message is remeasured once per batch (G2-N). While the foreground
+    /// applies a batch, the next events wait in the bounded client queue, whose backpressure
+    /// reaches the engine instead of failing the run.
     fn pump(
         &mut self,
         generation: rf_code_state::Generation,
@@ -165,16 +176,12 @@ impl AppView {
             loop {
                 let (back, batch) = background
                     .spawn(async move {
-                        let mut batch = Vec::new();
-                        if let Some(first) = events.recv() {
-                            batch.push(first);
-                            while batch.len() < EVENT_BATCH {
-                                match events.try_recv() {
-                                    Ok(input) => batch.push(input),
-                                    Err(_) => break,
-                                }
+                        let batch = match events.recv() {
+                            Some(first) => {
+                                batch::collect(first, || events.try_recv().ok(), batch::DRAIN_BUDGET, batch::DRAIN_MAX)
                             }
-                        }
+                            None => Vec::new(),
+                        };
                         (events, batch)
                     })
                     .await;
@@ -192,14 +199,28 @@ impl AppView {
 
     /// List bookkeeping and deny-first focus after any state change.
     fn after_change(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let n = self.state.messages().len();
-        if n > self.list_len {
-            self.list.splice(self.list_len..self.list_len, n - self.list_len);
-        } else if n > 0 {
-            // Streaming grows the last message in place.
-            self.list.remeasure_items(n - 1..n);
+        let messages = self.state.messages();
+        if let Some(edit) = self.rows.sync(messages.len(), |i| message_text(&messages[i])) {
+            // Streaming grows the last row in place (remeasure keeps the scroll offset); full rows
+            // and new messages are appended, which keeps a tail-anchored list at the end.
+            if let Some(ix) = edit.remeasure {
+                self.list.remeasure_items(ix..ix + 1);
+            }
+            self.list.splice(edit.insert_at..edit.old_len, edit.new_len - edit.insert_at);
         }
-        self.list_len = n;
+        #[cfg(feature = "dev-frames")]
+        {
+            if matches!(self.state.messages().last(), Some(Message::Agent { .. })) {
+                self.frames.chunk();
+            }
+            if !matches!(self.state.phase(), EnginePhase::Streaming(_)) {
+                let agent_bytes = self.state.messages().iter().rev().find_map(|m| match m {
+                    Message::Agent { text, .. } => Some(text.len()),
+                    _ => None,
+                });
+                self.frames.turn_ended(agent_bytes.unwrap_or(0));
+            }
+        }
 
         let pending = self.state.pending_approval().map(|p| p.request_id.clone());
         match (&pending, &self.focused_approval) {
@@ -264,6 +285,8 @@ impl AppView {
         let sent = commands.iter().any(|c| matches!(c, Command::Prompt { .. }));
         self.run(commands, window, cx);
         if sent {
+            #[cfg(feature = "dev-frames")]
+            self.frames.turn_started();
             self.composer.update(cx, |c, cx| c.clear(window, cx));
             self.list.scroll_to_end();
         }
@@ -387,28 +410,44 @@ impl AppView {
     }
 
     fn render_message(&mut self, ix: usize, _: &mut Window, _: &mut Context<Self>) -> gpui::AnyElement {
-        let count = self.state.messages().len();
-        let Some(message) = self.state.messages().get(ix) else { return div().into_any_element() };
-        let (who, text, color) = match message {
-            Message::User { text, .. } => ("You", text.clone(), rgb(0xe8e8e8)),
-            Message::Agent { text, .. } => ("RF Code", text.clone(), rgb(0xe8e8e8)),
-            Message::Notice(n) => ("Notice", notice_text(n), rgb(0xd9b36c)),
+        let Some(row) = self.rows.get(ix) else { return div().into_any_element() };
+        let Some(message) = self.state.messages().get(row.msg) else { return div().into_any_element() };
+        let (who, color) = match message {
+            Message::User { .. } => ("You", rgb(0xe8e8e8)),
+            Message::Agent { .. } => ("RF Code", rgb(0xe8e8e8)),
+            Message::Notice(_) => ("Notice", rgb(0xd9b36c)),
         };
-        let body: SharedString = if text.is_empty() { "…".into() } else { text.into() };
-        div()
+        let text = message_text(message);
+        // Only this row's slice is copied and shaped, never the whole message.
+        let slice = text.get(row.start..row.end).unwrap_or_default();
+        let body: SharedString = if text.is_empty() { "…".into() } else { slice.to_string().into() };
+        let first = row.start == 0;
+        let label = if first { format!("{who}: {body}") } else { body.to_string() };
+        let item = div()
             .id(("message", ix))
             .role(Role::ListItem)
-            .aria_label(SharedString::from(format!("{who}: {body}")))
+            .aria_label(SharedString::from(label))
             .aria_position_in_set(ix + 1)
-            .aria_size_of_set(count)
+            .aria_size_of_set(self.rows.len())
             .w_full()
             .px_3()
-            .py_1p5()
             .flex()
-            .flex_col()
-            .child(div().text_size(px(11.)).text_color(rgb(0x9a9a9a)).child(who))
-            .child(div().w_full().text_color(color).child(body))
-            .into_any_element()
+            .flex_col();
+        let item = if first {
+            item.pt_1p5().child(div().text_size(px(11.)).text_color(rgb(0x9a9a9a)).child(who))
+        } else {
+            item
+        };
+        let item = if self.rows.is_last_of_message(ix) { item.pb_1p5() } else { item };
+        item.child(div().w_full().text_color(color).child(body)).into_any_element()
+    }
+}
+
+/// A message's full text; borrowed for user and agent text, so no per-frame copy of a long answer.
+fn message_text(message: &Message) -> Cow<'_, str> {
+    match message {
+        Message::User { text, .. } | Message::Agent { text, .. } => Cow::Borrowed(text),
+        Message::Notice(n) => Cow::Owned(notice_text(n)),
     }
 }
 
@@ -485,6 +524,8 @@ fn disabled_button(id: &'static str, label: &'static str) -> DisabledButton {
 
 impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(feature = "dev-frames")]
+        self.frames.frame();
         let (status, is_error) = self.status();
         let failed = matches!(self.state.phase(), EnginePhase::Failed(_)) && self.close == Close::Open;
         let can_send = self.state.can_send() && !self.ime(cx).busy();

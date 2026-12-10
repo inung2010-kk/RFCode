@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use rf_code_state::{EngineEvent, ReplyError};
 
-use crate::event::{Activity, EventSink};
+use crate::event::{Activity, EventSink, SendResult};
 use crate::pending::PendingState;
 
 enum TimerCommand {
@@ -38,7 +38,8 @@ impl Timer {
                         heap.pop();
                         if let Some(entry) = pending.remove(id) {
                             activity.bump_timer();
-                            if !sink.send(EngineEvent::Reply { op: entry.op, result: Err(ReplyError::Timeout) }) {
+                            let timeout = EngineEvent::Reply { op: entry.op, result: Err(ReplyError::Timeout) };
+                            if sink.send(timeout) == SendResult::Backlog {
                                 sink.stop(rf_code_state::EngineStop::BacklogFull);
                             }
                         }

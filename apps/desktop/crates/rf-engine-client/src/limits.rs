@@ -17,8 +17,17 @@ pub struct EngineLimits {
     /// Unsent bytes and request count in the writer. 16 MiB / 64.
     pub max_queued_write_bytes: usize,
     pub max_queued_requests: usize,
-    /// Typed events the UI may lag behind. 256 subscriptions in RFEngineKit.
+    /// Typed events the UI may lag behind. 256 in RFEngineKit; 1024 here since G2-N (CEO: stability
+    /// before memory). A ceiling, not a reservation: the queue allocates only as events arrive, so
+    /// an idle app pays nothing and a full queue of 1 KiB chunks is about 1 MiB.
     pub max_subscription_events: usize,
+    /// How long the parser (or timer) may wait for a free subscription slot before the generation
+    /// fail-closes with `BacklogFull`. A slow UI applies backpressure through the line queue, the
+    /// reader and the pipe to the engine; only a UI that stays stuck this long ends the run
+    /// (G2-N, replaces the immediate `try_send` failure). Stop and shutdown release the wait at once.
+    /// 30 s: the G2-M worst UI stall under 4×ncpu load was far below one second, and a healthy
+    /// stream must never reach it; only a UI that is truly stuck does.
+    pub event_send_timeout: Duration,
     /// How long shutdown waits for a normal stdin EOF/exit before killing the process group.
     pub shutdown_grace: Duration,
 }
@@ -34,7 +43,8 @@ impl Default for EngineLimits {
             request_timeout: Duration::from_secs(30),
             max_queued_write_bytes: 16 << 20,
             max_queued_requests: 64,
-            max_subscription_events: 256,
+            max_subscription_events: 1024,
+            event_send_timeout: Duration::from_secs(30),
             shutdown_grace: Duration::from_millis(1500),
         }
     }
@@ -55,6 +65,7 @@ mod tests {
         assert_eq!(limits.request_timeout, Duration::from_secs(30));
         assert_eq!(limits.max_queued_write_bytes, 16 << 20);
         assert_eq!(limits.max_queued_requests, 64);
-        assert_eq!(limits.max_subscription_events, 256);
+        assert_eq!(limits.max_subscription_events, 1024);
+        assert_eq!(limits.event_send_timeout, Duration::from_secs(30));
     }
 }

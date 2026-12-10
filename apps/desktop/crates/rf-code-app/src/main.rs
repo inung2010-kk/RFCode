@@ -6,10 +6,14 @@
 
 mod a11y;
 mod app_view;
+mod batch;
 mod bridge;
 mod composer;
 mod composer_view;
+#[cfg(feature = "dev-frames")]
+mod frames;
 mod keys;
+mod rows;
 
 use std::time::Instant;
 

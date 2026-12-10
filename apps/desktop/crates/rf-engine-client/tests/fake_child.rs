@@ -396,11 +396,17 @@ fn f1_full_event_channel_delivers_backlog_full_and_stops_writer() {
     }
     body.push_str("/bin/sleep 30\n");
     let script = write_script(&dir, &body);
-    let limits = EngineLimits { max_subscription_events: 2, ..EngineLimits::default() };
+    // G2-N: a full subscription first waits (backpressure); only a consumer that stays away past
+    // `event_send_timeout` fail-closes the generation.
+    let limits = EngineLimits {
+        max_subscription_events: 2,
+        event_send_timeout: Duration::from_millis(200),
+        ..EngineLimits::default()
+    };
     let mut client = EngineClient::spawn(EngineConfig::for_test(script, dir.path(), Generation(1), limits)).unwrap();
     let events = client.take_events().unwrap();
     // Do not consume while the parser is filling the channel: waiting for the child to be cleaned
-    // up proves the third event found the two slots full and fail-closed the generation.
+    // up proves the third event found the two slots full past the timeout and fail-closed.
     assert_gone(client.pid());
     for _ in 0..2 {
         match events.recv_timeout(Duration::from_secs(2)).expect("buffered event") {
@@ -415,6 +421,43 @@ fn f1_full_event_channel_delivers_backlog_full_and_stops_writer() {
     assert_gone(client.pid());
     let report = client.shutdown(Duration::from_millis(300));
     assert_eq!(report.joined_threads, 5, "{report:?}");
+}
+
+#[test]
+fn f3_shutdown_releases_a_parser_waiting_for_event_room() {
+    // G2-N: the parser now waits for room. A consumer that never reads (the UI already closing)
+    // must not turn shutdown into a 30 s wait or a hung join.
+    let dir = TempDir::new("waiting-parser");
+    let body = r#"/usr/bin/awk 'BEGIN { for(i=0;i<200;i++) printf "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"s\",\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"x\"}}}}\n" }'
+/bin/sleep 30"#;
+    let script = write_script(&dir, body);
+    let limits = EngineLimits {
+        max_subscription_events: 2,
+        event_send_timeout: Duration::from_secs(30),
+        ..EngineLimits::default()
+    };
+    let mut client = EngineClient::spawn(EngineConfig::for_test(script, dir.path(), Generation(1), limits)).unwrap();
+    let events = client.take_events().unwrap();
+    // Wait until the two slots are full: the parser is now blocked in its bounded wait.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while client.activity().parser < 3 {
+        assert!(Instant::now() < deadline, "parser never reached the full queue");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    std::thread::sleep(Duration::from_millis(100));
+    let pid = client.pid();
+    let started = Instant::now();
+    let report = client.shutdown(Duration::from_millis(300));
+    assert!(started.elapsed() < Duration::from_secs(3), "shutdown took {:?}", started.elapsed());
+    assert_eq!(report.joined_threads, 5, "{report:?}");
+    assert_gone(pid);
+    // The two queued chunks are still delivered, then the real end (not BacklogFull).
+    let mut last = None;
+    while let Ok(input) = events.recv_timeout(Duration::from_secs(1)) {
+        last = Some(input);
+    }
+    let last = last.expect("a final stop");
+    assert_ne!(stop_reason(&last), EngineStop::BacklogFull, "shutdown is not a backlog failure");
 }
 
 #[test]

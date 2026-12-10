@@ -1,7 +1,6 @@
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::mpsc::sync_channel;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -9,7 +8,7 @@ use rf_code_state::{Command, EngineEvent, EngineStop, Generation, OpId, ReplyBod
 use serde_json::json;
 
 use crate::error::ClientError;
-use crate::event::{Activity, EventReceiver, EventSink, StopState};
+use crate::event::{Activity, EventQueue, EventReceiver, EventSink, SendResult, StopState};
 use crate::framing::{FrameError, LineFramer, LineQueue, QueueError, QueueStats};
 use crate::jsonrpc::{self, Incoming, WireId};
 use crate::limits::EngineLimits;
@@ -55,7 +54,7 @@ impl EngineClient {
     pub fn spawn(config: EngineConfig) -> Result<Self, ClientError> {
         let child = spawn_child(&config)?;
         let pid = child.pid;
-        let (tx, rx) = sync_channel(config.limits.max_subscription_events);
+        let events = EventQueue::new(config.limits.max_subscription_events);
         let lines = Arc::new(LineQueue::new(config.limits.max_queued_lines, config.limits.max_queued_bytes));
         let writer = Arc::new(WriteQueue::new(config.limits.max_queued_write_bytes, config.limits.max_queued_requests));
         let pending = Arc::new(PendingState::new());
@@ -65,7 +64,15 @@ impl EngineClient {
         let activity = Arc::new(Activity::default());
         let stop = Arc::new(StopState::default());
         let cleanup = GroupCleanup::new(pid);
-        let sink = EventSink::new(config.generation, tx, stop.clone(), writer.clone(), lines.clone(), cleanup.clone());
+        let sink = EventSink::new(
+            config.generation,
+            events.clone(),
+            config.limits.event_send_timeout,
+            stop.clone(),
+            writer.clone(),
+            lines.clone(),
+            cleanup.clone(),
+        );
         let supervisor =
             start_supervisor(child.child, exit.clone(), cleanup.clone(), parser_done.clone(), sink.clone());
         let writer_thread = spawn_writer(child.stdin, writer.clone(), sink.clone(), activity.clone());
@@ -106,7 +113,7 @@ impl EngineClient {
             reader_thread: Some(reader_thread),
             parser_thread: Some(parser_thread),
             supervisor: Some(supervisor),
-            events: Some(EventReceiver::new(rx, config.generation, stop)),
+            events: Some(EventReceiver::new(events, config.generation, stop)),
             report: None,
         })
     }
@@ -224,6 +231,9 @@ impl EngineClient {
             return report.clone();
         }
         let started = Instant::now();
+        // A parser waiting for event room must not hold the joins below: from here a full
+        // subscription ends delivery instead of waiting (G2-N backpressure).
+        self.sink.begin_shutdown();
         self.writer.finish();
         let deadline = started + timeout;
         let exited = self.exit.wait_until(deadline);
@@ -418,9 +428,7 @@ fn spawn_parser(
                     Incoming::Response { id: WireId::Int(id), result } => {
                         if let Some(entry) = u64::try_from(id).ok().and_then(|id| pending.remove(id)) {
                             let reply = reply_for(entry.kind, result);
-                            if !sink.send(EngineEvent::Reply { op: entry.op, result: reply }) {
-                                sink.stop(EngineStop::BacklogFull);
-                                lines.close();
+                            if !deliver(&sink, &lines, EngineEvent::Reply { op: entry.op, result: reply }) {
                                 return;
                             }
                         }
@@ -428,13 +436,12 @@ fn spawn_parser(
                     Incoming::Response { id: WireId::Str(_), .. } => {}
                     Incoming::Error { id: Some(WireId::Int(id)), code, message } => {
                         if let Some(entry) = u64::try_from(id).ok().and_then(|id| pending.remove(id))
-                            && !sink.send(EngineEvent::Reply {
-                                op: entry.op,
-                                result: Err(ReplyError::Remote { code, message }),
-                            })
+                            && !deliver(
+                                &sink,
+                                &lines,
+                                EngineEvent::Reply { op: entry.op, result: Err(ReplyError::Remote { code, message }) },
+                            )
                         {
-                            sink.stop(EngineStop::BacklogFull);
-                            lines.close();
                             return;
                         }
                     }
@@ -442,18 +449,14 @@ fn spawn_parser(
                     Incoming::Notification { method, params } => {
                         if method == "session/update"
                             && let Some((session_id, text)) = jsonrpc::chunk_from_params(params.as_deref())
-                            && !sink.send(EngineEvent::AgentChunk { session_id, text })
+                            && !deliver(&sink, &lines, EngineEvent::AgentChunk { session_id, text })
                         {
-                            sink.stop(EngineStop::BacklogFull);
-                            lines.close();
                             return;
                         }
                         if method == "_rf/connection"
                             && let Some(status) = jsonrpc::status_from_params(params.as_deref())
-                            && !sink.send(EngineEvent::Connection(status))
+                            && !deliver(&sink, &lines, EngineEvent::Connection(status))
                         {
-                            sink.stop(EngineStop::BacklogFull);
-                            lines.close();
                             return;
                         }
                     }
@@ -462,9 +465,7 @@ fn spawn_parser(
                             id.to_request_id(),
                             params.unwrap_or_else(|| "{}".to_owned()),
                         );
-                        if !sink.send(EngineEvent::PermissionRequested(approval)) {
-                            sink.stop(EngineStop::BacklogFull);
-                            lines.close();
+                        if !deliver(&sink, &lines, EngineEvent::PermissionRequested(approval)) {
                             return;
                         }
                     }
@@ -493,6 +494,23 @@ fn spawn_parser(
         .expect("failed to start parser thread")
 }
 
+/// Hand one event to the UI, waiting for room (bounded). `false` ends the parser: a timeout or a
+/// gone consumer fail-closes with `BacklogFull`; an already ending generation keeps its reason.
+fn deliver(sink: &EventSink, lines: &LineQueue, event: EngineEvent) -> bool {
+    match sink.send(event) {
+        SendResult::Sent => true,
+        SendResult::Backlog => {
+            sink.stop(EngineStop::BacklogFull);
+            lines.close();
+            false
+        }
+        SendResult::Ended => {
+            lines.close();
+            false
+        }
+    }
+}
+
 fn reply_for(kind: PendingKind, result: serde_json::Value) -> Result<ReplyBody, ReplyError> {
     match kind {
         PendingKind::Initialize => {
@@ -518,14 +536,13 @@ fn reply_for(kind: PendingKind, result: serde_json::Value) -> Result<ReplyBody, 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::mpsc::sync_channel;
 
     fn queues(bytes: usize, jobs: usize) -> (Arc<WriteQueue>, Arc<EventSink>) {
-        let (tx, _rx) = sync_channel(2);
         let writer = Arc::new(WriteQueue::new(bytes, jobs));
         let sink = EventSink::new(
             Generation(1),
-            tx,
+            EventQueue::new(2),
+            Duration::from_millis(50),
             Arc::new(StopState::default()),
             writer.clone(),
             Arc::new(LineQueue::new(2, 64)),
