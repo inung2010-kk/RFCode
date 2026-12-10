@@ -144,6 +144,18 @@ fn session_new_is_one_slot_with_strict_cwd_validation() {
 }
 
 #[test]
+fn prompt_session_id_shape_errors_are_invalid_params() {
+    let mut p = Proc::new("ids");
+    p.init();
+    p.new_session();
+    for session in [json!(""), json!("a".repeat(129)), json!("unknown")] {
+        let reply =
+            p.request("session/prompt", json!({"sessionId": session, "prompt":[{"type":"text","text":"[g2:stream]"}]}));
+        assert_eq!(reply["error"]["code"], -32602, "{session}: {reply}");
+    }
+}
+
+#[test]
 fn stream_roundtrip_is_text_then_end_turn() {
     let mut p = Proc::new("stream");
     p.init();

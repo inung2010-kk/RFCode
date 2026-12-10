@@ -64,6 +64,14 @@ fn text_chunk(t: &str) -> String {
 fn finish(r: &str) -> String {
     format!("data: {}\n\n", json!({"choices":[{"index":0,"delta":{},"finish_reason":r}]}))
 }
+fn tool_call(index: usize, id: &str, name: &str, args: &str) -> String {
+    format!(
+        "data: {}\n\n",
+        json!({"choices":[{"index":0,"delta":{"tool_calls":[{
+            "index":index,"id":id,"function":{"name":name,"arguments":args}
+        }]}}]})
+    )
+}
 fn prompt(id: u64, text: &str) -> String {
     json!({"jsonrpc":"2.0","id":id,"method":"session/prompt",
            "params":{"sessionId":"s1","prompt":[{"type":"text","text":text}]}})
@@ -219,6 +227,56 @@ async fn provider_text_never_reaches_the_app() {
         want["sessionId"] = json!("s1");
         let error = got.iter().find(|v| v["method"] == "_rf/error").expect("an _rf/error");
         assert_eq!(error["params"], want, "case {i}");
+    }
+}
+
+/// G2E-M2 (MT7): a real-provider build must fail a ToolCall closed, with no approval request.
+#[cfg(not(feature = "test-provider"))]
+#[tokio::test(flavor = "current_thread")]
+async fn a_real_provider_tool_call_fails_closed_without_permission() {
+    let sse =
+        [text_chunk("x"), tool_call(0, "call_1", "write_file", "{}"), finish("tool_calls"), "data: [DONE]\n\n".into()]
+            .concat();
+    let got = json_of(
+        &local(talk(Some(fake(Reply::Sse { bytes: sse.into_bytes(), piece: 7 })), &[prompt(1, "x")], None)).await,
+    );
+    assert!(!got.iter().any(|v| v["method"] == "session/request_permission"), "{got:?}");
+    assert!(
+        got.iter().any(|v| v["method"] == "_rf/error" && v["params"]["code"] == "tool_execution_unavailable"),
+        "{got:?}"
+    );
+    assert_eq!(got.last().unwrap()["error"]["code"], -32603, "{got:?}");
+}
+
+/// G2E-M2 (MT8/MT9 + call id/args): a synthetic approval is only reachable for exactly one
+/// complete call that ends with `tool_calls` and a valid, duplicate-free JSON object.
+#[cfg(feature = "test-provider")]
+#[tokio::test(flavor = "current_thread")]
+async fn malformed_or_multiple_tool_calls_never_emit_a_permission_request() {
+    let done = "data: [DONE]\n\n";
+    let cases = [
+        (
+            "two calls",
+            [tool_call(0, "a", "write", "{}"), tool_call(1, "b", "write", "{}"), finish("tool_calls"), done.into()]
+                .concat(),
+        ),
+        ("finish stop", [tool_call(0, "a", "write", "{}"), finish("stop"), done.into()].concat()),
+        ("empty call id", [tool_call(0, "", "write", "{}"), finish("tool_calls"), done.into()].concat()),
+        (
+            "duplicate args key",
+            [tool_call(0, "a", "write", r#"{"path":"a","path":"b"}"#), finish("tool_calls"), done.into()].concat(),
+        ),
+    ];
+    for (label, sse) in cases {
+        let got = json_of(
+            &local(talk(Some(fake(Reply::Sse { bytes: sse.into_bytes(), piece: 9 })), &[prompt(1, "x")], None)).await,
+        );
+        assert!(!got.iter().any(|v| v["method"] == "session/request_permission"), "{label}: {got:?}");
+        assert!(
+            got.iter().any(|v| v["method"] == "_rf/error" && v["params"]["code"] == "tool_execution_unavailable"),
+            "{label}: {got:?}"
+        );
+        assert_eq!(got.last().unwrap()["error"]["code"], -32603, "{label}: {got:?}");
     }
 }
 

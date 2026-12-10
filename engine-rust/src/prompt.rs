@@ -62,7 +62,9 @@ async fn run(
     ctx: Ctx,
 ) -> Result<Value, HandlerError> {
     let Some((session, text)) = parse(params) else {
-        return fail(&ctx, Value::Null, json!({"code": "invalid_params"})).await;
+        // ARCH §2: an unknown, empty or >128-byte sessionId and a malformed prompt are -32602.
+        let _ = ctx.notify("_rf/error", &json!({"code": "invalid_params"})).await;
+        return Err(HandlerError::InvalidParams);
     };
     let _guard = match &sessions {
         Some(sessions) => Some(sessions.begin_prompt(&session)?),
@@ -170,19 +172,20 @@ async fn finish_tools(
     let Some(call) = tools.one_complete() else {
         return tool_failure(ctx, session_value, "tool_execution_unavailable").await;
     };
-    let Some(call_id) = call.id else {
+    let Some(call_id) = call.id.filter(|id| !id.is_empty()) else {
         return tool_failure(ctx, session_value, "tool_execution_unavailable").await;
     };
-    let Some(name) = call.name else {
-        return tool_failure(ctx, session_value, "tool_execution_unavailable").await;
-    };
-    if name.is_empty() {
+    if !call.name.as_deref().is_some_and(|name| !name.is_empty()) {
         return tool_failure(ctx, session_value, "tool_execution_unavailable").await;
     }
-    let Ok(args) = serde_json::from_str::<Value>(&call.args) else {
+    // Reject duplicate JSON keys after unescaping as well as shape/size problems (ARCH §3.1).
+    let Ok(args) = crate::jsonrpc::parse_strict_value(&call.args) else {
         return tool_failure(ctx, session_value, "tool_execution_unavailable").await;
     };
-    if !args.is_object() || args.to_string().len() > MAX_SYNTHETIC_ARGS_BYTES {
+    if !args.is_object()
+        || call.args.len() > MAX_SYNTHETIC_ARGS_BYTES
+        || args.to_string().len() > MAX_SYNTHETIC_ARGS_BYTES
+    {
         return tool_failure(ctx, session_value, "tool_execution_unavailable").await;
     }
     let params = permission::request_params(session, &call_id, &args);
@@ -206,6 +209,10 @@ async fn finish_tools(
         PermissionDecision::Invalid => {
             let _ =
                 ctx.notify("_rf/error", &json!({"sessionId": session, "code": "permission_invalid_response"})).await;
+            Err(HandlerError::Internal)
+        }
+        PermissionDecision::Unavailable => {
+            let _ = ctx.notify("_rf/error", &json!({"sessionId": session, "code": "permission_unavailable"})).await;
             Err(HandlerError::Internal)
         }
     }
@@ -334,6 +341,18 @@ mod tests {
         tools.push(0, Some("g2_demo_1".into()), Some("write".into()), "{\"a\":1}".into()).unwrap();
         tools.push(0, None, None, "}".into()).unwrap();
         assert_eq!(tools.one_complete().unwrap().args, "{\"a\":1}}".to_owned());
+    }
+
+    #[cfg(feature = "test-provider")]
+    #[test]
+    fn one_complete_requires_exactly_one_call() {
+        let mut tools = ToolCalls::default();
+        tools.push(0, Some("a".into()), Some("x".into()), "{}".into()).unwrap();
+        tools.push(1, Some("b".into()), Some("y".into()), "{}".into()).unwrap();
+        assert!(tools.one_complete().is_none());
+        let mut single = ToolCalls::default();
+        single.push(0, Some("a".into()), Some("x".into()), "{}".into()).unwrap();
+        assert!(single.one_complete().is_some());
     }
 
     #[test]

@@ -141,33 +141,54 @@ impl Ctx {
             .unwrap_or_default()
             .to_owned();
         let Ok(pending) = self.permissions.begin(session, turn, call_id, hash, &permission::OPTIONS, deadline) else {
-            return PermissionDecision::Invalid;
+            return PermissionDecision::Unavailable;
         };
         let PendingPermission { id, options, reply } = pending;
         let line = encode_request(&Value::String(id.clone()), "session/request_permission", params);
         if line.len().saturating_sub(1) > MAX_PERMISSION_LINE_BYTES {
             self.permissions.cancel(&id);
-            return PermissionDecision::Invalid;
+            return PermissionDecision::Unavailable;
         }
         if self.send_text(line).await.is_err() {
             self.permissions.cancel(&id);
             return PermissionDecision::Cancelled;
         }
-        tokio::select! {
+        // G2E-H1: a cancel or deadline that becomes ready in the same poll as the reply wins. The
+        // reply branch rechecks both before accepting anything (ARCH §3.2 fail-closed).
+        let decision = tokio::select! {
             biased;
             _ = self.cancelled() => {
                 self.permissions.cancel(&id);
                 PermissionDecision::Cancelled
             }
-            reply = reply => match reply {
-                Ok(reply) => permission::decide(&options, reply),
-                Err(_) => PermissionDecision::Invalid,
-            },
-            _ = tokio::time::sleep(timeout) => {
+            _ = tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)) => {
                 self.permissions.cancel(&id);
                 PermissionDecision::Timeout
             }
+            reply = reply => {
+                if self.is_cancelled() {
+                    PermissionDecision::Cancelled
+                } else if Instant::now() >= deadline {
+                    PermissionDecision::Timeout
+                } else {
+                    match reply {
+                        Ok(reply) => permission::decide(&options, reply),
+                        Err(_) => PermissionDecision::Invalid,
+                    }
+                }
+            }
+        };
+        // A synthetic follow-up event may only follow an allow that is still inside its deadline
+        // and not cancelled; recheck once more on the way out of the wait.
+        if decision == PermissionDecision::Allowed {
+            if self.is_cancelled() {
+                return PermissionDecision::Cancelled;
+            }
+            if Instant::now() >= deadline {
+                return PermissionDecision::Timeout;
+            }
         }
+        decision
     }
 }
 
@@ -209,6 +230,8 @@ impl Engine {
         let mut writer_code = None;
         // LOW-5: one stderr line per burst of refusals, plus a count when a slot is taken again.
         let mut refused: u64 = 0;
+        // G2E-L1: ignored permission responses get at most one line per burst plus a count.
+        let mut ignored: u64 = 0;
         let mut line = Vec::new();
         let read_code = loop {
             while tasks.try_join_next().is_some() {}
@@ -244,7 +267,10 @@ impl Engine {
                 }
                 Step::Response { id, result } => {
                     if !permissions.deliver(&id, result) {
-                        diag("permission response ignored");
+                        ignored += 1;
+                        if ignored == 1 {
+                            diag("permission response ignored");
+                        }
                     }
                 }
                 Step::Invalid { id, text } => {
@@ -272,6 +298,7 @@ impl Engine {
                         continue;
                     };
                     report_refused(&mut refused, diag);
+                    report_ignored(&mut ignored, diag);
                     let session = params.as_ref().and_then(|p| p.get("sessionId")).and_then(Value::as_str);
                     let (fire, cancel) = watch::channel(false);
                     tokens.entry(session.map(str::to_owned)).or_default().push(fire);
@@ -294,6 +321,7 @@ impl Engine {
             }
         };
         report_refused(&mut refused, diag);
+        report_ignored(&mut ignored, diag);
         // Shutdown (ADR §4.2 I3): no new requests, cancel the running ones, give them the grace period.
         for t in tokens.values().flatten() {
             let _ = t.send(true);
@@ -329,6 +357,13 @@ fn report_refused(refused: &mut u64, diag: fn(&str)) {
         diag(&format!("in-flight limit: {refused} requests refused", refused = *refused));
     }
     *refused = 0;
+}
+
+fn report_ignored(ignored: &mut u64, diag: fn(&str)) {
+    if *ignored > 1 {
+        diag(&format!("permission responses ignored: {ignored} total", ignored = *ignored));
+    }
+    *ignored = 0;
 }
 
 async fn read_line<R: AsyncBufRead + Unpin>(r: &mut R, line: &mut Vec<u8>) -> std::io::Result<ReadLine> {
@@ -389,5 +424,64 @@ mod tests {
         assert_eq!(decision, PermissionDecision::Timeout);
         assert!(line.unwrap().contains("session/request_permission"));
         assert_eq!(permissions.pending_count(), 0);
+    }
+
+    /// G2E-H1: an allow-once delivered after the deadline is never accepted, even when the reply
+    /// and the timer are ready at the same time; the prompt ends as Timeout.
+    #[tokio::test]
+    async fn a_late_allow_after_the_deadline_is_timeout_not_allowed() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let (tx, _rx) = mpsc::channel(8);
+                let (_fire, cancel) = watch::channel(false);
+                let permissions = PermissionState::new();
+                let ctx = Ctx { out: tx, cancel, permissions: permissions.clone() };
+                let params = json!({"sessionId":"s","toolCall":{"toolCallId":"c"},"options":[]});
+                let table = permissions.clone();
+                let late = tokio::task::spawn_local(async move {
+                    // Past the 15 ms deadline: the timer is already ready, so the reply is late.
+                    tokio::time::sleep(Duration::from_millis(40)).await;
+                    table.deliver(&json!("p_0"), Ok(json!({"outcome":{"outcome":"selected","optionId":"allow-once"}})))
+                });
+                let decision = ctx.request_permission_for("s", 1, "c", &params, Duration::from_millis(15)).await;
+                assert_eq!(decision, PermissionDecision::Timeout);
+                assert!(!late.await.unwrap(), "an expired deliver must be refused");
+                assert_eq!(permissions.pending_count(), 0);
+            })
+            .await;
+    }
+
+    /// G2E-L2: a local limit failure is not an app response error and leaves no pending slot.
+    #[tokio::test]
+    async fn an_oversize_request_line_is_unavailable_without_pending() {
+        let (tx, _rx) = mpsc::channel(8);
+        let (_fire, cancel) = watch::channel(false);
+        let permissions = PermissionState::new();
+        let ctx = Ctx { out: tx, cancel, permissions: permissions.clone() };
+        let params = json!({"sessionId":"s","padding": "x".repeat(MAX_PERMISSION_LINE_BYTES)});
+        let decision = ctx.request_permission_for("s", 1, "c", &params, Duration::from_secs(1)).await;
+        assert_eq!(decision, PermissionDecision::Unavailable);
+        assert_eq!(permissions.pending_count(), 0);
+    }
+
+    /// G2E-L1: a burst of ignored responses writes one first line and one count, not one per line.
+    #[test]
+    fn ignored_permission_diagnostics_are_limited_per_burst() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        fn count(_: &str) {
+            CALLS.fetch_add(1, Ordering::SeqCst);
+        }
+        let mut ignored = 0;
+        ignored += 1;
+        report_ignored(&mut ignored, count);
+        assert_eq!(CALLS.load(Ordering::SeqCst), 0);
+        for _ in 0..10 {
+            ignored += 1;
+        }
+        report_ignored(&mut ignored, count);
+        assert_eq!(CALLS.load(Ordering::SeqCst), 1);
+        report_ignored(&mut ignored, count);
+        assert_eq!(CALLS.load(Ordering::SeqCst), 1);
     }
 }

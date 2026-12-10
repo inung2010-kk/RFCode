@@ -176,6 +176,13 @@ impl<'de> Visitor<'de> for StrictVisitor {
     }
 }
 
+/// Parse one JSON value for the synthetic tool args with the same duplicate-key refusal as
+/// `parse_line` (G2E-M2, ARCH §3.1). The string length cap is checked by the caller.
+#[cfg(any(test, feature = "test-provider"))]
+pub(crate) fn parse_strict_value(text: &str) -> Result<Value, serde_json::Error> {
+    serde_json::from_str::<Strict>(text).map(|Strict(value)| value)
+}
+
 /// Ids are strings or integers. An integral float (JSON `1.0`) counts, as in the Bun engine, and is echoed as an integer.
 fn as_id(v: &Value) -> Option<Value> {
     match v {
@@ -259,4 +266,17 @@ pub fn encode_request(id: &Value, method: &str, params: &Value) -> String {
     let method = Value::from(method);
     let params = serde_json::to_string(params).unwrap_or_else(|_| "null".into());
     format!("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"method\":{method},\"params\":{params}}}\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strict_values_refuse_duplicate_keys_after_unescaping() {
+        assert_eq!(parse_strict_value(r#"{"a":1,"b":[true,null]}"#).unwrap()["a"], 1);
+        assert!(parse_strict_value(r#"{"a":1,"a":2}"#).is_err());
+        assert!(parse_strict_value(r#"{"a":1,"\u0061":2}"#).is_err());
+        assert!(parse_strict_value("[1,2]").is_ok());
+    }
 }

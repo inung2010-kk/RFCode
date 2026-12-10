@@ -31,6 +31,9 @@ pub enum PermissionDecision {
     Timeout,
     /// JSON-RPC error, malformed outcome, or an option id not offered.
     Invalid,
+    /// The local table refused a new request (one pending, the process limit, or a request line
+    /// over `MAX_PERMISSION_LINE_BYTES`). This is not an app response error.
+    Unavailable,
 }
 
 pub enum PermissionReply {
@@ -147,6 +150,10 @@ impl PermissionState {
             return false;
         }
         let Some(pending) = inner.pending.take() else { return false };
+        // G2E-H1: a late allow after the deadline is never delivered; the slot is already dropped.
+        if Instant::now() >= pending.deadline {
+            return false;
+        }
         // Keep the binding visible in the table: a response only matches the id, and the session,
         // turn, call, hash, options and deadline are the values the prompt task registered for it.
         let _binding =
@@ -229,7 +236,9 @@ pub fn digest_hex(value: &Value) -> String {
     format!("sha256:{hex}")
 }
 
-/// The fixed request params for one synthetic call.
+/// The fixed request params for one synthetic call. Debug/test builds only (G2E-L2): release
+/// must not carry the synthetic wording even if LTO settings change.
+#[cfg(any(test, feature = "test-provider"))]
 pub fn request_params(session: &str, call_id: &str, args: &Value) -> Value {
     json!({
         "sessionId": session,
@@ -311,6 +320,32 @@ mod tests {
         ));
         state.cancel(&pending.id);
         assert!(state.begin("s", 2, "c3", String::new(), &OPTIONS, Instant::now() + PERMISSION_TIMEOUT).is_ok());
+    }
+
+    #[test]
+    fn an_expired_pending_refuses_delivery_and_clears_the_slot() {
+        let state = PermissionState::new();
+        let pending =
+            state.begin("s", 1, "c", String::new(), &OPTIONS, Instant::now() + Duration::from_millis(5)).unwrap();
+        std::thread::sleep(Duration::from_millis(15));
+        assert!(
+            !state.deliver(&json!(pending.id), Ok(json!({"outcome":{"outcome":"selected","optionId":"allow-once"}})))
+        );
+        assert_eq!(state.pending_count(), 0);
+    }
+
+    #[test]
+    fn the_process_request_limit_refuses_new_requests() {
+        let state = PermissionState::new();
+        for turn in 0..MAX_PERMISSION_REQUESTS {
+            let pending =
+                state.begin("s", turn, "c", String::new(), &OPTIONS, Instant::now() + PERMISSION_TIMEOUT).unwrap();
+            state.cancel(&pending.id);
+        }
+        assert!(matches!(
+            state.begin("s", 0, "c", String::new(), &OPTIONS, Instant::now() + PERMISSION_TIMEOUT),
+            Err(PermissionUnavailable)
+        ));
     }
 
     #[test]

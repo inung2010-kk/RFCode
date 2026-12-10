@@ -8,8 +8,15 @@ ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../../../../.." && pwd)
 ENGINE="$ROOT/engine-rust"
 : "${RF_ENGINE_CARGO_HOME:?set RF_ENGINE_CARGO_HOME to an isolated Cargo home for engine-rust}"
 : "${RF_CLIENT_CARGO_HOME:?set RF_CLIENT_CARGO_HOME to an isolated Cargo home for apps/desktop}"
-ENGINE_TARGET=${RF_ENGINE_TARGET_DIR:-/tmp/forge2-g2e-engine-target}
-CLIENT_TARGET=${RF_CLIENT_TARGET_DIR:-/tmp/forge2-g2e-client-target}
+# G2E-L3: never default to a shared /tmp path. Explicit dirs are kept; implicit ones are private
+# mktemp dirs and are removed on exit.
+ENGINE_TARGET=${RF_ENGINE_TARGET_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/rf-g2e-engine.XXXXXX")}
+CLIENT_TARGET=${RF_CLIENT_TARGET_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/rf-g2e-client.XXXXXX")}
+cleanup() {
+    [ -n "${RF_ENGINE_TARGET_DIR:-}" ] || rm -rf "$ENGINE_TARGET"
+    [ -n "${RF_CLIENT_TARGET_DIR:-}" ] || rm -rf "$CLIENT_TARGET"
+}
+trap cleanup EXIT
 
 cd "$ENGINE"
 CARGO_HOME="$RF_ENGINE_CARGO_HOME" CARGO_TARGET_DIR="$ENGINE_TARGET" \
