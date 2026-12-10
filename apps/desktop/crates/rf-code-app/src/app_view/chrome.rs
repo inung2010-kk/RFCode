@@ -193,7 +193,8 @@ impl AppView {
                     .items_center()
                     .gap(theme::SP2)
                     .px(theme::SP4)
-                    .bg(chrome.bar())
+                    // No fill: the root already paints `chrome.bar()`. A second layer would stack
+                    // α0.90 twice (≈0.99) and hide the blur (G3 T7).
                     .border_b_1()
                     .border_color(chrome.divider())
                     .when(!self.sidebar_open, |d| d.pl(theme::TRAFFIC_LIGHTS_W).child(self.sidebar_toggle(cx)))
@@ -265,7 +266,7 @@ impl AppView {
             .items_center()
             .gap(theme::SP2)
             .px(theme::SP4)
-            .bg(chrome.bar())
+            // No fill: the root paints `chrome.bar()` (see the titlebar band).
             .border_t_1()
             .border_color(chrome.divider())
             .child(dot)
