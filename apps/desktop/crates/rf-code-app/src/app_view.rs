@@ -177,9 +177,13 @@ impl AppView {
                 let (back, batch) = background
                     .spawn(async move {
                         let batch = match events.recv() {
-                            Some(first) => {
-                                batch::collect(first, || events.try_recv().ok(), batch::DRAIN_BUDGET, batch::DRAIN_MAX)
-                            }
+                            Some(first) => batch::collect(
+                                first,
+                                || events.try_recv().ok(),
+                                batch::DRAIN_BUDGET,
+                                batch::DRAIN_MAX,
+                                batch::DRAIN_MAX_BYTES,
+                            ),
                             None => Vec::new(),
                         };
                         (events, batch)

@@ -4,7 +4,7 @@ use std::sync::mpsc::{RecvTimeoutError, TryRecvError};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use rf_code_state::{EngineEvent, EngineStop, Generation, Input};
+use rf_code_state::{EngineEvent, EngineStop, Generation, Input, ReplyBody, ReplyError, StopReason};
 
 use crate::framing::LineQueue;
 use crate::process::GroupCleanup;
@@ -89,6 +89,11 @@ pub enum SendResult {
 /// It replaces the std `sync_channel` because a send must wait for room with a deadline and must
 /// be released at once by `stop`, shutdown or a dropped receiver; std's `SyncSender` has no timed
 /// send. Items are allocated only as they arrive: `capacity` is a ceiling, never a reservation.
+///
+/// Two ceilings, like `LineQueue`: an event count and the payload bytes the events carry
+/// (G2N-H1). Without the byte ceiling, 1024 events of up to one 8 MiB line each could hold
+/// gigabytes while the UI lags. An empty queue always takes one event, so a single valid line up
+/// to `max_line_bytes` is never refused for being large.
 #[derive(Debug)]
 pub(crate) struct EventQueue {
     inner: Mutex<EventQueueInner>,
@@ -97,11 +102,15 @@ pub(crate) struct EventQueue {
     /// Senders wait here for room (bounded backpressure, G2-N).
     space: Condvar,
     capacity: usize,
+    max_bytes: usize,
 }
 
 #[derive(Debug, Default)]
 struct EventQueueInner {
-    items: VecDeque<Input>,
+    /// Each event with the payload bytes counted for it on entry.
+    items: VecDeque<(Input, usize)>,
+    /// Sum of the counted bytes of `items`.
+    bytes: usize,
     /// The sending side ended (`EventSink::stop` or drop): like every std sender being dropped.
     closed: bool,
     /// Shutdown started: still deliver when there is room, never wait for it.
@@ -110,12 +119,13 @@ struct EventQueueInner {
 }
 
 impl EventQueue {
-    pub(crate) fn new(capacity: usize) -> Arc<Self> {
+    pub(crate) fn new(capacity: usize, max_bytes: usize) -> Arc<Self> {
         Arc::new(Self {
             inner: Mutex::new(EventQueueInner::default()),
             ready: Condvar::new(),
             space: Condvar::new(),
             capacity,
+            max_bytes,
         })
     }
 
@@ -124,8 +134,11 @@ impl EventQueue {
     }
 
     fn send(&self, input: Input, timeout: Duration) -> SendResult {
+        let bytes = input_bytes(&input);
         let mut inner = self.lock();
-        let mut deadline: Option<Instant> = None;
+        // `Some(None)`: the timeout is too large for the clock, so wait without a deadline (only
+        // stop, shutdown or a dropped receiver can end that wait; L2: no `Instant` overflow panic).
+        let mut deadline: Option<Option<Instant>> = None;
         loop {
             if inner.closed {
                 return SendResult::Ended;
@@ -133,8 +146,11 @@ impl EventQueue {
             if inner.receiver_gone {
                 return SendResult::Backlog;
             }
-            if inner.items.len() < self.capacity {
-                inner.items.push_back(input);
+            let fits_count = inner.items.len() < self.capacity;
+            let fits_bytes = inner.items.is_empty() || inner.bytes.saturating_add(bytes) <= self.max_bytes;
+            if fits_count && fits_bytes {
+                inner.bytes = inner.bytes.saturating_add(bytes);
+                inner.items.push_back((input, bytes));
                 self.ready.notify_one();
                 return SendResult::Sent;
             }
@@ -144,7 +160,10 @@ impl EventQueue {
             // Full: wait for the consumer, but only until the deadline. The clock is read only
             // while full, so a free-flowing stream pays nothing for it.
             let now = Instant::now();
-            let until = *deadline.get_or_insert(now + timeout);
+            let Some(until) = *deadline.get_or_insert_with(|| now.checked_add(timeout)) else {
+                inner = self.space.wait(inner).expect("event queue mutex poisoned");
+                continue;
+            };
             if now >= until {
                 return SendResult::Backlog;
             }
@@ -169,6 +188,7 @@ impl EventQueue {
         let mut inner = self.lock();
         inner.receiver_gone = true;
         inner.items.clear();
+        inner.bytes = 0;
         self.space.notify_all();
     }
 
@@ -177,12 +197,16 @@ impl EventQueue {
     fn pop(&self, wait: Wait) -> Result<Option<Input>, ()> {
         let mut inner = self.lock();
         let deadline = match wait {
-            Wait::Timeout(timeout) => Some(Instant::now() + timeout),
+            // A timeout too large for the clock waits like `Forever` (L2).
+            Wait::Timeout(timeout) => Instant::now().checked_add(timeout),
             Wait::No | Wait::Forever => None,
         };
         loop {
-            if let Some(input) = inner.items.pop_front() {
-                self.space.notify_one();
+            if let Some((input, bytes)) = inner.items.pop_front() {
+                inner.bytes = inner.bytes.saturating_sub(bytes);
+                // All: one pop can free bytes for several small senders, or for the one large
+                // sender that a single notify might miss (G2N-H1, no starvation).
+                self.space.notify_all();
                 return Ok(Some(input));
             }
             if inner.closed {
@@ -198,7 +222,7 @@ impl EventQueue {
                     }
                     inner = self.ready.wait_timeout(inner, until - now).expect("event queue mutex poisoned").0;
                 }
-                (Wait::Timeout(_), None) => return Ok(None),
+                (Wait::Timeout(_), None) => inner = self.ready.wait(inner).expect("event queue mutex poisoned"),
             }
         }
     }
@@ -206,6 +230,41 @@ impl EventQueue {
     #[cfg(test)]
     fn len(&self) -> usize {
         self.lock().items.len()
+    }
+
+    #[cfg(test)]
+    fn bytes(&self) -> usize {
+        self.lock().bytes
+    }
+}
+
+/// Payload bytes an event holds on the heap, counted for the byte ceiling. Only the variable-size
+/// text is counted; the fixed part of each event is covered by the event-count ceiling.
+fn input_bytes(input: &Input) -> usize {
+    let Input::Engine { event, .. } = input else {
+        return 0;
+    };
+    let opt = |text: &Option<String>| text.as_deref().map_or(0, str::len);
+    match event {
+        EngineEvent::AgentChunk { session_id, text } => session_id.len() + text.len(),
+        EngineEvent::PermissionRequested(request) => {
+            request.session_id.len()
+                + request.raw_params.len()
+                + opt(&request.tool_call_id)
+                + opt(&request.title)
+                + opt(&request.target)
+                + opt(&request.content_hash)
+                + request.options.iter().map(|option| option.option_id.len() + option.name.len()).sum::<usize>()
+        }
+        EngineEvent::Reply { result: Err(ReplyError::Remote { message, .. }), .. } => message.len(),
+        EngineEvent::Reply { result: Ok(ReplyBody::SessionCreated { session_id }), .. } => session_id.len(),
+        EngineEvent::Reply {
+            result: Ok(ReplyBody::PromptFinished { stop_reason: StopReason::Other(text) }), ..
+        } => text.len(),
+        EngineEvent::Connection(status) => {
+            opt(&status.kind) + opt(&status.code) + opt(&status.model) + opt(&status.key_hint)
+        }
+        _ => 0,
     }
 }
 
@@ -370,7 +429,11 @@ mod tests {
     }
 
     fn sink_with(capacity: usize, timeout: Duration) -> Fixture {
-        let queue = EventQueue::new(capacity);
+        sink_bytes(capacity, 32 << 20, timeout)
+    }
+
+    fn sink_bytes(capacity: usize, max_bytes: usize, timeout: Duration) -> Fixture {
+        let queue = EventQueue::new(capacity, max_bytes);
         let stop = Arc::new(StopState::default());
         let writer = Arc::new(WriteQueue::new(64, 4));
         let lines = Arc::new(LineQueue::new(4, 1024));
@@ -517,6 +580,139 @@ mod tests {
         );
         assert!(matches!(f.receiver.recv_timeout(Duration::from_millis(10)), Err(RecvTimeoutError::Disconnected)));
         assert!(matches!(f.receiver.try_recv(), Err(TryRecvError::Disconnected)));
+    }
+
+    fn big(byte: u8, len: usize) -> EngineEvent {
+        EngineEvent::AgentChunk { session_id: String::new(), text: String::from_utf8(vec![byte; len]).unwrap() }
+    }
+
+    /// T-N1 (G2N-H1): 1 MiB chunks stop at the 4 MiB byte ceiling long before the 1024-event
+    /// ceiling, a stuck consumer still ends in `Backlog` after the timeout, and each pop frees
+    /// room for exactly the bytes it took.
+    #[test]
+    fn t_n1_byte_ceiling_applies_backpressure_then_times_out() {
+        const MIB: usize = 1 << 20;
+        let f = sink_bytes(1024, 4 * MIB, Duration::from_millis(80));
+        for i in 0..4 {
+            assert_eq!(f.sink.send(big(b'a' + i, MIB)), SendResult::Sent, "chunk {i} fits");
+        }
+        assert_eq!(f.queue.bytes(), 4 * MIB);
+        let started = Instant::now();
+        assert_eq!(f.sink.send(big(b'x', MIB)), SendResult::Backlog, "the 5th MiB must wait, then fail closed");
+        assert!(started.elapsed() >= Duration::from_millis(75), "it waited for room first");
+        assert_eq!(f.queue.len(), 4, "the byte ceiling, not the count ceiling, held");
+        assert_eq!(f.queue.bytes(), 4 * MIB, "a refused event is not counted");
+        // One pop frees one MiB: exactly one more fits.
+        f.receiver.try_recv().unwrap();
+        assert_eq!(f.queue.bytes(), 3 * MIB);
+        assert_eq!(f.sink.send(big(b'y', MIB)), SendResult::Sent);
+        assert_eq!(f.queue.bytes(), 4 * MIB);
+    }
+
+    /// T-N1: a slow consumer behind a byte ceiling still receives everything, in order, and the
+    /// queue never holds more than the ceiling (plus nothing: every event is below it).
+    #[test]
+    fn t_n1_byte_ceiling_is_lossless_with_a_slow_consumer() {
+        const MIB: usize = 1 << 20;
+        let Fixture { sink, receiver, queue, .. } = sink_bytes(1024, 4 * MIB, Duration::from_secs(10));
+        let consumer = thread::spawn(move || {
+            let mut seen = Vec::new();
+            while let Some(input) = receiver.recv() {
+                match input {
+                    Input::Engine { event: EngineEvent::Stopped(_), .. } => break,
+                    input => seen.push(chunk_text(input).as_bytes()[0]),
+                }
+                thread::sleep(Duration::from_millis(2));
+            }
+            seen
+        });
+        let mut max_bytes = 0;
+        for i in 0..32u8 {
+            assert_eq!(sink.send(big(b'A' + i, MIB)), SendResult::Sent, "chunk {i}");
+            max_bytes = max_bytes.max(queue.bytes());
+        }
+        sink.stop(EngineStop::Exited { code: Some(0) });
+        let seen = consumer.join().unwrap();
+        assert_eq!(seen, (0..32u8).map(|i| b'A' + i).collect::<Vec<_>>(), "lossless and ordered");
+        assert!(max_bytes <= 4 * MIB, "bytes stayed under the ceiling ({max_bytes})");
+    }
+
+    /// T-N1 boundary: one 8 MiB event (a full `max_line_bytes` line) always enters an empty queue,
+    /// even with a smaller byte ceiling; a second one waits until the first is taken.
+    #[test]
+    fn t_n1_one_large_event_enters_an_empty_queue() {
+        const MIB: usize = 1 << 20;
+        let f = sink_bytes(1024, 4 * MIB, Duration::from_secs(10));
+        assert_eq!(f.sink.send(big(b'L', 8 * MIB)), SendResult::Sent, "never refused for size alone");
+        assert_eq!(f.queue.bytes(), 8 * MIB);
+        let sender = {
+            let sink = f.sink.clone();
+            thread::spawn(move || sink.send(big(b'M', 8 * MIB)))
+        };
+        thread::sleep(Duration::from_millis(100));
+        assert_eq!(f.queue.len(), 1, "the second large event waits for an empty queue");
+        assert_eq!(chunk_text(f.receiver.recv_timeout(Duration::from_secs(1)).unwrap()).len(), 8 * MIB);
+        assert_eq!(sender.join().unwrap(), SendResult::Sent, "pop wakes the waiting sender");
+        assert_eq!(f.queue.bytes(), 8 * MIB);
+    }
+
+    /// T-N1: the default ceiling (32 MiB) with 1 MiB chunks holds at 32, not 1024.
+    #[test]
+    fn t_n1_default_ceiling_holds_32_one_mib_chunks() {
+        const MIB: usize = 1 << 20;
+        let limits = crate::limits::EngineLimits::default();
+        let f = sink_bytes(limits.max_subscription_events, limits.max_subscription_bytes, Duration::from_millis(50));
+        let mut sent = 0;
+        while f.sink.send(big(b'd', MIB)) == SendResult::Sent {
+            sent += 1;
+            assert!(sent <= 1024);
+        }
+        assert_eq!(sent, 32, "32 MiB / 1 MiB");
+        assert_eq!(f.queue.bytes(), 32 * MIB);
+    }
+
+    /// T-N1: one pop that frees a large event's bytes wakes every waiting sender (parser and
+    /// timer can both wait), not just one; with `notify_one` the second would sleep until its own
+    /// deadline (5 s here) before it noticed the room.
+    #[test]
+    fn t_n1_one_pop_wakes_every_sender_that_now_fits() {
+        const MIB: usize = 1 << 20;
+        let f = sink_bytes(1024, 4 * MIB, Duration::from_secs(5));
+        assert_eq!(f.sink.send(big(b'L', 4 * MIB)), SendResult::Sent);
+        let senders: Vec<_> = (0..2u8)
+            .map(|i| {
+                let sink = f.sink.clone();
+                thread::spawn(move || sink.send(big(b'a' + i, MIB)))
+            })
+            .collect();
+        thread::sleep(Duration::from_millis(100));
+        assert_eq!(f.queue.len(), 1, "both small senders wait behind the full byte ceiling");
+        let popped = Instant::now();
+        f.receiver.try_recv().unwrap();
+        for sender in senders {
+            assert_eq!(sender.join().unwrap(), SendResult::Sent);
+        }
+        assert!(popped.elapsed() < Duration::from_secs(1), "one pop must wake both ({:?})", popped.elapsed());
+        assert_eq!(f.queue.bytes(), 2 * MIB);
+    }
+
+    /// L2: a timeout too large for the clock does not panic; the wait is then ended by stop.
+    #[test]
+    fn huge_timeouts_do_not_overflow() {
+        let f = sink_with(1, Duration::MAX);
+        assert_eq!(f.sink.send(chunk("a")), SendResult::Sent);
+        let sender = {
+            let sink = f.sink.clone();
+            thread::spawn(move || sink.send(chunk("b")))
+        };
+        thread::sleep(Duration::from_millis(50));
+        f.sink.stop(EngineStop::Exited { code: Some(0) });
+        assert_eq!(sender.join().unwrap(), SendResult::Ended);
+        assert_eq!(chunk_text(f.receiver.recv_timeout(Duration::MAX).unwrap()), "a");
+        assert!(matches!(
+            f.receiver.recv_timeout(Duration::MAX).unwrap(),
+            Input::Engine { event: EngineEvent::Stopped(_), .. }
+        ));
     }
 
     #[test]

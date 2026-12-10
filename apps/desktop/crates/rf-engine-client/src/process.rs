@@ -178,6 +178,13 @@ impl DoneSignal {
         self.wake.notify_all();
     }
 
+    pub fn wait(&self) {
+        let mut done = self.inner.lock().expect("done-signal mutex poisoned");
+        while !*done {
+            done = self.wake.wait(done).expect("done-signal mutex poisoned");
+        }
+    }
+
     pub fn wait_until(&self, deadline: Instant) -> bool {
         let mut done = self.inner.lock().expect("done-signal mutex poisoned");
         while !*done {
@@ -314,11 +321,23 @@ impl GroupCleanup {
 /// still referenced), then waits for the parser to drain queued lines. That ordering makes a
 /// crash with a live grandchild both leak-free and join-safe, and keeps `ProtocolViolation`
 /// ahead of `Exited` (G1-H2/G1-M1).
+///
+/// The parser wait follows the parser, not a fixed clock (G2N-H2): under G2-N backpressure the
+/// parser may legitimately wait up to `event_send_timeout` for each event, so a fixed 2 s cut
+/// dropped queued events and a trailing `ProtocolViolation` behind a clean `Exited(0)`. The wait
+/// is still bounded: each window is `event_send_timeout` plus a margin, and it is only renewed
+/// while the parser keeps handling lines. After the group cleanup stdout reaches EOF, so the
+/// lines left are finite; a stuck consumer makes the parser itself fail closed with
+/// `BacklogFull` inside the first window, and `shutdown` releases it at once (`begin_shutdown`).
+/// When a window passes with no progress, `Exited` is offered anyway; the first recorded reason
+/// still wins (`EventSink::stop`), so a reason the parser already set is never overwritten.
 pub fn start_supervisor(
     mut child: Child,
     exit: Arc<ExitState>,
     cleanup: Arc<GroupCleanup>,
     parser_done: Arc<DoneSignal>,
+    activity: Arc<crate::event::Activity>,
+    parser_stall: Duration,
     sink: Arc<crate::event::EventSink>,
 ) -> std::thread::JoinHandle<()> {
     std::thread::Builder::new()
@@ -330,15 +349,83 @@ pub fn start_supervisor(
             // timeout, then clean descendants before any join.
             exit.mark_exited(code);
             cleanup.ensure();
-            parser_done.wait_until(Instant::now() + Duration::from_secs(2));
+            wait_for_parser(&parser_done, &activity, parser_stall);
             sink.stop(rf_code_state::EngineStop::Exited { code });
         })
         .expect("failed to start supervisor thread")
 }
 
+/// Wait for the parser while it makes progress: `true` when it finished, `false` when a whole
+/// `stall` window passed without it handling a single line.
+fn wait_for_parser(parser_done: &DoneSignal, activity: &crate::event::Activity, stall: Duration) -> bool {
+    let mut seen = activity.parser.load(std::sync::atomic::Ordering::Relaxed);
+    loop {
+        let finished = match Instant::now().checked_add(stall) {
+            Some(deadline) => parser_done.wait_until(deadline),
+            // A window too large for the clock: the parser's own timeout or `stop` ends it.
+            None => {
+                parser_done.wait();
+                true
+            }
+        };
+        if finished {
+            return true;
+        }
+        let now = activity.parser.load(std::sync::atomic::Ordering::Relaxed);
+        if now == seen {
+            return false;
+        }
+        seen = now;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// G2N-H2: the supervisor wait is bounded by one stall window without progress, renews while
+    /// the parser keeps handling lines, and ends at once when the parser finishes.
+    #[test]
+    fn parser_wait_is_bounded_by_progress() {
+        use crate::event::Activity;
+        let stall = Duration::from_millis(150);
+
+        // No progress: one window, then give up.
+        let (done, activity) = (DoneSignal::new(), Activity::default());
+        let started = Instant::now();
+        assert!(!wait_for_parser(&done, &activity, stall));
+        let waited = started.elapsed();
+        assert!(waited >= stall && waited < Duration::from_secs(1), "{waited:?}");
+
+        // Progress for ~4 windows, then finish: the wait follows the parser to the end.
+        let (done, activity) = (Arc::new(DoneSignal::new()), Arc::new(Activity::default()));
+        let worker = {
+            let (done, activity) = (done.clone(), activity.clone());
+            std::thread::spawn(move || {
+                for _ in 0..12 {
+                    std::thread::sleep(Duration::from_millis(50));
+                    activity.bump_parser();
+                }
+                done.mark();
+            })
+        };
+        let started = Instant::now();
+        assert!(wait_for_parser(&done, &activity, stall), "a working parser is not cut off");
+        assert!(started.elapsed() >= Duration::from_millis(550), "{:?}", started.elapsed());
+        worker.join().unwrap();
+
+        // A window too large for the clock waits for the parser instead of panicking.
+        let done = Arc::new(DoneSignal::new());
+        let marker = {
+            let done = done.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(30));
+                done.mark();
+            })
+        };
+        assert!(wait_for_parser(&done, &Activity::default(), Duration::MAX));
+        marker.join().unwrap();
+    }
 
     #[test]
     fn bundled_helper_is_the_contents_helpers_path() {

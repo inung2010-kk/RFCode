@@ -67,9 +67,19 @@ impl Rows {
             self.rows.clear();
             self.msgs = 0;
         }
-        let first = self.msgs.saturating_sub(1);
         // The last known message may have grown: re-cut from its last (open) row.
         let resume = if self.msgs > 0 { self.rows.pop() } else { None };
+        // Defensive (G2N-L2): a text that no longer reaches the open row's start was not produced
+        // by the append-only reducer either; start over instead of cutting a row past its end.
+        let resume = match resume {
+            Some(row) if !text(row.msg).is_char_boundary(row.start) => {
+                self.rows.clear();
+                self.msgs = 0;
+                None
+            }
+            other => other,
+        };
+        let first = self.msgs.saturating_sub(1);
         let at = self.rows.len();
         for msg in first..count {
             let t = text(msg);
@@ -99,7 +109,8 @@ impl Rows {
 /// End of the row that starts at `start`: the rest of the text when it fits, else a cut after the
 /// last newline (or space) in the second half of the next `ROW_MAX` bytes, else at a char boundary.
 fn cut(text: &str, start: usize) -> usize {
-    if text.len() - start <= ROW_MAX {
+    // Saturating (G2N-L2): messages are append-only today, but a shorter text must not panic.
+    if text.len().saturating_sub(start) <= ROW_MAX {
         return text.len();
     }
     let mut limit = start + ROW_MAX;
@@ -114,6 +125,21 @@ fn cut(text: &str, start: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// G2N-L2: a message that shrinks below its open row (never done by the reducer) rebuilds the
+    /// rows instead of panicking or keeping a row past the text's end.
+    #[test]
+    fn a_shrunk_message_rebuilds_instead_of_panicking() {
+        let mut rows = Rows::default();
+        let long = vec!["a".repeat(ROW_MAX * 3)];
+        rows.sync(1, texts(&long)).unwrap();
+        assert_eq!(rows.len(), 3);
+        let short = vec!["b".repeat(10)];
+        let edit = rows.sync(1, texts(&short)).unwrap();
+        assert_eq!((edit.insert_at, edit.old_len, edit.new_len), (0, 3, 1));
+        assert_eq!(rows.get(0).map(|row| (row.start, row.end)), Some((0, 10)));
+        assert_eq!(cut("abc", 10), 3, "saturating: no underflow");
+    }
 
     fn texts<'a>(all: &'a [String]) -> impl FnMut(usize) -> Cow<'a, str> + 'a {
         |i| Cow::Borrowed(all[i].as_str())

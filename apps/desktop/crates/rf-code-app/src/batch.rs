@@ -16,6 +16,20 @@ use rf_code_state::{EngineEvent, Input};
 pub const DRAIN_BUDGET: Duration = Duration::from_millis(8);
 /// Raw events taken per wake at most (the queue holds 1024; a full queue is one wake).
 pub const DRAIN_MAX: usize = 4096;
+/// Payload bytes taken per wake (G2N-M1). Large chunks arriving back to back would otherwise merge
+/// into one string of tens of MiB for a single foreground frame. The first event is always taken,
+/// and taking stops once this many bytes are in the batch, so one wake holds at most this plus one
+/// event; the rest stays queued, in order, for the next wake. 1 KiB chunks never reach it.
+pub const DRAIN_MAX_BYTES: usize = 2 << 20;
+
+/// Bytes an event adds to a batch: the text that merging or reducing copies.
+fn payload_bytes(input: &Input) -> usize {
+    match input {
+        Input::Engine { event: EngineEvent::AgentChunk { text, .. }, .. } => text.len(),
+        Input::Engine { event: EngineEvent::PermissionRequested(request), .. } => request.raw_params.len(),
+        _ => 0,
+    }
+}
 
 /// Append `input`, merging it into the previous entry when both are chunks of the same generation
 /// and session. The reducer appends chunk text to the turn's last message, so one merged chunk
@@ -38,14 +52,22 @@ pub fn push_coalesced(batch: &mut Vec<Input>, input: Input) {
 }
 
 /// Collect one batch: `first` plus whatever `next` yields without waiting, until it is empty, the
-/// budget is spent or `max` raw events were taken.
-pub fn collect(first: Input, mut next: impl FnMut() -> Option<Input>, budget: Duration, max: usize) -> Vec<Input> {
+/// budget is spent, `max` raw events were taken or `max_bytes` payload bytes are in the batch.
+pub fn collect(
+    first: Input,
+    mut next: impl FnMut() -> Option<Input>,
+    budget: Duration,
+    max: usize,
+    max_bytes: usize,
+) -> Vec<Input> {
     let started = Instant::now();
     let mut batch = Vec::new();
+    let mut bytes = payload_bytes(&first);
     push_coalesced(&mut batch, first);
     let mut taken = 1;
-    while taken < max && started.elapsed() < budget {
+    while taken < max && bytes < max_bytes && started.elapsed() < budget {
         let Some(input) = next() else { break };
+        bytes = bytes.saturating_add(payload_bytes(&input));
         push_coalesced(&mut batch, input);
         taken += 1;
     }
@@ -95,7 +117,7 @@ mod tests {
     fn collect_all(inputs: Vec<Input>) -> Vec<Input> {
         let mut rest = inputs.into_iter();
         let first = rest.next().expect("one input");
-        collect(first, || rest.next(), Duration::from_secs(5), usize::MAX)
+        collect(first, || rest.next(), Duration::from_secs(5), usize::MAX, usize::MAX)
     }
 
     #[test]
@@ -143,10 +165,54 @@ mod tests {
             },
             Duration::from_secs(5),
             10,
+            usize::MAX,
         );
         assert_eq!(batch.len(), 10, "first + 9 more, then the cap");
-        let batch = collect(chunk(1, "s", "0"), || Some(reply(1)), Duration::ZERO, usize::MAX);
+        let batch = collect(chunk(1, "s", "0"), || Some(reply(1)), Duration::ZERO, usize::MAX, usize::MAX);
         assert_eq!(batch.len(), 1, "a spent budget takes nothing more");
+    }
+
+    /// T-N4 (G2N-M1): 1 MiB chunks stop at the 2 MiB byte cap; the rest come on the next wakes,
+    /// in order, and nothing is lost. A single event over the cap is still taken alone.
+    #[test]
+    fn t_n4_byte_cap_cuts_a_wake_and_keeps_the_rest_in_order() {
+        const MIB: usize = 1 << 20;
+        let queue: Vec<Input> =
+            (0..7u8).map(|i| chunk(1, "s", &String::from_utf8(vec![b'a' + i; MIB]).unwrap())).collect();
+        let mut rest = queue.clone().into_iter();
+        let mut wakes = Vec::new();
+        while let Some(first) = rest.next() {
+            wakes.push(collect(first, || rest.next(), Duration::from_secs(5), DRAIN_MAX, DRAIN_MAX_BYTES));
+        }
+        let sizes: Vec<usize> = wakes.iter().map(|batch| batch.iter().map(payload_bytes).sum()).collect();
+        assert_eq!(sizes, [2 * MIB, 2 * MIB, 2 * MIB, MIB], "each wake stops at the cap");
+        assert!(wakes.iter().all(|batch| batch.len() == 1), "a wake's chunks still merge");
+        let joined: String = wakes
+            .into_iter()
+            .flatten()
+            .map(|input| match input {
+                Input::Engine { event: EngineEvent::AgentChunk { text, .. }, .. } => text,
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        let expected: String = queue
+            .into_iter()
+            .map(|input| match input {
+                Input::Engine { event: EngineEvent::AgentChunk { text, .. }, .. } => text,
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert!(joined == expected, "lossless and ordered across wakes");
+
+        // One oversized event is never refused; it simply ends its wake.
+        let big = chunk(1, "s", &"x".repeat(3 * MIB));
+        let batch = collect(big, || Some(reply(1)), Duration::from_secs(5), DRAIN_MAX, DRAIN_MAX_BYTES);
+        assert_eq!(batch.len(), 1);
+        // Small chunks are not affected: 1024 × 1 KiB is one wake.
+        let mut small = (0..1024).map(|_| chunk(1, "s", &"y".repeat(1024)));
+        let first = small.next().unwrap();
+        let batch = collect(first, || small.next(), Duration::from_secs(5), DRAIN_MAX, DRAIN_MAX_BYTES);
+        assert_eq!(batch.iter().map(payload_bytes).sum::<usize>(), 1 << 20);
     }
 
     /// The merged batch reduces to exactly the state of the raw stream.

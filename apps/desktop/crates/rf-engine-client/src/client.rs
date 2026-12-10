@@ -54,7 +54,7 @@ impl EngineClient {
     pub fn spawn(config: EngineConfig) -> Result<Self, ClientError> {
         let child = spawn_child(&config)?;
         let pid = child.pid;
-        let events = EventQueue::new(config.limits.max_subscription_events);
+        let events = EventQueue::new(config.limits.max_subscription_events, config.limits.max_subscription_bytes);
         let lines = Arc::new(LineQueue::new(config.limits.max_queued_lines, config.limits.max_queued_bytes));
         let writer = Arc::new(WriteQueue::new(config.limits.max_queued_write_bytes, config.limits.max_queued_requests));
         let pending = Arc::new(PendingState::new());
@@ -73,8 +73,15 @@ impl EngineClient {
             lines.clone(),
             cleanup.clone(),
         );
-        let supervisor =
-            start_supervisor(child.child, exit.clone(), cleanup.clone(), parser_done.clone(), sink.clone());
+        let supervisor = start_supervisor(
+            child.child,
+            exit.clone(),
+            cleanup.clone(),
+            parser_done.clone(),
+            activity.clone(),
+            parser_stall(config.limits.event_send_timeout),
+            sink.clone(),
+        );
         let writer_thread = spawn_writer(child.stdin, writer.clone(), sink.clone(), activity.clone());
         let reader_thread = spawn_reader(
             child.stdout,
@@ -494,6 +501,15 @@ fn spawn_parser(
         .expect("failed to start parser thread")
 }
 
+/// How long the supervisor waits for a parser that makes no progress after the child exited:
+/// the parser's own send timeout plus a margin, so the parser always records its real reason
+/// (`BacklogFull`, `ProtocolViolation`) before the supervisor offers `Exited` (G2N-H2).
+const PARSER_STALL_MARGIN: Duration = Duration::from_secs(5);
+
+fn parser_stall(event_send_timeout: Duration) -> Duration {
+    event_send_timeout.saturating_add(PARSER_STALL_MARGIN)
+}
+
 /// Hand one event to the UI, waiting for room (bounded). `false` ends the parser: a timeout or a
 /// gone consumer fail-closes with `BacklogFull`; an already ending generation keeps its reason.
 fn deliver(sink: &EventSink, lines: &LineQueue, event: EngineEvent) -> bool {
@@ -541,7 +557,7 @@ mod tests {
         let writer = Arc::new(WriteQueue::new(bytes, jobs));
         let sink = EventSink::new(
             Generation(1),
-            EventQueue::new(2),
+            EventQueue::new(2, 32 << 20),
             Duration::from_millis(50),
             Arc::new(StopState::default()),
             writer.clone(),

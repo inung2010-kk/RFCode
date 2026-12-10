@@ -21,6 +21,10 @@ pub struct EngineLimits {
     /// before memory). A ceiling, not a reservation: the queue allocates only as events arrive, so
     /// an idle app pays nothing and a full queue of 1 KiB chunks is about 1 MiB.
     pub max_subscription_events: usize,
+    /// Payload bytes the queued typed events may hold together. 32 MiB, the same ceiling as the
+    /// line queue, so the event queue cannot turn the line queue's bound into 1024 × 8 MiB
+    /// (G2N-H1). An empty queue still takes one event of any valid line size.
+    pub max_subscription_bytes: usize,
     /// How long the parser (or timer) may wait for a free subscription slot before the generation
     /// fail-closes with `BacklogFull`. A slow UI applies backpressure through the line queue, the
     /// reader and the pipe to the engine; only a UI that stays stuck this long ends the run
@@ -44,6 +48,7 @@ impl Default for EngineLimits {
             max_queued_write_bytes: 16 << 20,
             max_queued_requests: 64,
             max_subscription_events: 1024,
+            max_subscription_bytes: 32 << 20,
             event_send_timeout: Duration::from_secs(30),
             shutdown_grace: Duration::from_millis(1500),
         }
@@ -66,6 +71,7 @@ mod tests {
         assert_eq!(limits.max_queued_write_bytes, 16 << 20);
         assert_eq!(limits.max_queued_requests, 64);
         assert_eq!(limits.max_subscription_events, 1024);
+        assert_eq!(limits.max_subscription_bytes, 32 << 20);
         assert_eq!(limits.event_send_timeout, Duration::from_secs(30));
     }
 }

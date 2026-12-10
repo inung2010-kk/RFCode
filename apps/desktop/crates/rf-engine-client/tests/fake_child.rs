@@ -434,6 +434,7 @@ fn f3_shutdown_releases_a_parser_waiting_for_event_room() {
     let limits = EngineLimits {
         max_subscription_events: 2,
         event_send_timeout: Duration::from_secs(30),
+        initialize_timeout: Duration::from_millis(100),
         ..EngineLimits::default()
     };
     let mut client = EngineClient::spawn(EngineConfig::for_test(script, dir.path(), Generation(1), limits)).unwrap();
@@ -444,11 +445,20 @@ fn f3_shutdown_releases_a_parser_waiting_for_event_room() {
         assert!(Instant::now() < deadline, "parser never reached the full queue");
         std::thread::sleep(Duration::from_millis(10));
     }
+    // Probe N3: also block the timer. The child never answers, so the request times out after
+    // 100 ms and the timer waits for event room beside the parser.
+    client.send(Command::Initialize { generation: Generation(1), op: OpId(1) }).unwrap();
+    while client.activity().timer < 1 {
+        assert!(Instant::now() < deadline, "timer never fired");
+        std::thread::sleep(Duration::from_millis(10));
+    }
     std::thread::sleep(Duration::from_millis(100));
     let pid = client.pid();
     let started = Instant::now();
     let report = client.shutdown(Duration::from_millis(300));
-    assert!(started.elapsed() < Duration::from_secs(3), "shutdown took {:?}", started.elapsed());
+    // T-N3 (G2N-H2/MN1): `begin_shutdown` must release both waits at once. Without it the parser
+    // would hold the joins for the 30 s send timeout, so this bound fails the mutant.
+    assert!(started.elapsed() < Duration::from_millis(1500), "shutdown took {:?}", started.elapsed());
     assert_eq!(report.joined_threads, 5, "{report:?}");
     assert_gone(pid);
     // The two queued chunks are still delivered, then the real end (not BacklogFull).
@@ -458,6 +468,60 @@ fn f3_shutdown_releases_a_parser_waiting_for_event_room() {
     }
     let last = last.expect("a final stop");
     assert_ne!(stop_reason(&last), EngineStop::BacklogFull, "shutdown is not a backlog failure");
+}
+
+/// Five chunks, an optional trailing broken line, then `exit 0`, with two event slots and a
+/// consumer that starts 2.6 s late (Probe N2). Returns the chunk texts and the final stop.
+fn late_consumer_after_exit(broken_tail: bool) -> (Vec<String>, EngineStop) {
+    let dir = TempDir::new(if broken_tail { "late-violation" } else { "late-exit" });
+    let mut body = String::new();
+    for i in 1..=5 {
+        body.push_str(&format!(
+            "printf '{{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{{\"sessionId\":\"s\",\"update\":{{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{{\"type\":\"text\",\"text\":\"chunk-{i}\"}}}}}}}}\\n'\n"
+        ));
+    }
+    if broken_tail {
+        body.push_str("printf '{broken-json\\n'\n");
+    }
+    body.push_str("exit 0\n");
+    let script = write_script(&dir, &body);
+    let limits = EngineLimits {
+        max_subscription_events: 2,
+        event_send_timeout: Duration::from_secs(30),
+        ..EngineLimits::default()
+    };
+    let mut client = EngineClient::spawn(EngineConfig::for_test(script, dir.path(), Generation(1), limits)).unwrap();
+    let events = client.take_events().unwrap();
+    // The child exits at once; the old supervisor cut the parser after a fixed 2 s.
+    std::thread::sleep(Duration::from_millis(2600));
+    let mut chunks = Vec::new();
+    let stop = loop {
+        let input = events.recv_timeout(Duration::from_secs(10)).expect("an event or the final stop");
+        match input {
+            Input::Engine { event: EngineEvent::AgentChunk { text, .. }, .. } => chunks.push(text),
+            other => break stop_reason(&other),
+        }
+    };
+    let report = client.shutdown(Duration::from_millis(300));
+    assert_eq!(report.joined_threads, 5, "{report:?}");
+    (chunks, stop)
+}
+
+/// T-N2 (G2N-H2): a consumer that is 2.6 s late still gets all five chunks and the real
+/// `ProtocolViolation`; the supervisor must not cut the parser and report a clean exit.
+#[test]
+fn t_n2_late_consumer_keeps_every_chunk_and_the_protocol_violation() {
+    let (chunks, stop) = late_consumer_after_exit(true);
+    assert_eq!(chunks, ["chunk-1", "chunk-2", "chunk-3", "chunk-4", "chunk-5"]);
+    assert_eq!(stop, EngineStop::ProtocolViolation);
+}
+
+/// T-N2, normal case: the same late consumer after a clean exit gets five chunks and `Exited(0)`.
+#[test]
+fn t_n2_late_consumer_after_a_clean_exit_gets_every_chunk_and_exited_zero() {
+    let (chunks, stop) = late_consumer_after_exit(false);
+    assert_eq!(chunks, ["chunk-1", "chunk-2", "chunk-3", "chunk-4", "chunk-5"]);
+    assert_eq!(stop, EngineStop::Exited { code: Some(0) });
 }
 
 #[test]
