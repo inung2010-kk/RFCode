@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import type { ComponentType, ReactNode } from 'react';
 
 // RF-authored display contract. These props are projections from Rust, never RPC inputs.
 export type SessionState = 'running' | 'waitingForApproval' | 'stopped' | 'error';
@@ -42,3 +42,13 @@ export type CompactionProps = Readonly<{
   lifecycle: DisplayLifecycle;
 }>;
 export type SessionBadgeProps = Readonly<{ state?: SessionState }>;
+
+export type RfProComponents = Readonly<{
+  LongMessageCollapse: ComponentType<LongMessageProps>;
+  AgentHierarchy: ComponentType<AgentHierarchyProps>;
+  SkeletonDataSet: ComponentType<SkeletonProps>;
+  PasteChip: ComponentType<PasteChipProps>;
+  LogTail: ComponentType<LogTailProps>;
+  CompactionMarker: ComponentType<CompactionProps>;
+  SessionStateBadge: ComponentType<SessionBadgeProps>;
+}>;
