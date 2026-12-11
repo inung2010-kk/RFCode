@@ -91,8 +91,10 @@ MUTATIONS = [
     (
         "source map embedded scan removed",
         HERE / "g5_pro_public_zero.py",
-        '''    if not _nested and (rel.endswith(".map") or rel.endswith(".json")):''',
-        '''    if False and (rel.endswith(".map") or rel.endswith(".json")):''',
+        '''    if not rel.endswith((".map", ".json")):
+        return payloads, findings, limit_hit''',
+        '''    if True:
+        return payloads, findings, limit_hit''',
     ),
     (
         "candidate bottom-k restored",
@@ -105,6 +107,50 @@ MUTATIONS = [
         HERE / "g5_pro_public_zero.py",
         '''            findings.append({"kind": "history_limit", "max": max_objects})''',
         '''            pass''',
+    ),
+    (
+        "inline source map scan removed",
+        HERE / "g5_pro_public_zero.py",
+        '''    for index, match in enumerate(SOURCE_MAP_RE.finditer(text)):''',
+        '''    for index, match in enumerate([]):''',
+    ),
+    (
+        "JS string literal scan removed",
+        HERE / "g5_pro_public_zero.py",
+        '''    if rel.lower().endswith(TEXT_LITERAL_SUFFIXES):''',
+        '''    if False:''',
+    ),
+    (
+        "embedded string limit finding removed",
+        HERE / "g5_pro_public_zero.py",
+        '''        if limit_hit:
+            findings.append(
+                {
+                    "kind": "embedded_limit",''',
+        '''        if False:
+            findings.append(
+                {
+                    "kind": "embedded_limit",''',
+    ),
+    (
+        "bundleDependencies true treated as empty",
+        HERE / "g5_npm_lock_check.py",
+        '''    if declared_value is True:''',
+        '''    if False:''',
+    ),
+    (
+        "npmrc substring check restored",
+        HERE / "g5_npm_lock_check.py",
+        '''        if _npmrc_values(npmrc).get("ignore-scripts", "").lower() != "true":''',
+        '''        if not npmrc.is_file() or "ignore-scripts=true" not in npmrc.read_text(encoding="utf-8", errors="replace"):''',
+    ),
+    (
+        "non-default lifecycle allowlist trusted",
+        HERE / "g5_npm_lock_check.py",
+        '''    if not is_default:
+        return None, "non-default lifecycle allowlist is not trusted"''',
+        '''    if False:
+        return None, "non-default lifecycle allowlist is not trusted"''',
     ),
 ]
 

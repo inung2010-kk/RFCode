@@ -19,6 +19,8 @@ Commands:
   --self-test    local synthetic tests 1-18 (server tests are reported unrun)
 """
 import argparse
+import base64
+import binascii
 import fnmatch
 import hashlib
 import json
@@ -30,6 +32,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+from urllib.parse import unquote_to_bytes
 import zipfile
 
 POLICY = "G5-PRO-PUBLIC-ZERO"
@@ -133,6 +136,31 @@ CATEGORY_PATTERNS = {
     "dangerous_html": [r"dangerouslySetInnerHTML"],
     "img": [r"<img\b"],
     "timer": [r"\bsetInterval\(", r"\bsetTimeout\(", r"requestAnimationFrame"],
+}
+EMBEDDED_STRING_LIMIT = 64
+EMBEDDED_BYTES_LIMIT = 4 * 1024 * 1024
+NESTED_PAYLOAD_LIMIT = 1024
+# Large schema fixtures are scanned without the per-string count cap, but never
+# skipped: every string is still checked and the exception is recorded.
+UNBOUNDED_STRING_SCAN = {
+    "engine-rust/src/provider/codex_c2/fixtures/ClientRequest.json",
+}
+TEXT_LITERAL_SUFFIXES = (".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".css", ".html", ".htm")
+SOURCE_MAP_RE = re.compile(r"sourceMappingURL\s*=\s*data:([^,\s]+),([^\s\"'`]+)")
+DATA_URL_RE = re.compile(r"data:([^,\s\"'`()<>]+),([^\s\"'`()<>]+)")
+JS_ESCAPES = {
+    "b": "\b",
+    "f": "\f",
+    "n": "\n",
+    "r": "\r",
+    "t": "\t",
+    "v": "\v",
+    "0": "\0",
+    "\\": "\\",
+    "'": "'",
+    '"': '"',
+    "`": "`",
+    "/": "/",
 }
 
 
@@ -394,16 +422,18 @@ def _secret_findings(path, text):
     return found
 
 
-def _embedded_strings(rel, data):
+def _embedded_strings(rel, data, unbounded=False):
     try:
         body = json.loads(data.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError):
-        return None if rel.endswith(".map") else []
+        return None, False
     found = []
     total = 0
+    limit = False
+
     def walk(node, label):
-        nonlocal total
-        if len(found) >= 64 or total >= 4 * 1024 * 1024:
+        nonlocal total, limit
+        if limit:
             return
         if isinstance(node, dict):
             for key in sorted(node):
@@ -411,16 +441,198 @@ def _embedded_strings(rel, data):
         elif isinstance(node, list):
             for index, item in enumerate(node):
                 walk(item, label + "[%d]" % index)
-        elif isinstance(node, str) and len(node.encode("utf-8")) >= 128:
+        elif isinstance(node, str) and len(node.encode("utf-8", "replace")) >= 128:
+            size = len(node.encode("utf-8", "replace"))
+            if (not unbounded and len(found) >= EMBEDDED_STRING_LIMIT) or total + size > EMBEDDED_BYTES_LIMIT:
+                limit = True
+                return
             found.append((label, node))
-            total += len(node.encode("utf-8"))
+            total += size
+
     walk(body, rel + "#sourcesContent")
-    return found
+    return found, limit
 
 
-def scan_bytes(rel, data, inventory, never_roots=None, threshold=None, _nested=False):
+def _decode_data_url(meta, payload):
+    if ";base64" in meta.lower():
+        compact = "".join(payload.split())
+        try:
+            return base64.b64decode(compact, validate=True), None
+        except (ValueError, binascii.Error) as exc:
+            return None, "base64: " + str(exc)
+    try:
+        return unquote_to_bytes(payload), None
+    except (ValueError, UnicodeError) as exc:
+        return None, "percent: " + str(exc)
+
+
+def _strip_data_url_tail(payload):
+    for tail in ("*/", "-->"):
+        if payload.endswith(tail):
+            return payload[: -len(tail)]
+    return payload
+
+
+def _js_unescape(raw):
+    out = []
+    i = 0
+    while i < len(raw):
+        ch = raw[i]
+        if ch != "\\" or i + 1 >= len(raw):
+            out.append(ch)
+            i += 1
+            continue
+        nxt = raw[i + 1]
+        if nxt == "\n":
+            i += 2
+            continue
+        if nxt == "\r":
+            i += 3 if i + 2 < len(raw) and raw[i + 2] == "\n" else 2
+            continue
+        if nxt in JS_ESCAPES:
+            out.append(JS_ESCAPES[nxt])
+            i += 2
+            continue
+        if nxt == "x" and i + 3 < len(raw):
+            try:
+                out.append(chr(int(raw[i + 2 : i + 4], 16)))
+                i += 4
+                continue
+            except ValueError:
+                pass
+        if nxt == "u":
+            if i + 2 < len(raw) and raw[i + 2] == "{":
+                end = raw.find("}", i + 3)
+                if end != -1:
+                    try:
+                        out.append(chr(int(raw[i + 3 : end], 16)))
+                        i = end + 1
+                        continue
+                    except (ValueError, OverflowError):
+                        pass
+            elif i + 5 < len(raw):
+                try:
+                    out.append(chr(int(raw[i + 2 : i + 6], 16)))
+                    i += 6
+                    continue
+                except ValueError:
+                    pass
+        out.append(nxt)
+        i += 2
+    return "".join(out)
+
+
+def _js_string_literals(text):
+    text = _strip_comments(text)
+    i = 0
+    n = len(text)
+    while i < n:
+        quote = text[i]
+        if quote not in ("'", '"', "`"):
+            i += 1
+            continue
+        j = i + 1
+        raw = []
+        while j < n:
+            ch = text[j]
+            if ch == "\\" and j + 1 < n:
+                raw.append(ch)
+                raw.append(text[j + 1])
+                j += 2
+                continue
+            if ch == quote:
+                yield "".join(raw)
+                j += 1
+                break
+            raw.append(ch)
+            j += 1
+        i = j
+
+
+def _nested_payloads(rel, data):
+    """Return (payloads, findings, limit_hit) for encoded material in one file.
+
+    Rules: inline source maps are always a finding (r2.4), a malformed inline
+    map or data URL fails closed, and long string literals are decoded once.
+    Nested payloads are scanned but never decoded again, so a payload cannot
+    recurse into another payload.
+    """
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return [], [], False
+    payloads = []
+    findings = []
+    total = 0
+    limit_hit = False
+
+    def add(label, value):
+        nonlocal total, limit_hit
+        if limit_hit:
+            return
+        if len(value) < 128:
+            return
+        if len(payloads) >= NESTED_PAYLOAD_LIMIT or total + len(value) > EMBEDDED_BYTES_LIMIT:
+            limit_hit = True
+            return
+        payloads.append((label, value))
+        total += len(value)
+
+    source_spans = []
+    for index, match in enumerate(SOURCE_MAP_RE.finditer(text)):
+        source_spans.append((match.start(), match.end()))
+        findings.append({"kind": "inline_source_map", "path": rel})
+        decoded, error = _decode_data_url(match.group(1), _strip_data_url_tail(match.group(2)))
+        if error or decoded is None:
+            findings.append({"kind": "invalid_inline_source_map", "path": rel, "reason": error})
+            continue
+        try:
+            body = json.loads(decoded.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            findings.append({"kind": "invalid_inline_source_map", "path": rel, "reason": "not JSON"})
+            continue
+        embedded, embedded_limit = _embedded_strings(rel + "::inline-map[%d]" % index, decoded)
+        if embedded_limit:
+            limit_hit = True
+        for label, value in embedded or []:
+            add(label, value.encode("utf-8", "replace"))
+
+    def in_source_span(start):
+        return any(begin <= start < end for begin, end in source_spans)
+
+    for match in DATA_URL_RE.finditer(text):
+        if in_source_span(match.start()):
+            continue
+        decoded, error = _decode_data_url(match.group(1), _strip_data_url_tail(match.group(2)))
+        if error or decoded is None:
+            findings.append({"kind": "invalid_data_url", "path": rel, "reason": error})
+            continue
+        add(rel + "::data-url[%d]" % match.start(), decoded)
+
+    if rel.lower().endswith(TEXT_LITERAL_SUFFIXES):
+        for index, raw in enumerate(_js_string_literals(text)):
+            if "sourceMappingURL" in raw or raw.lstrip().startswith("data:"):
+                continue
+            value = _js_unescape(raw)
+            add(rel + "::string[%d]" % index, value.encode("utf-8", "replace"))
+
+    if not rel.endswith((".map", ".json")):
+        return payloads, findings, limit_hit
+    embedded, embedded_limit = _embedded_strings(rel, data, unbounded=rel in UNBOUNDED_STRING_SCAN)
+    if embedded is None:
+        if rel.endswith(".map"):
+            findings.append({"kind": "invalid_source_map", "path": rel})
+        return payloads, findings, limit_hit or False
+    if embedded_limit:
+        limit_hit = True
+    for label, value in embedded:
+        add(label, value.encode("utf-8", "replace"))
+    return payloads, findings, limit_hit
+
+
+def scan_bytes(rel, data, inventory, never_roots=None, threshold=None, _nested=False, _index=None):
     threshold = threshold or inventory.get("threshold", {})
-    index = _inventory_index(inventory)
+    index = _index or _inventory_index(inventory)
     sig = file_signature(data, full=True)
     findings, near = [], []
     for record in index["sha"].get(sig["sha256"], []):
@@ -472,17 +684,24 @@ def scan_bytes(rel, data, inventory, never_roots=None, threshold=None, _nested=F
         findings.append({"kind": "forbidden_native_artifact", "path": rel, "sha256": sig["sha256"]})
     if text and rel not in TRUSTED_PATHS:
         findings.extend(_secret_findings(rel, text))
-    if not _nested and (rel.endswith(".map") or rel.endswith(".json")):
-        embedded = _embedded_strings(rel, data)
-        if embedded is None:
-            findings.append({"kind": "invalid_source_map", "path": rel, "sha256": sig["sha256"]})
-        else:
-            for label, value in embedded[:64]:
-                sub_findings, sub_near, _sub_sig = scan_bytes(
-                    label, value.encode("utf-8"), inventory, never_roots, threshold, _nested=True
-                )
-                findings.extend(sub_findings)
-                near.extend(sub_near)
+    if not _nested and rel not in TRUSTED_PATHS:
+        payloads, nested_findings, limit_hit = _nested_payloads(rel, data)
+        findings.extend(nested_findings)
+        if limit_hit:
+            findings.append(
+                {
+                    "kind": "embedded_limit",
+                    "path": rel,
+                    "maxStrings": EMBEDDED_STRING_LIMIT,
+                    "maxBytes": EMBEDDED_BYTES_LIMIT,
+                }
+            )
+        for label, value in payloads:
+            sub_findings, sub_near, _sub_sig = scan_bytes(
+                label, value, inventory, never_roots, threshold, _nested=True, _index=index
+            )
+            findings.extend(sub_findings)
+            near.extend(sub_near)
     return findings, near, sig
 
 
@@ -495,6 +714,7 @@ def scan_tree(root, inventory, never_roots=None, expected_hashes=None, max_files
     findings, near, hashes, categories = [], [], [], {}
     count = 0
     total = 0
+    index = _inventory_index(inventory)
     for path in _iter_files(root):
         try:
             meta = path.lstat()
@@ -529,9 +749,11 @@ def scan_tree(root, inventory, never_roots=None, expected_hashes=None, max_files
             }.get(rel)
             if trust_key and expected_hashes.get(trust_key) != digest:
                 findings.append({"kind": "scanner_tamper", "path": rel, "sha256": digest})
-        file_findings, file_near, _sig = scan_bytes(rel, data, inventory, never_roots)
+        file_findings, file_near, _sig = scan_bytes(rel, data, inventory, never_roots, _index=index)
         findings.extend(file_findings)
         near.extend(file_near)
+        if rel in UNBOUNDED_STRING_SCAN:
+            categories.setdefault("embedded_scan_unbounded", []).append({"path": rel})
         try:
             text = data.decode("utf-8")
         except UnicodeDecodeError:
@@ -608,12 +830,15 @@ def pre_push(repo, base, head, remote, inventory, public_urls=PUBLIC_URLS):
         result["parentOk"] = base_ok
         if not base_ok:
             result["findings"].append({"kind": "export_parent", "parent": parents, "base": base})
+    index = _inventory_index(inventory)
     for sha, rel in _git_objects(repo, base + ".." + head):
         try:
             data = _read_blob(repo, sha)
         except RuntimeError:
             continue
-        findings, _near, _sig = scan_bytes(rel, data, inventory, inventory.get("neverPublic", []))
+        findings, _near, _sig = scan_bytes(
+            rel, data, inventory, inventory.get("neverPublic", []), _index=index
+        )
         result["findings"].extend(findings)
     if result["findings"]:
         result["status"] = "FAIL"
@@ -715,6 +940,7 @@ def history_scan(repo, inventory, max_objects=20000):
     seen = set()
     count = 0
     limited = False
+    index = _inventory_index(inventory)
     for sha, rel in _git_objects(repo, "--all"):
         if sha in seen:
             continue
@@ -728,7 +954,9 @@ def history_scan(repo, inventory, max_objects=20000):
             data = _read_blob(repo, sha)
         except RuntimeError:
             continue
-        file_findings, _near, _sig = scan_bytes(rel, data, inventory, inventory.get("neverPublic", []))
+        file_findings, _near, _sig = scan_bytes(
+            rel, data, inventory, inventory.get("neverPublic", []), _index=index
+        )
         findings.extend(file_findings)
     status = "FAIL" if findings else "PASS"
     return {"schema": "g5-history-scan/v1", "status": status, "objects": count, "limited": limited, "findings": findings}
@@ -889,6 +1117,94 @@ def self_test():
         map_export_allow = {"include": ["public/**"], "exclude": []}
         map_export = export_tree(map_export_src, root / "map-export-out", load, map_export_allow, hashes)
         check(14, "export excludes .map everywhere", map_export["status"] == "PASS" and not (root / "map-export-out" / "public" / "bundle.js.map").exists(), "allow map export")
+
+        # R-H1: inline source maps and long JS string literals.
+        inline_map = base64.b64encode(json.dumps(source_map).encode("utf-8")).decode("ascii")
+        inline_tree = root / "inline-map-tree"
+        inline_tree.mkdir()
+        (inline_tree / "bundle.js").write_text(
+            "console.log(1);\n//# sourceMappingURL=data:application/json;base64," + inline_map + "\n",
+            encoding="utf-8",
+        )
+        inline_scan = scan_tree(inline_tree, load)
+        check(
+            19,
+            "inline base64 source map is rejected and sourcesContent is scanned",
+            any(f["kind"] == "inline_source_map" for f in inline_scan["findings"])
+            and any(f["kind"] in ("exact_hash", "normalized_hash", "structure_hash", "fingerprint") for f in inline_scan["findings"]),
+            "skip inline source map",
+        )
+        inline_export_src = root / "inline-export-src"
+        (inline_export_src / "public").mkdir(parents=True)
+        (inline_export_src / "public" / "bundle.js").write_text(
+            "//# sourceMappingURL=data:application/json;base64," + inline_map + "\n", encoding="utf-8"
+        )
+        inline_export = export_tree(
+            inline_export_src, root / "inline-export-out", load, {"include": ["public/**"], "exclude": []}, hashes
+        )
+        check(19, "allowlisted .js with an inline source map fails export", inline_export["status"] == "FAIL", "export inline map")
+        inline_publish = publish_check(
+            inline_tree, ["bundle.js"], load, {"include": ["bundle.js"], "exclude": []}
+        )
+        check(19, "publish-check rejects an inline source map in .js", inline_publish["status"] == "FAIL", "publish inline map")
+        bad_inline_tree = root / "bad-inline-map"
+        bad_inline_tree.mkdir()
+        (bad_inline_tree / "bundle.js").write_text(
+            "//# sourceMappingURL=data:application/json;base64,!!!not-base64!!!\n", encoding="utf-8"
+        )
+        bad_inline_scan = scan_tree(bad_inline_tree, load)
+        check(
+            19,
+            "malformed inline source map fails closed",
+            any(f["kind"] == "invalid_inline_source_map" for f in bad_inline_scan["findings"]),
+            "ignore decode failure",
+        )
+        literal_tree = root / "literal-tree"
+        literal_tree.mkdir()
+        (literal_tree / "double.js").write_text("const raw = " + json.dumps(secret_text) + ";\n", encoding="utf-8")
+        (literal_tree / "template.js").write_text("const raw = `" + secret_text.replace("`", "\\`") + "`;\n", encoding="utf-8")
+        literal_scan = scan_tree(literal_tree, load)
+        check(
+            21,
+            "long JS double-quoted and template literals are decoded and scanned",
+            sum(1 for f in literal_scan["findings"] if f["path"].startswith("double.js")) >= 1
+            and sum(1 for f in literal_scan["findings"] if f["path"].startswith("template.js")) >= 1,
+            "skip JS string literals",
+        )
+        data_tree = root / "data-url-tree"
+        data_tree.mkdir()
+        data_payload = base64.b64encode(secret_text.encode("utf-8")).decode("ascii")
+        (data_tree / "bundle.js").write_text(
+            "const blob = 'data:application/json;base64," + data_payload + "';\n", encoding="utf-8"
+        )
+        data_scan = scan_tree(data_tree, load)
+        check(
+            21,
+            "a long base64 data URL is decoded and scanned",
+            any(f["kind"] in ("exact_hash", "normalized_hash", "structure_hash", "fingerprint") for f in data_scan["findings"]),
+            "skip data URL payload",
+        )
+        (data_tree / "bundle.js").write_text("const blob = 'data:application/json;base64,!!!';\n", encoding="utf-8")
+        bad_data_scan = scan_tree(data_tree, load)
+        check(
+            21,
+            "a malformed base64 data URL fails closed",
+            any(f["kind"] == "invalid_data_url" for f in bad_data_scan["findings"]),
+            "ignore invalid data URL",
+        )
+        limit_tree = root / "limit-tree"
+        limit_tree.mkdir()
+        (limit_tree / "many.json").write_text(
+            json.dumps({"sourcesContent": ["x" * 128 for _ in range(EMBEDDED_STRING_LIMIT)] + [secret_text]}),
+            encoding="utf-8",
+        )
+        limit_scan = scan_tree(limit_tree, load)
+        check(
+            20,
+            "the 65th embedded string cannot be silently skipped",
+            any(f["kind"] == "embedded_limit" for f in limit_scan["findings"]),
+            "silently truncate embedded strings",
+        )
 
         # 9 certificate binding.
         clean = root / "clean-tree"
@@ -1054,6 +1370,7 @@ def self_test():
 def publish_check(root, manifest, inventory, allowlist):
     root = Path(root)
     findings = []
+    index = _inventory_index(inventory)
     for rel in manifest:
         path = root / rel
         if rel.lower().endswith(".map"):
@@ -1065,7 +1382,7 @@ def publish_check(root, manifest, inventory, allowlist):
         if not _allowed(rel, allowlist):
             findings.append({"kind": "not_allowlisted", "path": rel})
             continue
-        file_findings, _near, _sig = scan_bytes(rel, path.read_bytes(), inventory)
+        file_findings, _near, _sig = scan_bytes(rel, path.read_bytes(), inventory, _index=index)
         findings.extend(file_findings)
     return {"schema": "g5-publish-check/v1", "status": "FAIL" if findings else "PASS", "findings": findings}
 
@@ -1085,6 +1402,7 @@ def load_inputs(inventory_path, allowlist_path, trust_path):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--self-test", action="store_true")
+    parser.add_argument("--require-complete", action="store_true", help="self-test: require status PASS (UNRUN/DELEGATED become rc3)")
     parser.add_argument("--print-hashes", action="store_true")
     parser.add_argument("--build-inventory", action="store_true")
     parser.add_argument("--origin", action="append", default=[], help="NAME=PATH for --build-inventory")
@@ -1126,6 +1444,8 @@ def main(argv=None):
     if args.self_test:
         body = self_test()
         print(json.dumps(body, indent=2, sort_keys=True))
+        if args.require_complete:
+            return 0 if body.get("status") == "PASS" else 3
         return 0 if body.get("status") in ("PASS", "PASS_WITH_UNRUN") else 1
     if args.print_hashes:
         print(json.dumps(_trust_hashes(Path(__file__).resolve(), args.inventory, args.allowlist), indent=2, sort_keys=True))

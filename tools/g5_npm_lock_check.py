@@ -21,6 +21,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import sys
 import tempfile
 import time
@@ -222,14 +223,84 @@ def _bundle_parent(entry, after, cache_dir, fetch):
     if not expected or expected != parent.get("integrity"):
         return None, ["inBundle parent integrity mismatch"]
     if "bundleDependencies" in meta:
-        declared = meta.get("bundleDependencies") or []
+        declared_value = meta.get("bundleDependencies")
     elif "bundledDependencies" in meta:
-        declared = meta.get("bundledDependencies") or []
+        declared_value = meta.get("bundledDependencies")
     else:
-        declared = parent.get("bundleDependencies") or []
+        declared_value = parent.get("bundleDependencies")
+    if declared_value is True:
+        # npm allows true: every entry in the parent manifest's dependencies is bundled.
+        deps = meta.get("dependencies") or parent.get("dependencies") or {}
+        declared = set(deps) if isinstance(deps, dict) else set(deps)
+    elif isinstance(declared_value, str):
+        declared = {declared_value}
+    elif isinstance(declared_value, (list, tuple, set)):
+        declared = {str(value) for value in declared_value}
+    else:
+        declared = set()
     if entry["name"] not in declared:
         return None, ["inBundle child not declared by parent"]
     return parent, []
+
+
+def _npmrc_values(path):
+    values = {}
+    if not Path(path).is_file():
+        return values
+    for raw in Path(path).read_text(encoding="utf-8", errors="replace").splitlines():
+        line = raw.strip()
+        if not line or line[0] in "#;":
+            continue
+        line = re.split(r"\s+[#;]", line, 1)[0].strip()
+        if "=" in line:
+            key, value = line.split("=", 1)
+        elif ":" in line:
+            key, value = line.split(":", 1)
+        else:
+            continue
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
+            value = value[1:-1]
+        values[key.strip().lower()] = value
+    return values
+
+
+def _install_evidence(repo_root):
+    """Statically check CI/scripts for the install command, if present.
+
+    This is evidence, not execution: the gate never runs npm. A forbidden
+    command fails; a declared command with no matching script is recorded as
+    missing (the declaration and .npmrc remain the primary proof).
+    """
+    root = Path(repo_root)
+    candidates = []
+    for pattern in (".github/workflows/*.yml", ".github/workflows/*.yaml", "script/*.sh", "scripts/*.sh", "tools/*.sh", "Makefile"):
+        candidates.extend(sorted(root.glob(pattern)))
+    evidence, forbidden = [], []
+    command_re = re.compile(r"\bnpm\s+(?:ci|install|i)\b[^\n]*")
+    for path in candidates:
+        try:
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            continue
+        for line_number, raw in enumerate(lines, 1):
+            line = raw.split("#", 1)[0].strip()
+            match = command_re.search(line)
+            if not match:
+                continue
+            command = " ".join(match.group(0).split())
+            record = {"path": path.relative_to(root).as_posix(), "line": line_number, "command": command}
+            if re.match(r"npm ci --ignore-scripts(?:\s|$)", command):
+                evidence.append(record)
+            else:
+                forbidden.append(record)
+    if forbidden:
+        status = "FAIL"
+    elif evidence:
+        status = "PASS"
+    else:
+        status = "MISSING"
+    return {"status": status, "evidence": evidence, "forbidden": forbidden}
 
 
 def _lifecycle_allowed(entry, policy, repo_root, install_command):
@@ -245,13 +316,39 @@ def _lifecycle_allowed(entry, policy, repo_root, install_command):
         if install_command != "npm ci --ignore-scripts":
             return False, "install command is not npm ci --ignore-scripts"
         npmrc = Path(repo_root) / "apps/desktop/ui/.npmrc"
-        if not npmrc.is_file() or "ignore-scripts=true" not in npmrc.read_text(encoding="utf-8", errors="replace"):
+        if _npmrc_values(npmrc).get("ignore-scripts", "").lower() != "true":
             return False, "ignore-scripts=true is missing"
         return True, None
     return False, "lifecycle script"
 
 
-def run(lock_path, baseline_path, cache_dir, fetch, now, initial, advisories=None, lifecycle_policy=None, repo_root=".", install_command=None):
+def load_lifecycle_policy(path):
+    path = Path(path)
+    if not path.is_file():
+        return None, None
+    default = Path(__file__).resolve().parent / "g5" / "npm-lifecycle-allowlist.json"
+    try:
+        is_default = path.resolve() == default.resolve()
+    except OSError:
+        is_default = False
+    if not is_default:
+        return None, "non-default lifecycle allowlist is not trusted"
+    trust_path = path.parent / "trust.json"
+    if not trust_path.is_file():
+        return None, "lifecycle trust missing"
+    try:
+        trust = _load(trust_path)
+    except (OSError, json.JSONDecodeError):
+        return None, "lifecycle trust parse failed"
+    if trust.get("lifecycleSha256") != hashlib.sha256(path.read_bytes()).hexdigest():
+        return None, "lifecycle allowlist trust mismatch"
+    try:
+        return _load(path), None
+    except (OSError, json.JSONDecodeError):
+        return None, "lifecycle allowlist parse failed"
+
+
+def run(lock_path, baseline_path, cache_dir, fetch, now, initial, advisories=None, lifecycle_policy=None, repo_root=".", install_command=None, require_install_evidence=False):
     result = {
         "schema": "g5-npm-lock-gate/v1",
         "lock": str(lock_path) if lock_path else None,
@@ -290,6 +387,7 @@ def run(lock_path, baseline_path, cache_dir, fetch, now, initial, advisories=Non
     )
     failures = 0
     incomplete = False
+    lifecycle_exception_used = False
     for entry in sorted(added + changed, key=lambda item: (item["name"], item["version"], item["path"])):
         meta, source, cache_sha = _registry_meta(entry["name"], entry["version"], cache_dir, fetch)
         advisory = advisories.get(entry["name"] + "@" + entry["version"], []) if advisories is not None else None
@@ -306,6 +404,7 @@ def run(lock_path, baseline_path, cache_dir, fetch, now, initial, advisories=Non
             )
             if lifecycle:
                 lifecycle_ok, policy_reason = _lifecycle_allowed(entry, lifecycle_policy, repo_root, install_command)
+                lifecycle_exception_used = lifecycle_exception_used or lifecycle_ok
                 if not lifecycle_ok and policy_reason != "lifecycle script":
                     bundle_reasons.append(policy_reason)
         reasons, age_hours = _check_entry(entry, meta, now, advisory, bundle_ok=bundle_ok, lifecycle_ok=lifecycle_ok)
@@ -335,6 +434,16 @@ def run(lock_path, baseline_path, cache_dir, fetch, now, initial, advisories=Non
             }
         )
     result["summary"]["failed"] = failures
+    install_evidence = _install_evidence(repo_root)
+    result["installEvidence"] = install_evidence
+    if install_evidence["status"] == "FAIL":
+        result["status"] = "FAIL"
+        result["reason"] = "CI/script install command is not npm ci --ignore-scripts"
+        return result, 1
+    if require_install_evidence and lifecycle_exception_used and install_evidence["status"] == "MISSING":
+        result["status"] = "INCOMPLETE"
+        result["reason"] = "no static CI/script evidence for npm ci --ignore-scripts"
+        return result, 2
     if incomplete:
         result["status"] = "INCOMPLETE"
         result["reason"] = "registry metadata missing for one or more new/changed entries"
@@ -554,6 +663,63 @@ def self_test():
         write_meta("fsevents", "2.3.4", _meta("2.3.4", old, integrity=fs_integrity, scripts={"install": "node-gyp rebuild"}, hasInstallScript=True))
         expect(run(bad_version, None, cache, False, now, True, {}, lifecycle_policy=policy, repo_root=root, install_command="npm ci --ignore-scripts")[1] == 1, "fsevents other version fails")
 
+        # bundleDependencies: true means every parent dependency is bundled.
+        true_meta = _meta(
+            "1.0.0", old, integrity="sha512-PARENT", bundleDependencies=True, dependencies={"c": "1.0.0"}
+        )
+        write_meta("p", "1.0.0", true_meta)
+        result, rc = run(bundle_lock, None, cache, False, now, True, {}, lifecycle_policy={})
+        expect(rc == 0, "bundleDependencies true declares every dependency")
+        true_empty_meta = _meta("1.0.0", old, integrity="sha512-PARENT", bundleDependencies=True, dependencies={})
+        write_meta("p", "1.0.0", true_empty_meta)
+        expect(run(bundle_lock, None, cache, False, now, True, {}, lifecycle_policy={})[1] == 1, "bundleDependencies true does not declare an absent dependency")
+        write_meta("p", "1.0.0", parent_meta)
+
+        # .npmrc is parsed as ini: comments are ignored and the last assignment wins.
+        npmrc.write_text("# ignore-scripts=true\nignore-scripts=false\n", encoding="utf-8")
+        expect(
+            run(fs_lock, None, cache, False, now, True, {}, lifecycle_policy=policy, repo_root=root, install_command="npm ci --ignore-scripts")[1] == 1,
+            "commented true followed by ignore-scripts=false fails",
+        )
+        npmrc.write_text("ignore-scripts=false\n; ignore-scripts=true\nignore-scripts = true\n", encoding="utf-8")
+        expect(
+            run(fs_lock, None, cache, False, now, True, {}, lifecycle_policy=policy, repo_root=root, install_command="npm ci --ignore-scripts")[1] == 0,
+            "last .npmrc assignment wins",
+        )
+
+        # A non-default lifecycle allowlist is never trusted without the protected trust file.
+        other_allow = root / "elsewhere" / "npm-lifecycle-allowlist.json"
+        other_allow.parent.mkdir()
+        other_allow.write_text(json.dumps(policy), encoding="utf-8")
+        _policy, policy_error = load_lifecycle_policy(other_allow)
+        expect(policy_error is not None and "non-default" in policy_error, "non-default lifecycle allowlist is incomplete")
+
+        # Static install evidence: a forbidden command fails, matching command is recorded.
+        workflow = root / ".github" / "workflows"
+        workflow.mkdir(parents=True)
+        (workflow / "ci.yml").write_text("run: npm ci --ignore-scripts\n", encoding="utf-8")
+        result, rc = run(fs_lock, None, cache, False, now, True, {}, lifecycle_policy=policy, repo_root=root, install_command="npm ci --ignore-scripts")
+        expect(rc == 0 and result["installEvidence"]["status"] == "PASS", "matching CI install command is recorded")
+        result, rc = run(
+            fs_lock,
+            None,
+            cache,
+            False,
+            now,
+            True,
+            {},
+            lifecycle_policy=policy,
+            repo_root=root,
+            install_command="npm ci --ignore-scripts",
+            require_install_evidence=True,
+        )
+        expect(rc == 0, "required install evidence passes when present")
+        (workflow / "ci.yml").write_text("run: npm install\n", encoding="utf-8")
+        expect(
+            run(fs_lock, None, cache, False, now, True, {}, lifecycle_policy=policy, repo_root=root, install_command="npm ci --ignore-scripts")[1] == 1,
+            "npm install in CI contradicts the declaration",
+        )
+
     return {"checks": len(checks), "passed": len(checks), "self_test": "PASS"}
 
 
@@ -568,6 +734,7 @@ def main(argv=None):
     parser.add_argument("--lifecycle-allowlist", type=Path, default=Path(__file__).resolve().parent / "g5" / "npm-lifecycle-allowlist.json")
     parser.add_argument("--repo-root", type=Path, default=Path("."))
     parser.add_argument("--install-command", help="must be exactly: npm ci --ignore-scripts")
+    parser.add_argument("--require-install-evidence", action="store_true", help="require a CI/script line with npm ci --ignore-scripts")
     parser.add_argument("--now", type=int, help="unix time override for deterministic checks")
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args(argv)
@@ -585,21 +752,10 @@ def main(argv=None):
             print(json.dumps({"status": "INCOMPLETE", "reason": "advisories parse failed"}, indent=2))
             return 2
     policy = None
-    if args.lifecycle_allowlist and args.lifecycle_allowlist.is_file():
-        trust_path = args.lifecycle_allowlist.parent / "trust.json"
-        if trust_path.is_file():
-            try:
-                trust = _load(trust_path)
-            except (OSError, json.JSONDecodeError):
-                print(json.dumps({"status": "INCOMPLETE", "reason": "lifecycle trust parse failed"}, indent=2))
-                return 2
-            if trust.get("lifecycleSha256") != hashlib.sha256(args.lifecycle_allowlist.read_bytes()).hexdigest():
-                print(json.dumps({"status": "INCOMPLETE", "reason": "lifecycle allowlist trust mismatch"}, indent=2))
-                return 2
-        try:
-            policy = _load(args.lifecycle_allowlist)
-        except (OSError, json.JSONDecodeError):
-            print(json.dumps({"status": "INCOMPLETE", "reason": "lifecycle allowlist parse failed"}, indent=2))
+    if args.lifecycle_allowlist:
+        policy, policy_error = load_lifecycle_policy(args.lifecycle_allowlist)
+        if policy_error:
+            print(json.dumps({"status": "INCOMPLETE", "reason": policy_error}, indent=2))
             return 2
     result, rc = run(
         args.lock,
@@ -612,6 +768,7 @@ def main(argv=None):
         lifecycle_policy=policy,
         repo_root=args.repo_root,
         install_command=args.install_command,
+        require_install_evidence=args.require_install_evidence,
     )
     print(json.dumps(result, indent=2, sort_keys=True))
     return rc

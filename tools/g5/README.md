@@ -30,11 +30,24 @@ ISO-8601 registry times must be timezone-aware; fractional seconds, `Z`,
 value fails closed. A nested lock entry marked `inBundle: true` without its own
 resolved/integrity is accepted only when its registry parent has a verified
 integrity and the parent manifest declares the child in
-`bundleDependencies`/`bundledDependencies`; all age, license, advisory and
-lifecycle checks still apply. The only lifecycle exception is the exact
-`fsevents@2.3.3` record in `npm-lifecycle-allowlist.json`; it requires
+`bundleDependencies`/`bundledDependencies`; `true` means every parent
+`dependencies` entry. All age, license, advisory and lifecycle checks still
+apply. The only lifecycle exception is the exact `fsevents@2.3.3` record in
+`npm-lifecycle-allowlist.json`; it requires
 `--install-command "npm ci --ignore-scripts"` and
-`apps/desktop/ui/.npmrc` containing `ignore-scripts=true`.
+`apps/desktop/ui/.npmrc` containing an active `ignore-scripts=true` assignment.
+The `.npmrc` is parsed as ini: comment lines are ignored, the last assignment
+wins, and `ignore-scripts=false` fails.
+
+`--install-command` is a declaration, not an executed command. The gate never
+runs npm. It statically checks `.github/workflows/*.yml`, `.github/workflows/*.yaml`,
+`script/*.sh`, `scripts/*.sh`, `tools/*.sh` and `Makefile` when present: a line
+with `npm install` or `npm ci` without `--ignore-scripts` fails, and a matching
+`npm ci --ignore-scripts` line is recorded in `installEvidence`. Add
+`--require-install-evidence` when the release checklist needs a matching CI or
+script line; without it, a missing line is recorded as `MISSING`, not silently
+treated as proof. A lifecycle allowlist outside this protected `tools/g5/`
+directory is always `INCOMPLETE`; so is a missing or mismatched `trust.json`.
 
 ## desktop Cargo.lock gate
 
@@ -68,6 +81,25 @@ them without updating trust makes the gate incomplete.
 - `.map` and `.json`: `sourcesContent` and other large string values are parsed
   and scanned as separate items. A malformed `.map` is a finding. `.map` files
   are always excluded from export and rejected by publish-check.
+- Inline source maps: any `sourceMappingURL=data:...` is a finding (release
+  source maps are prohibited). The data URL is decoded (base64 or
+  percent-encoded) and each `sourcesContent` value is scanned. A malformed
+  base64 payload, non-JSON map, or decode failure is `invalid_inline_source_map`
+  and fails closed.
+- Long string literals: in `.js`, `.mjs`, `.cjs`, `.jsx`, `.ts`, `.tsx`, `.css`,
+  `.html` and `.htm`, string literals of 128 UTF-8 bytes or more are decoded
+  once (quote, double-quote and template forms, including `\n`, `\xHH`,
+  `\uHHHH` and `\u{...}` escapes) and scanned as separate items. General
+  `data:` URLs are decoded the same way. A malformed base64 data URL is
+  `invalid_data_url` and fails closed.
+- Nested payloads are never decoded again, so one payload cannot recurse into
+  another. Per file, at most 1024 nested payloads and 4 MiB of decoded payload
+  bytes are processed. JSON/Map files take at most 64 embedded strings and
+  4 MiB; exceeding either limit is `embedded_limit` and fails, never a silent
+  truncation. One exact large schema fixture,
+  `engine-rust/src/provider/codex_c2/fixtures/ClientRequest.json`, is scanned
+  without the 64-string cap (every string is still checked, up to the byte
+  cap) and is recorded under `embedded_scan_unbounded`; it is not skipped.
 - `fsevents.node` under `dist/` or a bundle is a finding.
 - Paths under `ATLAS-g5-0`, `ATLAS-g5-0/chatcn-snapshot/pro`,
   `ATLAS-g5-1-ext19`, and `ATLAS-g5-1-ext19/src/pro`: fail.
@@ -103,10 +135,16 @@ SWIFT3/TEST; this tool covers the static category scan only.
 `--self-test` uses synthetic fixtures only. It creates a synthetic deny
 inventory and never reads a real Pro file. Its top-level status is
 `PASS_WITH_UNRUN` when any server test is unrun, and the output reports
-separate PASS, UNRUN and DELEGATED counts. `history` reports a `history_limit`
-failure instead of silently stopping at the object cap.
+separate PASS, UNRUN and DELEGATED counts. `--require-complete` makes the
+self-test exit 3 unless the status is exactly `PASS`; release checklists must
+require `status == "PASS"`, not exit code 0 of the default mode. `history`
+reports a `history_limit` failure instead of silently stopping at the object
+cap.
 
 The npm lifecycle allowlist contains only the exact `fsevents@2.3.3` exception
 approved by ATLAS. It is valid only with `--install-command "npm ci
---ignore-scripts"` and `.npmrc` containing `ignore-scripts=true`; other
-versions, integrity changes, or missing proof fail.
+--ignore-scripts"` and `.npmrc` containing an active `ignore-scripts=true`; other
+versions, integrity changes, or missing proof fail. `--install-command` is a
+declaration; the gate never runs npm. Static CI/script evidence is recorded in
+`installEvidence`, and `--require-install-evidence` turns a missing matching
+line into INCOMPLETE (exit 2) for release use.
