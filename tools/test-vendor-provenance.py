@@ -9,6 +9,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+import re
 
 sys.dont_write_bytecode = True
 SPEC = importlib.util.spec_from_file_location("free_checker", Path(__file__).with_name("check-vendor-provenance.py"))
@@ -39,7 +40,7 @@ class FreeProvenanceTests(unittest.TestCase):
         (self.root / entry["patchPath"]).write_bytes(patch)
         entry.update(upstreamSha256=CHECKER.digest(original), patchSha256=CHECKER.digest(patch),
                      finalSha256=CHECKER.digest(final))
-        self.assertEqual(CHECKER.reverse_patch(final, patch), original)
+        self.assertEqual(CHECKER.reverse_patch(final, patch, entry["path"]), original)
 
     def test_valid_free_proof_reconstructs_every_original(self):
         self.assertEqual(CHECKER.verify(self.root), 53)
@@ -161,10 +162,77 @@ class FreeProvenanceTests(unittest.TestCase):
     def test_legitimate_patch_refresh_keeps_the_approved_origin(self):
         entry = next(row for row in self.manifest["files"] if row["tier"] == "Free")
         final = (self.root / entry["path"]).read_bytes()
-        original = CHECKER.reverse_patch(final, (self.root / entry["patchPath"]).read_bytes())
+        original = CHECKER.reverse_patch(final, (self.root / entry["patchPath"]).read_bytes(), entry["path"])
         self.repatch(entry, original, final + b"// RF-only patch refresh\n")
         self.path.write_text(json.dumps(self.manifest))
         self.assertEqual(CHECKER.verify(self.root), 53)
+
+    def test_old_coordinate_tamper_with_rehashed_patch_is_rejected(self):
+        entry = next(row for row in self.manifest["files"] if row["tier"] == "Free")
+        path = self.root / entry["patchPath"]
+        patch = re.sub(rb"(@@ -)\d+", rb"\g<1>999", path.read_bytes(), count=1)
+        path.write_bytes(patch)
+        entry["patchSha256"] = CHECKER.digest(patch)
+        self.reject()
+
+    def test_both_patch_headers_must_match_the_manifest_path(self):
+        entry = next(row for row in self.manifest["files"] if row["tier"] == "Free")
+        path = self.root / entry["patchPath"]
+        original = path.read_bytes().splitlines(keepends=True)
+        for index, header in [(0, b"--- a/ui/wrong.tsx\n"), (1, b"+++ b/../wrong.tsx\n")]:
+            with self.subTest(side=index):
+                rows = original.copy()
+                rows[index] = header
+                patch = b"".join(rows)
+                path.write_bytes(patch)
+                entry["patchSha256"] = CHECKER.digest(patch)
+                self.reject()
+
+
+class ReversePatchCoordinatesTests(unittest.TestCase):
+    path = "nested/deeper/fixture.txt"
+
+    def patch(self, original, final, context=1):
+        return "".join(difflib.unified_diff(
+            original.decode().splitlines(keepends=True), final.decode().splitlines(keepends=True),
+            fromfile="a/" + self.path, tofile="b/" + self.path, n=context)).encode()
+
+    def test_valid_multihunk_coordinates_survive_insertions_and_deletions(self):
+        original = b"".join((str(n) + "\n").encode() for n in range(20))
+        final = original.replace(b"2\n", b"2\ninserted\n", 1).replace(b"17\n", b"", 1)
+        patch = self.patch(original, final)
+        self.assertEqual(len(re.findall(rb"^@@ ", patch, re.M)), 2)
+        self.assertEqual(CHECKER.reverse_patch(final, patch, self.path), original)
+
+    def test_zero_count_hunks_at_start_middle_and_end_are_valid(self):
+        for original, final in [(b"", b"added\n"), (b"removed\n", b""),
+                                (b"a\nb\n", b"a\nx\nb\n"), (b"a\nb\n", b"a\n"),
+                                (b"a\n", b"a\nb\n")]:
+            with self.subTest(original=original, final=final):
+                self.assertEqual(CHECKER.reverse_patch(final, self.patch(original, final, 0), self.path), original)
+
+    def test_old_coordinate_in_later_hunk_is_checked_after_unchanged_gap(self):
+        original = b"".join((str(n) + "\n").encode() for n in range(20))
+        final = original.replace(b"2\n", b"changed\n", 1).replace(b"17\n", b"other\n", 1)
+        patch = self.patch(original, final)
+        rows = patch.splitlines(keepends=True)
+        index = [n for n, line in enumerate(rows) if line.startswith(b"@@ ")][1]
+        rows[index] = re.sub(rb"(@@ -)\d+", rb"\g<1>999", rows[index], count=1)
+        with self.assertRaisesRegex(ValueError, "old coordinate"):
+            CHECKER.reverse_patch(final, b"".join(rows), self.path)
+
+    def test_bad_new_coordinates_counts_order_and_zero_coordinates_are_rejected(self):
+        final = b"after\n"
+        prefix = ("--- a/" + self.path + "\n+++ b/" + self.path + "\n").encode()
+        cases = [b"@@ -1 +999 @@\n-before\n+after\n",
+                 b"@@ -1,2 +1 @@\n-before\n+after\n",
+                 b"@@ -0,1 +1 @@\n-before\n+after\n",
+                 b"@@ -1 +0,1 @@\n-before\n+after\n",
+                 b"@@ -1 +1 @@\n-before\n+after\n@@ -1 +1 @@\n-before\n+after\n"]
+        for body in cases:
+            with self.subTest(body=body):
+                with self.assertRaises(ValueError):
+                    CHECKER.reverse_patch(final, prefix + body, self.path)
 
 
 if __name__ == "__main__":

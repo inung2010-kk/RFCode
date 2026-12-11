@@ -55,12 +55,13 @@ def within(root, relative):
     return candidate
 
 
-def reverse_patch(final, patch):
-    """Reverse the exact unified patch, validating all new/context lines and counts."""
+def reverse_patch(final, patch, relative_path):
+    """Reverse an exact unified patch, checking both paths, coordinates and counts."""
     result, cursor = [], 0
     source = final.decode("utf-8").splitlines(keepends=True)
     rows = patch.decode("utf-8").splitlines(keepends=True)
-    if len(rows) < 3 or not rows[0].startswith("--- a/") or not rows[1].startswith("+++ b/"):
+    if (len(rows) < 3 or rows[0] != "--- a/" + relative_path + "\n" or
+            rows[1] != "+++ b/" + relative_path + "\n"):
         raise ValueError("invalid patch headers")
     i = 2
     while i < len(rows):
@@ -69,9 +70,15 @@ def reverse_patch(final, patch):
             raise ValueError("invalid patch hunk")
         old_count = int(match[2] if match[2] is not None else "1")
         new_count = int(match[4] if match[4] is not None else "1")
-        start = int(match[3]) - (1 if new_count else 0)
+        old_start, new_start = int(match[1]), int(match[3])
+        if (old_start == 0 and old_count != 0) or (new_start == 0 and new_count != 0):
+            raise ValueError("invalid zero patch coordinate")
+        old_position = old_start - (1 if old_count else 0)
+        start = new_start - (1 if new_count else 0)
         if start < cursor or start > len(source):
             raise ValueError("patch order")
+        if old_position != len(result) + start - cursor:
+            raise ValueError("patch old coordinate")
         result.extend(source[cursor:start])
         cursor = start
         seen_old = seen_new = 0
@@ -133,7 +140,7 @@ def verify(root, pins_path=APPROVED_PINS_PATH):
         patch = within(root, patch_name).read_bytes()
         if digest(patch) != entry["patchSha256"]:
             raise ValueError("patch digest mismatch: " + name)
-        if digest(reverse_patch(final, patch)) != entry["upstreamSha256"]:
+        if digest(reverse_patch(final, patch, name)) != entry["upstreamSha256"]:
             raise ValueError("upstream digest mismatch: " + name)
         count += 1
     actual = {p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()
