@@ -190,9 +190,12 @@ fn status_parser_classifies_only_the_documented_lines() {
 #[test]
 fn metadata_duplicate_depth_size_and_links_are_unsafe() {
     let root = temp("meta-dup");
+    let target = host_target();
     package_with_meta(
         &root,
-        r#"{"layoutVersion":1,"layoutVersion":1,"version":"0.177.1","target":"aarch64-apple-darwin","variant":"codex","entrypoint":"bin/codex"}"#,
+        &format!(
+            r#"{{"layoutVersion":1,"layoutVersion":1,"version":"0.177.1","target":"{target}","variant":"codex","entrypoint":"bin/codex","execServer":"bin/codex-exec-server","resourcesDir":"codex-resources","pathDir":"codex-path"}}"#
+        ),
     );
     assert_eq!(check(&root, InstallKind::Native, &Accept), Err(Error::Unsafe));
     let _ = fs::remove_dir_all(&root);
