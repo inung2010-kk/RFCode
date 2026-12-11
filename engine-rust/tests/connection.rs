@@ -3,7 +3,7 @@
 // L3 (only with `--features dev-unlock`): the env unlocks that one kind and no other.
 
 use serde_json::{json, Value};
-use std::io::Write;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -22,6 +22,8 @@ fn store(home: &Path) -> PathBuf {
 }
 
 /// Sends initialize and `calls` (id 1..), returns the responses' results by id and the raw output.
+/// Keeps stdin open until every response is observed: closing it immediately is EOF shutdown and
+/// can cancel a change notification before it is queued, which is not what these tests exercise.
 fn run(home: &Path, unlock: Option<&str>, calls: &[(&str, Value)]) -> (Vec<Value>, String) {
     let mut cmd = Command::new(BIN);
     cmd.env_clear().env("HOME", home).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -29,21 +31,52 @@ fn run(home: &Path, unlock: Option<&str>, calls: &[(&str, Value)]) -> (Vec<Value
         cmd.env("RF_ENGINE_DEV_UNLOCK", k);
     }
     let mut p = cmd.spawn().unwrap();
+    let mut stdin = p.stdin.take().unwrap();
     let mut input =
         String::from("{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"initialize\",\"params\":{\"protocolVersion\":1}}\n");
     for (i, (m, params)) in calls.iter().enumerate() {
         input += &format!("{}\n", json!({"jsonrpc": "2.0", "id": i + 1, "method": m, "params": params}));
     }
-    p.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
-    let out = p.wait_with_output().unwrap();
-    let text = String::from_utf8(out.stdout).unwrap() + &String::from_utf8_lossy(&out.stderr);
+    stdin.write_all(input.as_bytes()).unwrap();
+    stdin.flush().unwrap();
+    let stdout = p.stdout.take().unwrap();
+    let stderr = p.stderr.take().unwrap();
+    let err_reader = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let mut stderr = stderr;
+        stderr.read_to_end(&mut bytes).unwrap();
+        bytes
+    });
+    let mut reader = BufReader::new(stdout);
+    let mut stdout_text = String::new();
+    let mut seen = vec![false; calls.len()];
+    while !seen.iter().all(|seen| *seen) {
+        let mut line = String::new();
+        if reader.read_line(&mut line).unwrap() == 0 {
+            break;
+        }
+        stdout_text.push_str(&line);
+        if let Ok(v) = serde_json::from_str::<Value>(line.trim_end()) {
+            if let Some(i) = v["id"].as_u64().filter(|i| *i > 0) {
+                if let Some(flag) = seen.get_mut(i as usize - 1) {
+                    *flag = true;
+                }
+            }
+        }
+    }
+    drop(stdin);
+    p.wait().unwrap();
+    let mut rest = String::new();
+    reader.read_to_string(&mut rest).unwrap();
+    stdout_text.push_str(&rest);
+    stdout_text.push_str(&String::from_utf8_lossy(&err_reader.join().unwrap()));
     let mut results = vec![Value::Null; calls.len()];
-    for l in text.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()) {
+    for l in stdout_text.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()) {
         if let Some(i) = l["id"].as_u64().filter(|i| *i > 0) {
             results[i as usize - 1] = l.get("result").cloned().unwrap_or(l["error"].clone());
         }
     }
-    (results, text)
+    (results, stdout_text)
 }
 
 fn kind_row(list: &Value, kind: &str) -> Value {
