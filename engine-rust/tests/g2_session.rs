@@ -121,7 +121,7 @@ fn texts(events: &[Value]) -> String {
 }
 
 #[test]
-fn session_new_is_one_slot_with_strict_cwd_validation() {
+fn session_new_is_repeatable_with_strict_cwd_validation() {
     let mut p = Proc::new("session");
     // Before initialize.
     assert_eq!(p.request("session/new", json!({"cwd": p.cwd()}))["error"]["code"], -32002);
@@ -135,12 +135,15 @@ fn session_new_is_one_slot_with_strict_cwd_validation() {
     ] {
         assert_eq!(p.request("session/new", bad)["error"]["code"], -32602);
     }
-    let id = p.new_session();
-    assert!(id.starts_with("s_") && id.len() == 34, "{id}");
-    assert_eq!(p.request("session/new", json!({"cwd": p.cwd()}))["error"]["code"], -32001);
+    let first = p.new_session();
+    let second = p.new_session();
+    assert!(first.starts_with("s_") && first.len() == 34, "{first}");
+    assert!(second.starts_with("s_") && second.len() == 34, "{second}");
+    assert_ne!(first, second);
     let bad_prompt =
         p.request("session/prompt", json!({"sessionId":"unknown","prompt":[{"type":"text","text":"[g2:stream]"}]}));
     assert_eq!(bad_prompt["error"]["code"], -32602);
+    assert_eq!(bad_prompt["error"]["data"]["code"], "session_not_found");
 }
 
 #[test]
@@ -364,4 +367,325 @@ fn cancel_while_a_permission_is_pending_ends_the_turn_once() {
     let next =
         p.request("session/prompt", json!({"sessionId":session,"prompt":[{"type":"text","text":"[g2:stream]"}]}));
     assert_eq!(next["result"]["stopReason"], "end_turn");
+}
+
+fn send_prompt(p: &mut Proc, id: u64, session: &str, text: &str) {
+    p.send(json!({
+        "jsonrpc":"2.0","id":id,"method":"session/prompt",
+        "params":{"sessionId":session,"prompt":[{"type":"text","text":text}]}
+    }));
+}
+
+fn update_text(value: &Value) -> Option<(&str, &str)> {
+    if value["method"] != "session/update" {
+        return None;
+    }
+    Some((
+        value["params"]["sessionId"].as_str().unwrap(),
+        value["params"]["update"]["content"]["text"].as_str().unwrap(),
+    ))
+}
+
+#[test]
+fn two_sessions_stream_without_mixing() {
+    let mut p = Proc::new("multi-stream");
+    p.init();
+    let a = p.new_session();
+    let b = p.new_session();
+    let (id_a, id_b) = (p.next, p.next + 1);
+    p.next += 2;
+    send_prompt(&mut p, id_a, &a, "[g2:slow]");
+    send_prompt(&mut p, id_b, &b, "[g2:slow]");
+    let (mut chunks_a, mut chunks_b, mut replies) = (0usize, 0usize, 0usize);
+    while replies < 2 {
+        let value = p.read();
+        if let Some((session, text)) = update_text(&value) {
+            assert!(text.starts_with("slow "), "{text}");
+            match session {
+                s if s == a => chunks_a += 1,
+                s if s == b => chunks_b += 1,
+                other => panic!("unknown session in update: {other}"),
+            }
+        } else if value["id"] == json!(id_a) || value["id"] == json!(id_b) {
+            assert_eq!(value["result"]["stopReason"], "end_turn");
+            replies += 1;
+        }
+    }
+    assert_eq!(chunks_a, 40);
+    assert_eq!(chunks_b, 40);
+}
+
+#[test]
+fn cancel_is_isolated_to_one_session() {
+    let mut p = Proc::new("multi-cancel");
+    p.init();
+    let a = p.new_session();
+    let b = p.new_session();
+    let (id_a, id_b) = (p.next, p.next + 1);
+    p.next += 2;
+    send_prompt(&mut p, id_a, &a, "[g2:slow]");
+    send_prompt(&mut p, id_b, &b, "[g2:slow]");
+    let (mut seen_a, mut seen_b, mut chunks_b) = (false, false, 0usize);
+    while !seen_a || !seen_b {
+        if let Some((session, _)) = update_text(&p.read()) {
+            if session == b {
+                chunks_b += 1;
+            }
+            seen_a |= session == a;
+            seen_b |= session == b;
+        }
+    }
+    p.send(json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":a}}));
+    let (mut reply_a, mut reply_b) = (None, None);
+    while reply_a.is_none() || reply_b.is_none() {
+        let value = p.read();
+        if let Some((session, text)) = update_text(&value) {
+            assert!(text.starts_with("slow "), "{text}");
+            if session == b {
+                chunks_b += 1;
+            } else {
+                assert_eq!(session, a);
+            }
+        } else if value["id"] == json!(id_a) {
+            reply_a = Some(value);
+        } else if value["id"] == json!(id_b) {
+            reply_b = Some(value);
+        }
+    }
+    assert_eq!(reply_a.unwrap()["result"]["stopReason"], "cancelled");
+    assert_eq!(reply_b.unwrap()["result"]["stopReason"], "end_turn");
+    assert_eq!(chunks_b, 40);
+}
+
+#[test]
+fn permission_pending_is_per_session() {
+    let mut p = Proc::new("multi-permission");
+    p.init();
+    let a = p.new_session();
+    let b = p.new_session();
+    let (id_a, id_b) = (p.next, p.next + 1);
+    p.next += 2;
+    send_prompt(&mut p, id_a, &a, "[g2:permission]");
+    let request_a = loop {
+        let value = p.read();
+        if value["method"] == "session/request_permission" {
+            break value;
+        }
+    };
+    send_prompt(&mut p, id_b, &b, "[g2:permission]");
+    let request_b = loop {
+        let value = p.read();
+        if value["method"] == "session/request_permission" {
+            break value;
+        }
+    };
+    assert_ne!(request_a["id"], request_b["id"]);
+    assert_eq!(request_a["params"]["sessionId"], json!(a));
+    assert_eq!(request_b["params"]["sessionId"], json!(b));
+
+    p.respond(&request_a["id"], json!({"outcome":{"outcome":"selected","optionId":"allow-once"}}));
+    let mut a_reply = None;
+    while a_reply.is_none() {
+        let value = p.read();
+        if value["id"] == json!(id_a) {
+            a_reply = Some(value);
+        }
+    }
+    assert_eq!(a_reply.unwrap()["result"]["stopReason"], "end_turn");
+
+    let listed = p.request("_rf/session/list", json!({}));
+    let rows = listed["result"]["sessions"].as_array().unwrap();
+    let state =
+        |id: &str| rows.iter().find(|row| row["sessionId"] == id).unwrap()["state"].as_str().unwrap().to_owned();
+    assert_eq!(state(&a), "idle");
+    assert_eq!(state(&b), "awaiting_permission");
+
+    p.respond(&request_b["id"], json!({"outcome":{"outcome":"selected","optionId":"reject-once"}}));
+    let mut b_reply = None;
+    while b_reply.is_none() {
+        let value = p.read();
+        if value["id"] == json!(id_b) {
+            b_reply = Some(value);
+        }
+    }
+    assert_eq!(b_reply.unwrap()["result"]["stopReason"], "refusal");
+    let listed = p.request("_rf/session/list", json!({}));
+    let rows = listed["result"]["sessions"].as_array().unwrap();
+    assert_eq!(rows.iter().find(|row| row["sessionId"] == json!(b)).unwrap()["state"], "idle");
+}
+
+#[test]
+fn closing_one_pending_permission_does_not_touch_another_session() {
+    let mut p = Proc::new("multi-close-permission");
+    p.init();
+    let a = p.new_session();
+    let b = p.new_session();
+    let (id_a, id_b) = (p.next, p.next + 1);
+    p.next += 2;
+    send_prompt(&mut p, id_a, &a, "[g2:permission]");
+    let request_a = loop {
+        let value = p.read();
+        if value["method"] == "session/request_permission" {
+            break value;
+        }
+    };
+    send_prompt(&mut p, id_b, &b, "[g2:permission]");
+    let request_b = loop {
+        let value = p.read();
+        if value["method"] == "session/request_permission" {
+            break value;
+        }
+    };
+    let close_id = p.next;
+    p.next += 1;
+    p.send(json!({"jsonrpc":"2.0","id":close_id,"method":"_rf/session/close","params":{"sessionId":a}}));
+    let (mut closed, mut reply_a) = (false, None);
+    while !closed || reply_a.is_none() {
+        let value = p.read();
+        if value["id"] == json!(close_id) {
+            assert_eq!(value["result"], json!({}));
+            closed = true;
+        } else if value["id"] == json!(id_a) {
+            reply_a = Some(value);
+        }
+    }
+    assert_eq!(reply_a.unwrap()["result"]["stopReason"], "cancelled");
+    let listed = p.request("_rf/session/list", json!({}));
+    let rows = listed["result"]["sessions"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["sessionId"], json!(b));
+    assert_eq!(rows[0]["state"], "awaiting_permission");
+
+    // A's dropped request id is now ignored; B's own id still works.
+    p.respond(&request_a["id"], json!({"outcome":{"outcome":"selected","optionId":"allow-once"}}));
+    p.respond(&request_b["id"], json!({"outcome":{"outcome":"selected","optionId":"allow-once"}}));
+    let mut reply_b = None;
+    while reply_b.is_none() {
+        let value = p.read();
+        if value["id"] == json!(id_b) {
+            reply_b = Some(value);
+        }
+    }
+    assert_eq!(reply_b.unwrap()["result"]["stopReason"], "end_turn");
+    let listed = p.request("_rf/session/list", json!({}));
+    assert_eq!(listed["result"]["sessions"].as_array().unwrap()[0]["state"], "idle");
+}
+
+#[test]
+fn session_limit_is_thirty_two_and_the_engine_stays_healthy() {
+    let mut p = Proc::new("multi-limit");
+    p.init();
+    let mut ids = Vec::new();
+    for _ in 0..32 {
+        ids.push(p.new_session());
+    }
+    let over = p.request("session/new", json!({"cwd": p.cwd()}));
+    assert_eq!(over["error"]["code"], -32003);
+    assert_eq!(over["error"]["data"]["code"], "session_limit");
+    assert_eq!(p.request("_rf/session/list", json!({}))["result"]["sessions"].as_array().unwrap().len(), 32);
+
+    p.request("_rf/session/close", json!({"sessionId": ids[0]}));
+    let fresh = p.new_session();
+    let reply = p.request("session/prompt", json!({"sessionId":fresh,"prompt":[{"type":"text","text":"[g2:stream]"}]}));
+    assert_eq!(reply["result"]["stopReason"], "end_turn");
+    assert_eq!(p.request("_rf/session/list", json!({}))["result"]["sessions"].as_array().unwrap().len(), 32);
+}
+
+#[test]
+fn list_and_close_contract() {
+    let mut p = Proc::new("multi-list");
+    p.init();
+    let a = p.new_session();
+    let b = p.new_session();
+    let listed = p.request("_rf/session/list", json!({}));
+    let rows = listed["result"]["sessions"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().all(|row| row["createdAt"].is_i64()));
+    assert!(rows.iter().all(|row| row["state"] == "idle"));
+    assert_eq!(rows[0]["sessionId"], json!(a));
+    assert_eq!(rows[1]["sessionId"], json!(b));
+    assert_eq!(p.request("_rf/session/list", json!({"extra":1}))["error"]["code"], -32602);
+
+    let closed = p.request("_rf/session/close", json!({"sessionId":a}));
+    assert_eq!(closed["result"], json!({}));
+    let listed = p.request("_rf/session/list", json!({}));
+    let rows = listed["result"]["sessions"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["sessionId"], json!(b));
+
+    let unknown = p.request("_rf/session/close", json!({"sessionId":"s_00000000000000000000000000000000"}));
+    assert_eq!(unknown["error"]["code"], -32602);
+    assert_eq!(unknown["error"]["data"]["code"], "session_not_found");
+}
+
+#[test]
+fn close_while_running_cancels_exactly_one_turn() {
+    let mut p = Proc::new("multi-close-run");
+    p.init();
+    let a = p.new_session();
+    let prompt_id = p.next;
+    p.next += 1;
+    send_prompt(&mut p, prompt_id, &a, "[g2:slow]");
+    loop {
+        if update_text(&p.read()).is_some() {
+            break;
+        }
+    }
+    let close_id = p.next;
+    p.next += 1;
+    p.send(json!({"jsonrpc":"2.0","id":close_id,"method":"_rf/session/close","params":{"sessionId":a}}));
+    let (mut close_reply, mut prompt_reply, mut terminals) = (None, None, 0usize);
+    while close_reply.is_none() || prompt_reply.is_none() {
+        let value = p.read();
+        if value["id"] == json!(close_id) {
+            assert_eq!(value["result"], json!({}));
+            close_reply = Some(value);
+        } else if value["id"] == json!(prompt_id) {
+            terminals += 1;
+            prompt_reply = Some(value);
+        }
+    }
+    assert_eq!(terminals, 1);
+    assert_eq!(prompt_reply.unwrap()["result"]["stopReason"], "cancelled");
+    assert!(p.request("_rf/session/list", json!({}))["result"]["sessions"].as_array().unwrap().is_empty());
+    p.send(json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":a}}));
+    let next = p.new_session();
+    let reply = p.request("session/prompt", json!({"sessionId":next,"prompt":[{"type":"text","text":"[g2:stream]"}]}));
+    assert_eq!(reply["result"]["stopReason"], "end_turn");
+}
+
+#[test]
+fn close_racing_a_prompt_ends_with_one_terminal_reply() {
+    let mut p = Proc::new("multi-close-race");
+    p.init();
+    let a = p.new_session();
+    let prompt_id = p.next;
+    p.next += 1;
+    send_prompt(&mut p, prompt_id, &a, "[g2:slow]");
+    let close_id = p.next;
+    p.next += 1;
+    p.send(json!({"jsonrpc":"2.0","id":close_id,"method":"_rf/session/close","params":{"sessionId":a}}));
+    let (mut close_reply, mut prompt_reply, mut terminals) = (None, None, 0usize);
+    while close_reply.is_none() || prompt_reply.is_none() {
+        let value = p.read();
+        if value["id"] == json!(close_id) {
+            assert_eq!(value["result"], json!({}));
+            close_reply = Some(value);
+        } else if value["id"] == json!(prompt_id) {
+            terminals += 1;
+            prompt_reply = Some(value);
+        }
+    }
+    assert_eq!(terminals, 1);
+    let prompt_reply = prompt_reply.unwrap();
+    if prompt_reply["error"].is_object() {
+        assert_eq!(prompt_reply["error"]["code"], -32602);
+        assert_eq!(prompt_reply["error"]["data"]["code"], "session_not_found");
+    } else {
+        assert_eq!(prompt_reply["result"]["stopReason"], "cancelled");
+    }
+    assert!(p.request("_rf/session/list", json!({}))["result"]["sessions"].as_array().unwrap().is_empty());
+    let next = p.new_session();
+    let reply = p.request("session/prompt", json!({"sessionId":next,"prompt":[{"type":"text","text":"[g2:stream]"}]}));
+    assert_eq!(reply["result"]["stopReason"], "end_turn");
 }

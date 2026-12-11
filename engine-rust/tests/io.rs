@@ -241,6 +241,29 @@ async fn p1_full_gate_still_reads_cancel_and_refuses_the_overflow() {
     assert_eq!(code, 0);
 }
 
+/// G4-A: list/close are control calls and are not refused when every prompt slot is used.
+#[tokio::test(flavor = "current_thread")]
+async fn control_methods_work_when_all_prompt_slots_are_used() {
+    let mut e = full_gate();
+    e.register("_rf/session/list", Rc::new(|_, _| Box::pin(async { Ok(json!({"sessions": []})) })));
+    let ((mut w, mut r), run) = start(e);
+    let client = async move {
+        send(&mut w, INIT).await;
+        next(&mut r).await;
+        send(&mut w, &req(1, "test/wait", json!({"sessionId":"a"}))).await;
+        send(&mut w, &req(2, "_rf/session/list", json!({}))).await;
+        let listed = tokio::time::timeout(Duration::from_millis(500), next(&mut r)).await.expect("list answered");
+        assert_eq!(listed, json!({"jsonrpc":"2.0","id":2,"result":{"sessions":[]}}));
+        send(&mut w, r#"{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"a"}}"#).await;
+        let done = tokio::time::timeout(Duration::from_millis(500), next(&mut r)).await.expect("cancel handled");
+        assert_eq!(done["id"], 1);
+        drop(w);
+        assert!(r.next_line().await.unwrap().is_none());
+    };
+    let (code, ()) = tokio::join!(run, client);
+    assert_eq!(code, 0);
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn p2_full_gate_stdin_eof_exits_within_the_grace() {
     let ((mut w, mut r), run) = start(full_gate());

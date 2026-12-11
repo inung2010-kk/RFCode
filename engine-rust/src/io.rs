@@ -5,8 +5,8 @@
 //! I3: the writer task alone owns stdout and is drained and flushed before the process exits.
 
 use crate::jsonrpc::{
-    encode_error, encode_notification, encode_request, encode_result, scan, ReadLine, Scan, INTERNAL_ERROR,
-    INVALID_PARAMS, MAX_LINE_BYTES, SERVER_BUSY,
+    encode_error, encode_error_with_data, encode_notification, encode_request, encode_result, scan, ReadLine, Scan,
+    INTERNAL_ERROR, INVALID_PARAMS, MAX_LINE_BYTES, SERVER_BUSY, SESSION_LIMIT,
 };
 use crate::permission::{
     self, PendingPermission, PermissionDecision, PermissionState, MAX_PERMISSION_LINE_BYTES, PERMISSION_TIMEOUT,
@@ -48,6 +48,10 @@ pub enum HandlerError {
     Internal,
     InvalidParams,
     ServerBusy,
+    /// G4-A: the process already holds MAX_SESSIONS sessions.
+    SessionLimit,
+    /// G4-A: a well-formed session id that the process does not hold.
+    SessionNotFound,
 }
 
 impl HandlerError {
@@ -56,6 +60,8 @@ impl HandlerError {
             Self::Internal => INTERNAL_ERROR,
             Self::InvalidParams => INVALID_PARAMS,
             Self::ServerBusy => SERVER_BUSY,
+            Self::SessionLimit => SESSION_LIMIT,
+            Self::SessionNotFound => INVALID_PARAMS,
         }
     }
 
@@ -64,8 +70,25 @@ impl HandlerError {
             Self::Internal => "Internal error",
             Self::InvalidParams => "Invalid params",
             Self::ServerBusy => "Server busy",
+            Self::SessionLimit => "Session limit reached",
+            Self::SessionNotFound => "Invalid params",
         }
     }
+
+    /// A stable app-level code in `error.data.code`, when the wire contract defines one.
+    pub fn data(self) -> Option<&'static str> {
+        match self {
+            Self::SessionLimit => Some("session_limit"),
+            Self::SessionNotFound => Some("session_not_found"),
+            _ => None,
+        }
+    }
+}
+
+/// G4-A: the session table cancels a turn or every turn without the reader knowing its internals.
+pub trait SessionControl {
+    fn cancel(&self, session: &str);
+    fn cancel_all(&self);
 }
 
 impl From<()> for HandlerError {
@@ -110,6 +133,17 @@ impl Ctx {
     /// the app drops late updates for a cancelled prompt (GUARD #14 LOW-2, ADR §4.3).
     pub async fn notify(&self, method: &str, params: &Value) -> Result<(), Stopped> {
         self.send_text(encode_notification(method, params)).await
+    }
+
+    /// G4-A: a prompt handler adopts its session's cancel channel before any work. Other handlers
+    /// keep the per-call channel created by the reader.
+    pub(crate) fn adopt_cancel(&mut self, cancel: watch::Receiver<bool>) {
+        self.cancel = cancel;
+    }
+
+    /// G4-A: close drops only this session's pending approval.
+    pub(crate) fn cancel_session_permissions(&self, session: &str) {
+        self.permissions.cancel_session(session);
     }
 
     /// Send one `session/request_permission` and wait for its JSON-RPC response. The reader keeps
@@ -197,11 +231,23 @@ pub struct Engine {
     handlers: HashMap<String, AsyncHandler>,
     limits: Limits,
     diag: fn(&str),
+    session_control: Option<Rc<dyn SessionControl>>,
 }
 
 impl Engine {
     pub fn new(version: &str, limits: Limits, diag: fn(&str)) -> Self {
-        Engine { conn: Connection::new(version, Box::new(diag)), handlers: HashMap::new(), limits, diag }
+        Engine {
+            conn: Connection::new(version, Box::new(diag)),
+            handlers: HashMap::new(),
+            limits,
+            diag,
+            session_control: None,
+        }
+    }
+
+    /// G4-A: `session/cancel` and shutdown reach the current turn of each session.
+    pub fn attach_session_control(&mut self, control: Rc<dyn SessionControl>) {
+        self.session_control = Some(control);
     }
 
     pub fn register(&mut self, method: &str, handler: AsyncHandler) {
@@ -223,6 +269,9 @@ impl Engine {
         let (tx, rx) = mpsc::channel::<String>(self.limits.out_queue);
         let mut writer = tokio::task::spawn_local(write_out(rx, output, diag));
         let gate = Arc::new(Semaphore::new(self.limits.in_flight));
+        // G4-A: a small separate gate keeps list/close usable under full prompt load without
+        // letting control calls spawn unbounded tasks.
+        let control_gate = Arc::new(Semaphore::new(2));
         let permissions = PermissionState::new();
         // Keyed by sessionId; requests without one (None) are reached only by shutdown, never by a cancel.
         let mut tokens: HashMap<Option<String>, Vec<watch::Sender<bool>>> = HashMap::new();
@@ -280,6 +329,10 @@ impl Engine {
                     }
                 }
                 Step::Cancel(session) => {
+                    // G4-A: the session's own turn, not any other session's.
+                    if let Some(control) = &self.session_control {
+                        control.cancel(&session);
+                    }
                     for t in tokens.get(&Some(session)).into_iter().flatten() {
                         let _ = t.send(true);
                     }
@@ -287,15 +340,28 @@ impl Engine {
                 Step::Call { id, method, params } => {
                     // T1 (ADR-0001, decided A): a full gate refuses at once. The reader never waits for a slot,
                     // so session/cancel, responses to engine requests and stdin EOF are always read (§4.2).
-                    let Ok(slot) = gate.clone().try_acquire_owned() else {
-                        refused += 1;
-                        if refused == 1 {
-                            diag(&format!("in-flight limit reached: {}", truncate(&method, 64)));
-                        }
-                        if tx.send(encode_error(&id, SERVER_BUSY, "Server busy")).await.is_err() {
-                            break EXIT_OK;
-                        }
-                        continue;
+                    // G4-A: list/close are tiny control calls and must still work when all prompt slots are used.
+                    let control = method == "_rf/session/list" || method == "_rf/session/close";
+                    let slot = if control {
+                        let Ok(slot) = control_gate.clone().try_acquire_owned() else {
+                            if tx.send(encode_error(&id, SERVER_BUSY, "Server busy")).await.is_err() {
+                                break EXIT_OK;
+                            }
+                            continue;
+                        };
+                        Some(slot)
+                    } else {
+                        let Ok(slot) = gate.clone().try_acquire_owned() else {
+                            refused += 1;
+                            if refused == 1 {
+                                diag(&format!("in-flight limit reached: {}", truncate(&method, 64)));
+                            }
+                            if tx.send(encode_error(&id, SERVER_BUSY, "Server busy")).await.is_err() {
+                                break EXIT_OK;
+                            }
+                            continue;
+                        };
+                        Some(slot)
                     };
                     report_refused(&mut refused, diag);
                     report_ignored(&mut ignored, diag);
@@ -311,7 +377,7 @@ impl Engine {
                             Ok(v) => encode_result(&id, &v),
                             Err(error) => {
                                 diag(&format!("handler failed: {}", truncate(&method, 64)));
-                                encode_error(&id, error.code(), error.message())
+                                encode_error_with_data(&id, error.code(), error.message(), error.data())
                             }
                         };
                         let _ = out.send(text).await; // Err: the writer is gone, which is the exit path already.
@@ -323,6 +389,9 @@ impl Engine {
         report_refused(&mut refused, diag);
         report_ignored(&mut ignored, diag);
         // Shutdown (ADR §4.2 I3): no new requests, cancel the running ones, give them the grace period.
+        if let Some(control) = &self.session_control {
+            control.cancel_all();
+        }
         for t in tokens.values().flatten() {
             let _ = t.send(true);
         }

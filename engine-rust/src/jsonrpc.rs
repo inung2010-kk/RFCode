@@ -15,6 +15,8 @@ pub const INTERNAL_ERROR: i64 = -32603;
 pub const NOT_INITIALIZED: i64 = -32002;
 /// Server-defined range: every in-flight slot is taken; the request is refused, not queued (ADR-0001 T1).
 pub const SERVER_BUSY: i64 = -32001;
+/// Server-defined range: the process already holds the maximum number of sessions (G4-A).
+pub const SESSION_LIMIT: i64 = -32003;
 
 /// Longest line accepted, in bytes, excluding "\n". Same cap as the Swift side (§2.5, GUARD LOW-3).
 pub const MAX_LINE_BYTES: usize = 8 * 1024 * 1024;
@@ -256,6 +258,18 @@ pub fn encode_error(id: &Value, code: i64, message: &str) -> String {
     format!("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"error\":{{\"code\":{code},\"message\":{message}}}}}\n")
 }
 
+/// A handler error with a stable app-level `data.code` (G4-A session_limit/session_not_found).
+pub fn encode_error_with_data(id: &Value, code: i64, message: &str, data_code: Option<&str>) -> String {
+    let Some(data_code) = data_code else {
+        return encode_error(id, code, message);
+    };
+    let message = Value::from(message);
+    let data_code = Value::from(data_code);
+    format!(
+        "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"error\":{{\"code\":{code},\"message\":{message},\"data\":{{\"code\":{data_code}}}}}}}\n"
+    )
+}
+
 pub fn encode_notification(method: &str, params: &Value) -> String {
     let method = Value::from(method);
     format!("{{\"jsonrpc\":\"2.0\",\"method\":{method},\"params\":{params}}}\n")
@@ -271,6 +285,7 @@ pub fn encode_request(id: &Value, method: &str, params: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn strict_values_refuse_duplicate_keys_after_unescaping() {
@@ -278,5 +293,17 @@ mod tests {
         assert!(parse_strict_value(r#"{"a":1,"a":2}"#).is_err());
         assert!(parse_strict_value(r#"{"a":1,"\u0061":2}"#).is_err());
         assert!(parse_strict_value("[1,2]").is_ok());
+    }
+
+    #[test]
+    fn error_data_codes_are_stable() {
+        let text = encode_error_with_data(&json!(7), SESSION_LIMIT, "Session limit reached", Some("session_limit"));
+        let value: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(value["error"]["code"], -32003);
+        assert_eq!(value["error"]["message"], "Session limit reached");
+        assert_eq!(value["error"]["data"]["code"], "session_limit");
+        let plain = encode_error_with_data(&json!(7), INVALID_PARAMS, "Invalid params", None);
+        let value: Value = serde_json::from_str(&plain).unwrap();
+        assert!(value["error"].get("data").is_none());
     }
 }

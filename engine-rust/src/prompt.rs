@@ -9,6 +9,8 @@ use crate::io::{AsyncHandler, Ctx, HandlerError};
 use crate::permission::{self, PermissionDecision, MAX_SYNTHETIC_ARGS_BYTES};
 use crate::provider::{Delta, Stream, StreamError};
 use crate::session::Sessions;
+#[cfg(feature = "test-provider")]
+use crate::session::TurnGuard;
 use serde_json::{json, Value};
 use std::{future::Future, pin::Pin, rc::Rc};
 use tokio::io::{AsyncRead, AsyncReadExt};
@@ -59,19 +61,23 @@ async fn run(
     pick: Pick,
     sessions: Option<Rc<Sessions>>,
     params: Option<Value>,
-    ctx: Ctx,
+    mut ctx: Ctx,
 ) -> Result<Value, HandlerError> {
     let Some((session, text)) = parse(params) else {
         // ARCH §2: an unknown, empty or >128-byte sessionId and a malformed prompt are -32602.
         let _ = ctx.notify("_rf/error", &json!({"code": "invalid_params"})).await;
         return Err(HandlerError::InvalidParams);
     };
-    let _guard = match &sessions {
+    let guard = match &sessions {
         Some(sessions) => Some(sessions.begin_prompt(&session)?),
         None => None,
     };
+    if let Some(guard) = &guard {
+        // G4-A: this turn watches only its own session's cancel channel.
+        ctx.adopt_cancel(guard.cancel_receiver());
+    }
     #[cfg(feature = "test-provider")]
-    let turn = _guard.as_ref().map_or(0, |guard| guard.turn());
+    let turn = guard.as_ref().map_or(0, |guard| guard.turn());
     let session_value = Value::String(session.clone());
     let model = match pick() {
         Ok(m) => m,
@@ -141,7 +147,7 @@ async fn run(
             if tools.seen {
                 #[cfg(feature = "test-provider")]
                 {
-                    return finish_tools(&ctx, &session, turn, session_value, tools, stop).await;
+                    return finish_tools(&ctx, &session, turn, session_value, tools, stop, guard.as_ref()).await;
                 }
                 #[cfg(not(feature = "test-provider"))]
                 {
@@ -165,6 +171,7 @@ async fn finish_tools(
     session_value: Value,
     mut tools: ToolCalls,
     stop: &str,
+    guard: Option<&TurnGuard>,
 ) -> Result<Value, HandlerError> {
     if !tools.tool_finish || stop != "end_turn" {
         return tool_failure(ctx, session_value, "tool_execution_unavailable").await;
@@ -189,7 +196,14 @@ async fn finish_tools(
         return tool_failure(ctx, session_value, "tool_execution_unavailable").await;
     }
     let params = permission::request_params(session, &call_id, &args);
-    match ctx.request_permission(session, turn, &call_id, &params).await {
+    if let Some(guard) = guard {
+        guard.awaiting_permission();
+    }
+    let decision = ctx.request_permission(session, turn, &call_id, &params).await;
+    if let Some(guard) = guard {
+        guard.running();
+    }
+    match decision {
         PermissionDecision::Allowed => {
             let update = json!({"sessionId": session, "update": {
                 "sessionUpdate": "agent_message_chunk",

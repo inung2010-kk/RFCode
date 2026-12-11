@@ -3,6 +3,7 @@
 //! the waiting prompt task; it never executes a tool.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -80,7 +81,6 @@ pub fn decide(options: &[(String, String)], reply: PermissionReply) -> Permissio
 }
 
 struct Pending {
-    id: String,
     session: String,
     turn: u64,
     call: String,
@@ -94,7 +94,8 @@ struct Pending {
 struct Inner {
     next: u64,
     issued: u64,
-    pending: Option<Pending>,
+    /// G4-A: one pending per session, keyed by the globally unique `p_<n>` id.
+    pending: HashMap<String, Pending>,
 }
 
 /// The process-wide pending table. `Rc<RefCell<_>>` is enough: the engine runs one LocalSet task at
@@ -118,7 +119,7 @@ impl PermissionState {
         deadline: Instant,
     ) -> Result<PendingPermission, PermissionUnavailable> {
         let mut inner = self.inner.borrow_mut();
-        if inner.pending.is_some() || inner.issued >= MAX_PERMISSION_REQUESTS {
+        if inner.pending.values().any(|pending| pending.session == session) || inner.issued >= MAX_PERMISSION_REQUESTS {
             return Err(PermissionUnavailable);
         }
         let id = format!("p_{}", inner.next);
@@ -127,16 +128,18 @@ impl PermissionState {
         inner.issued += 1;
         let options = options.iter().map(|(id, kind)| ((*id).to_owned(), (*kind).to_owned())).collect::<Vec<_>>();
         let (tx, rx) = oneshot::channel();
-        inner.pending = Some(Pending {
-            id: id.clone(),
-            session: session.to_owned(),
-            turn,
-            call: call_id.to_owned(),
-            hash,
-            options: options.clone(),
-            deadline,
-            reply: tx,
-        });
+        inner.pending.insert(
+            id.clone(),
+            Pending {
+                session: session.to_owned(),
+                turn,
+                call: call_id.to_owned(),
+                hash,
+                options: options.clone(),
+                deadline,
+                reply: tx,
+            },
+        );
         Ok(PendingPermission { id, options, reply: rx })
     }
 
@@ -145,11 +148,7 @@ impl PermissionState {
     pub fn deliver(&self, id: &Value, result: Result<Value, Value>) -> bool {
         let Some(id) = id.as_str() else { return false };
         let mut inner = self.inner.borrow_mut();
-        let matches = inner.pending.as_ref().is_some_and(|pending| pending.id == id);
-        if !matches {
-            return false;
-        }
-        let Some(pending) = inner.pending.take() else { return false };
+        let Some(pending) = inner.pending.remove(id) else { return false };
         // G2E-H1: a late allow after the deadline is never delivered; the slot is already dropped.
         if Instant::now() >= pending.deadline {
             return false;
@@ -172,20 +171,22 @@ impl PermissionState {
     }
 
     pub fn cancel(&self, id: &str) {
-        let mut inner = self.inner.borrow_mut();
-        if inner.pending.as_ref().is_some_and(|pending| pending.id == id) {
-            inner.pending = None;
-        }
+        self.inner.borrow_mut().pending.remove(id);
+    }
+
+    /// G4-A: close or cancel of one session drops only that session's waiter.
+    pub fn cancel_session(&self, session: &str) {
+        self.inner.borrow_mut().pending.retain(|_, pending| pending.session != session);
     }
 
     /// Shutdown/EOF: drop any waiter; its prompt task also sees the cancel token.
     pub fn cancel_all(&self) {
-        self.inner.borrow_mut().pending = None;
+        self.inner.borrow_mut().pending.clear();
     }
 
     #[cfg(test)]
     pub fn pending_count(&self) -> usize {
-        self.inner.borrow().pending.is_some() as usize
+        self.inner.borrow().pending.len()
     }
 
     #[cfg(test)]
@@ -320,6 +321,40 @@ mod tests {
         ));
         state.cancel(&pending.id);
         assert!(state.begin("s", 2, "c3", String::new(), &OPTIONS, Instant::now() + PERMISSION_TIMEOUT).is_ok());
+    }
+
+    #[test]
+    fn sessions_have_independent_pending_slots() {
+        let state = PermissionState::new();
+        let a = begin(&state, "a", 1, "c");
+        let b = begin(&state, "b", 1, "c");
+        assert_eq!(state.pending_count(), 2);
+        assert!(state.deliver(&json!(a.id), Ok(json!({"outcome":{"outcome":"selected","optionId":"allow-once"}}))));
+        assert_eq!(state.pending_count(), 1);
+        assert!(state.deliver(&json!(b.id), Ok(json!({"outcome":{"outcome":"selected","optionId":"reject-once"}}))));
+        assert_eq!(state.pending_count(), 0);
+    }
+
+    #[test]
+    fn cancel_session_does_not_touch_another_session() {
+        let state = PermissionState::new();
+        let a = begin(&state, "a", 1, "c");
+        let b = begin(&state, "b", 1, "c");
+        state.cancel_session("a");
+        assert_eq!(state.pending_count(), 1);
+        assert!(!state.deliver(&json!(a.id), Ok(json!({}))));
+        assert!(state.deliver(&json!(b.id), Ok(json!({"outcome":{"outcome":"selected","optionId":"allow-once"}}))));
+    }
+
+    #[test]
+    fn an_expired_pending_does_not_consume_another_session() {
+        let state = PermissionState::new();
+        let a = state.begin("a", 1, "c", String::new(), &OPTIONS, Instant::now() + Duration::from_millis(5)).unwrap();
+        let b = begin(&state, "b", 1, "c");
+        std::thread::sleep(Duration::from_millis(15));
+        assert!(!state.deliver(&json!(a.id), Ok(json!({"outcome":{"outcome":"selected","optionId":"allow-once"}}))));
+        assert_eq!(state.pending_count(), 1);
+        assert!(state.deliver(&json!(b.id), Ok(json!({"outcome":{"outcome":"selected","optionId":"allow-once"}}))));
     }
 
     #[test]
