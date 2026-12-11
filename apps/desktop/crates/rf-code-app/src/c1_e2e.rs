@@ -1,12 +1,12 @@
-//! G4C1-H1 regression (GUARD3 G4-C1 review §6-1): the real `rf-engine-c1-test` child, the app's
-//! own `EngineClient`, the real `AppState` reducer and `open_url::open_reduced_sign_in_page_with`,
-//! wired the way `AppView` runs them (each `OpenSignInPage` right after its reduce; a `Reject`
-//! becomes `RejectSignInLink` for that attempt). Synthetic only: the fixture engine keeps
-//! accounts in memory, opens no browser and touches no network, Keychain or real account.
+//! G4-C1-R1 E2E (r3 §5.3): a C1 engine child, the app's own `EngineClient` and the real
+//! `AppState` reducer, wired the way `AppView` runs them, against a synthetic Codex CLI fake.
+//! Until FORGE2's CLI-fake engine lands this runs the app-side fake (`examples/fake_engine.rs`):
+//! one in-memory "CLI signed in" flag, no CLI, browser, network, HOME, Keychain or account.
+//! The Codex sign-in has no page: RF Code opens nothing (the retired URL path is gone).
 //!
 //! Run with `crates/rf-code-app/tests/c1_e2e.sh`, which builds the engine, points HOME and the
-//! project folder at an empty work area outside the temp folder and copies the engine's stdout
-//! to a log for the canary check. Without it these tests are ignored, like `real_engine.sh`.
+//! project folder at an empty work area outside the temp folder and copies the engine's stdin
+//! and stdout to logs. Without it these tests are ignored, like `real_engine.sh`.
 
 use std::collections::VecDeque;
 use std::env;
@@ -14,13 +14,18 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use rf_code_state::{AppState, Command, ConnectionOutcome, ExecutionPolicy, Input, Provider};
+use rf_code_state::{
+    AppState, Capabilities, CodexAuth, Command, ConnectTarget, ConnectionOutcome, ConnectionTask, ExecutionPolicy,
+    Input, Provider,
+};
 use rf_engine_client::{EngineClient, EngineConfig, EngineLimits, EventReceiver};
 
-use crate::open_url::{OpenUrlDecision, open_reduced_sign_in_page_with};
+use crate::connection_view::{CODEX_CANCELLED, ConnectionInfo, INCOMPATIBLE};
 
 const CANARY: &str = "rfct_";
 const WAIT: Duration = Duration::from_secs(15);
+/// The fake's retired-notification trigger (`DEPRECATED_MODEL` in examples/fake_engine.rs).
+const DEPRECATED_MODEL: &str = "fake-deprecated-notice";
 
 fn var(name: &str) -> PathBuf {
     env::var_os(name).map(PathBuf::from).unwrap_or_else(|| panic!("{name} is set by tests/c1_e2e.sh"))
@@ -39,17 +44,17 @@ fn files(dir: &Path) -> Vec<PathBuf> {
     found
 }
 
-/// The app loop without a window: reducer, engine worker and the sign-in page effect.
+fn stdin_log() -> String {
+    fs::read_to_string(var("RF_C1_E2E_STDIN")).expect("engine stdin log")
+}
+
+/// The app loop without a window: reducer and engine worker.
 struct Harness {
     helper: PathBuf,
     state: AppState,
     client: Option<EngineClient>,
     events: Option<EventReceiver>,
-    /// Every decision of `open_reduced_sign_in_page_with`, in order.
-    decisions: Vec<OpenUrlDecision>,
-    /// Times the injected system opener ran (must stay 0 for fixture policy).
-    browser_calls: usize,
-    /// Debug text of every engine event and the raw text of every sign-in URL the app saw.
+    /// Debug text of every engine event the app saw.
     seen: String,
 }
 
@@ -60,8 +65,6 @@ impl Harness {
             state: AppState::new(),
             client: None,
             events: None,
-            decisions: Vec::new(),
-            browser_calls: 0,
             seen: String::new(),
         }
     }
@@ -85,20 +88,9 @@ impl Harness {
                     ..EngineLimits::default()
                 };
                 let mut client = EngineClient::spawn(EngineConfig::for_test(&self.helper, cwd, generation, limits))
-                    .expect("spawn rf-engine-c1-test");
+                    .expect("spawn the C1 engine");
                 self.events = client.take_events();
                 self.client = Some(client);
-            }
-            // Same as AppView::app_command: the effect runs at once, after its reduce.
-            Command::OpenSignInPage { attempt, url } => {
-                self.seen.push_str(url.expose());
-                let mut calls = 0;
-                let decision = open_reduced_sign_in_page_with(&self.state, &attempt, &url, |_| calls += 1);
-                self.browser_calls += calls;
-                self.decisions.push(decision);
-                if decision == OpenUrlDecision::Reject {
-                    queue.push_back(Input::RejectSignInLink { attempt });
-                }
             }
             Command::FlushSaves => queue.push_back(Input::SavesFlushed { ok: true }),
             Command::SaveConversation(id) => queue.push_back(Input::ConversationSaved { id, ok: true }),
@@ -111,62 +103,59 @@ impl Harness {
         }
     }
 
+    /// Feed one engine event into the reducer; false when none came within `wait`.
+    fn event(&mut self, wait: Duration) -> bool {
+        let Ok(event) = self.events.as_ref().expect("engine running").recv_timeout(wait) else { return false };
+        self.seen.push_str(&format!("{event:?}\n"));
+        self.input(event);
+        true
+    }
+
     /// Feed engine events into the reducer until `done` holds.
     fn until(&mut self, what: &str, done: impl Fn(&AppState) -> bool) {
         let deadline = Instant::now() + WAIT;
         while !done(&self.state) {
             let left = deadline.saturating_duration_since(Instant::now());
-            let event = self.events.as_ref().expect("engine running").recv_timeout(left);
-            let event = event.unwrap_or_else(|_| panic!("timed out waiting for {what}; outcome {:?}", self.outcome()));
-            self.seen.push_str(&format!("{event:?}\n"));
-            self.input(event);
+            assert!(self.event(left), "timed out waiting for {what}; outcome {:?}", self.outcome());
         }
+    }
+
+    /// Feed every event that arrives within `quiet` of the last one (late ends included).
+    fn settle(&mut self, quiet: Duration) {
+        while self.event(quiet) {}
     }
 
     fn outcome(&self) -> Option<ConnectionOutcome> {
         self.state.connection_outcome().cloned()
     }
 
-    /// Open the project folder and wait for the bound engine and its connection snapshot.
+    fn info(&self) -> ConnectionInfo {
+        ConnectionInfo::of(&self.state)
+    }
+
+    /// Open the project folder and wait for the bound engine and its v2 capabilities.
     fn ready(&mut self) {
         let folder = crate::folders::validate(&var("RF_C1_E2E_PROJECT"), &var("RF_C1_E2E_HOME"))
             .expect("the work-area project folder passes the folder policy");
         self.input(Input::OpenFolder { folder, now_ms: 0 });
         self.until("a bound engine with capabilities", |s| {
-            s.can_change_connection() && s.capabilities().of(Provider::ClaudeCode.wire()).is_some()
+            s.can_change_connection()
+                && s.capabilities().of(Provider::Codex.wire()).is_some()
+                && s.connection_task() == ConnectionTask::Idle
         });
-        for provider in [Provider::ChatGpt, Provider::ClaudeCode] {
-            let cap = self.state.capabilities().of(provider.wire()).expect("fixture capability");
-            assert!(cap.can_login && !cap.can_chat && cap.policy == ExecutionPolicy::Fixture, "{provider:?}");
-        }
+        let codex = self.state.capabilities().of(Provider::Codex.wire()).expect("Codex CLI capability");
+        assert!(codex.can_login && !codex.can_chat, "C1 Codex never chats");
+        assert_eq!(codex.policy, ExecutionPolicy::Disabled);
+        assert_eq!(self.state.codex_auth(), CodexAuth::Unchecked, "a new engine starts unchecked");
         assert!(!self.state.can_send());
     }
 
-    /// Sign in and wait for the attempt to end (signed in, cancelled or failed).
-    fn sign_in(&mut self, provider: Provider, local_id: Option<String>) -> Option<ConnectionOutcome> {
-        let pages = self.decisions.len();
-        self.input(Input::SignIn { provider, local_id });
-        assert_eq!(self.state.signing_in(), Some(provider), "the sign-in started");
-        self.until("the sign-in to end", |s| s.signing_in().is_none());
-        if provider == Provider::ChatGpt {
-            assert_eq!(self.decisions.len(), pages + 1, "one sign-in page per ChatGPT attempt");
-        } else {
-            assert_eq!(self.decisions.len(), pages, "Claude Code sends no sign-in page");
-        }
-        self.outcome()
-    }
-
-    /// Wait for the accounts list that a ChatGPT sign-in refreshes.
-    fn accounts(&mut self, count: usize) -> Vec<rf_code_state::Account> {
-        self.until("the accounts list", |s| s.accounts().is_some_and(|a| a.len() == count));
-        self.state.accounts().expect("listed").to_vec()
-    }
-
-    /// BUG-G4C1-5: once the check the sign-in started has answered, Settings' result line no
-    /// longer says it is checking.
-    fn settled_line(&mut self) -> String {
-        self.until("the sign-in's check to answer", |s| s.connection_task() == rf_code_state::ConnectionTask::Idle);
-        crate::connection_view::ConnectionInfo::of(&self.state).outcome_line().expect("a result line")
+    /// "Check connection" for Codex, waited to its answer.
+    fn check_codex(&mut self) -> CodexAuth {
+        self.input(Input::CheckCodex);
+        assert_eq!(self.state.connection_task(), ConnectionTask::Checking, "the check started");
+        self.until("the Codex check to answer", |s| s.connection_task() == ConnectionTask::Idle);
+        self.state.codex_auth()
     }
 
     /// Shut the engine down, then check every output and the disk.
@@ -175,11 +164,14 @@ impl Harness {
             let report = client.shutdown(Duration::from_secs(2));
             assert_eq!(report.exit_code, Some(0), "{report:?}");
         }
-        assert_eq!(self.browser_calls, 0, "the fixture never reaches the system browser");
         assert!(!self.seen.contains(CANARY), "a synthetic secret reached the app's events");
         let stdout = fs::read_to_string(var("RF_C1_E2E_STDOUT")).expect("engine stdout log");
         assert!(stdout.contains("\"jsonrpc\""), "the stdout copy holds the engine's wire");
         assert!(!stdout.contains(CANARY), "a synthetic secret reached the engine's stdout");
+        let stdin = stdin_log();
+        for retired in ["_rf/chatgpt/", "localId", "listAccounts", "logout"] {
+            assert!(!stdin.contains(retired), "the app sent a retired request ({retired})");
+        }
         for dir in [var("RF_C1_E2E_HOME"), var("RF_C1_E2E_PROJECT")] {
             let written = files(&dir);
             assert!(written.is_empty(), "the engine wrote {} file(s) under HOME or the project", written.len());
@@ -188,46 +180,90 @@ impl Harness {
 }
 
 #[test]
-#[ignore = "needs the built rf-engine-c1-test; run crates/rf-code-app/tests/c1_e2e.sh"]
-fn c1_chatgpt_new_sign_in_ignores_the_page_and_lists_one_account() {
+#[ignore = "needs the built C1 engine; run crates/rf-code-app/tests/c1_e2e.sh"]
+fn c1r1_codex_check_sign_in_and_check_again_never_make_send_ready() {
     let mut app = Harness::new();
     app.ready();
-    let outcome = app.sign_in(Provider::ChatGpt, None);
-    assert_eq!(app.decisions, vec![OpenUrlDecision::Ignore], "fixture page: Ignore, never Reject or Open");
-    assert_eq!(outcome, Some(ConnectionOutcome::SignedIn(Provider::ChatGpt)));
-    let accounts = app.accounts(1);
-    assert!(accounts[0].active && accounts[0].plan_enabled);
-    assert_eq!(app.settled_line(), "Signed in to ChatGPT.");
-    assert!(!app.state.can_send(), "a sign-in alone never makes Send ready");
-    app.finish();
-}
-
-#[test]
-#[ignore = "needs the built rf-engine-c1-test; run crates/rf-code-app/tests/c1_e2e.sh"]
-fn c1_chatgpt_reauthorization_ignores_the_returning_page() {
-    let mut app = Harness::new();
-    app.ready();
-    assert_eq!(app.sign_in(Provider::ChatGpt, None), Some(ConnectionOutcome::SignedIn(Provider::ChatGpt)));
-    let local_id = app.accounts(1)[0].local_id.clone();
-    // Returning account: the engine's page uses an issued `oaiapp_*` client id.
-    let outcome = app.sign_in(Provider::ChatGpt, Some(local_id.clone()));
-    assert_eq!(app.decisions, vec![OpenUrlDecision::Ignore; 2], "both pages: Ignore, never Reject or Open");
-    assert_eq!(outcome, Some(ConnectionOutcome::SignedIn(Provider::ChatGpt)));
-    let accounts = app.accounts(1);
-    assert_eq!(accounts[0].local_id, local_id, "re-authorizing keeps the one account");
+    assert_eq!(app.check_codex(), CodexAuth::SignedOut);
+    assert_eq!(app.info().status_text(Provider::Codex), "Not signed in to the Codex CLI");
+    app.input(Input::SignIn(Provider::Codex));
+    assert_eq!(app.state.signing_in(), Some(Provider::Codex), "the sign-in started");
+    app.until("the sign-in to end", |s| s.signing_in().is_none());
+    assert_eq!(app.outcome(), Some(ConnectionOutcome::SignedIn(Provider::Codex)));
+    app.until("the refresh after the sign-in", |s| s.connection_task() == ConnectionTask::Idle);
+    assert_eq!(app.state.codex_auth(), CodexAuth::SignedIn);
+    assert_eq!(app.check_codex(), CodexAuth::SignedIn);
+    assert_eq!(app.outcome(), Some(ConnectionOutcome::CodexChecked));
+    let info = app.info();
+    assert_eq!(info.status_text(Provider::Codex), "Signed in to the Codex CLI");
+    assert!(!info.can_disconnect(Provider::Codex), "a CLI sign-in is not an RF connection");
+    assert!(!app.state.can_send(), "a Codex sign-in or check never makes Send ready");
+    // Disconnect releases RF's own connection only: the CLI keeps its sign-in.
+    app.input(Input::Disconnect(Provider::ClaudeCode));
+    assert_eq!(app.state.codex_auth(), CodexAuth::Unchecked, "Disconnect drops the cache, nothing more");
+    app.until("the disconnect", |s| s.connection_task() == ConnectionTask::Idle);
+    assert_eq!(app.check_codex(), CodexAuth::SignedIn);
+    let stdin = stdin_log();
+    assert!(stdin.contains(r#""method":"_rf/codex/status","params":{}"#), "exact empty status params");
+    assert!(stdin.contains(r#""kind":"codex_app_server""#));
     assert!(!app.state.can_send());
     app.finish();
 }
 
 #[test]
-#[ignore = "needs the built rf-engine-c1-test; run crates/rf-code-app/tests/c1_e2e.sh"]
+#[ignore = "needs the built C1 engine; run crates/rf-code-app/tests/c1_e2e.sh"]
+fn c1r1_codex_cancel_ignores_the_late_end_and_never_claims_to_undo_the_cli() {
+    let mut app = Harness::new();
+    app.ready();
+    app.input(Input::SignIn(Provider::Codex));
+    app.until("the sign-in ack", |s| s.current_login_attempt().is_some());
+    app.input(Input::CancelSignIn);
+    app.until("the cancel to end RF's attempt", |s| s.signing_in().is_none());
+    assert_eq!(app.outcome(), Some(ConnectionOutcome::SignInCancelled(Provider::Codex)));
+    // The fake CLI had already saved its sign-in and still ends the old attempt with ok:true.
+    app.settle(Duration::from_millis(500));
+    assert_eq!(app.outcome(), Some(ConnectionOutcome::SignInCancelled(Provider::Codex)), "late end ignored");
+    assert_eq!(app.state.codex_auth(), CodexAuth::Unchecked, "a cancelled attempt commits nothing");
+    assert_eq!(app.info().outcome_line().as_deref(), Some(CODEX_CANCELLED));
+    // Only a new Check observes what the CLI kept.
+    assert_eq!(app.check_codex(), CodexAuth::SignedIn);
+    let stdin = stdin_log();
+    assert!(stdin.contains(r#""method":"_rf/codex/login/cancel""#), "Codex cancel in its own namespace");
+    assert!(!stdin.contains("_rf/claude/login/cancel"), "no cross-namespace cancel");
+    assert!(!app.state.can_send());
+    app.finish();
+}
+
+#[test]
+#[ignore = "needs the built C1 engine; run crates/rf-code-app/tests/c1_e2e.sh"]
 fn c1_claude_code_sign_in_has_no_page() {
     let mut app = Harness::new();
     app.ready();
-    let outcome = app.sign_in(Provider::ClaudeCode, None);
-    assert!(app.decisions.is_empty());
-    assert_eq!(outcome, Some(ConnectionOutcome::SignedIn(Provider::ClaudeCode)));
-    assert_eq!(app.settled_line(), "Signed in to Claude Code.");
+    app.input(Input::SignIn(Provider::ClaudeCode));
+    app.until("the sign-in to end", |s| s.signing_in().is_none());
+    assert_eq!(app.outcome(), Some(ConnectionOutcome::SignedIn(Provider::ClaudeCode)));
+    app.until("the sign-in's check to answer", |s| s.connection_task() == ConnectionTask::Idle);
+    assert_eq!(app.info().outcome_line().as_deref(), Some("Signed in to Claude Code."));
     assert!(!app.state.can_send());
+    app.finish();
+}
+
+#[test]
+#[ignore = "needs the built C1 engine; run crates/rf-code-app/tests/c1_e2e.sh"]
+fn c1r1_retired_chatgpt_notification_turns_connection_features_off() {
+    let mut app = Harness::new();
+    app.ready();
+    app.input(Input::Connect(ConnectTarget::ClaudeCode { model: Some(DEPRECATED_MODEL.into()) }));
+    app.until("the incompatible engine", |s| s.capabilities() == &Capabilities::Incompatible);
+    app.settle(Duration::from_millis(200));
+    let info = app.info();
+    for p in Provider::ALL {
+        assert!(!info.can_sign_in(p) && !info.can_check(p), "{p:?}");
+        assert_eq!(info.status_text(p), INCOMPATIBLE);
+    }
+    app.input(Input::SignIn(Provider::Codex));
+    app.input(Input::CheckCodex);
+    assert_eq!(app.state.connection_task(), ConnectionTask::Idle, "nothing starts on this engine");
+    assert!(!app.state.can_send(), "Send is blocked");
     app.finish();
 }

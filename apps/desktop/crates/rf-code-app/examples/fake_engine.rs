@@ -7,10 +7,20 @@
 //! ends `cancelled` once, a waiting approval is dropped), unknown ids `-32602` `session_not_found`,
 //! one prompt per session (`-32001`). Turns in different sessions stream at the same time.
 //!
-//! G4-C1: the connection wire with synthetic fixtures only: `_rf/listConnections`,
-//! `_rf/connection/capabilities` (both providers `fixture`), `_rf/setConnection`, `_rf/disconnect`,
-//! `_rf/login` (ends at once, never sends a sign-in page, so nothing opens a browser), the login
-//! cancels and the ChatGPT account methods. No credentials exist anywhere.
+//! G4-C1-R1: the connection wire v2 (Codex CLI amendment r3 §3.1) with a synthetic CLI fake only:
+//! `_rf/listConnections`, `_rf/connection/capabilities` v2 (Claude Code `fixture`, Codex CLI
+//! `canChat:false`/`disabled`), `_rf/setConnection`, `_rf/disconnect` (never a CLI logout),
+//! `_rf/login`, `_rf/codex/status`, `_rf/codex/login/cancel`, `_rf/claude/login/cancel`. The fake
+//! "Codex CLI" is one in-memory boolean: a Codex sign-in ends after [`CODEX_LOGIN`]; a Cancel
+//! before that answers `{}` and then, like a CLI that already saved its sign-in, still sends a
+//! late `ok:true` end the app must ignore. Claude Code sign-in ends at once. No CLI, browser,
+//! HOME, Keychain or credential is touched. `_rf/setConnection` Claude Code with model
+//! [`DEPRECATED_MODEL`] answers, then sends a retired `_rf/chatgpt/login/ended` notification
+//! (r3 §5.3-9 scenario).
+//!
+//! G4-B folders: `_rf/workspace/open` binds the folder the app names and echoes its expected
+//! identity back (the fake reads no file and proves nothing); `_rf/workspace/refresh` repeats the
+//! last binding (`-32602` `workspace_not_bound` before one).
 //!
 //! Prompt text picks the scenario: `approve` (approval card with Allow once), `noallow` (approval
 //! without an allow option), `error` (prompt fails), `long` (slow stream until Stop), `flood`
@@ -50,8 +60,10 @@ fn main() {
         next_request: 1,
         sessions: BTreeMap::new(),
         active: Some(CLAUDE.into()),
-        accounts: Vec::new(),
+        codex_signed_in: false,
+        codex_login: None,
         next_attempt: 1,
+        workspace: None,
     }
     .run();
 }
@@ -65,13 +77,21 @@ struct Fake {
     sessions: BTreeMap<String, Session>,
     /// The active connection kind (`None`: no provider).
     active: Option<String>,
-    /// Synthetic ChatGPT accounts: (local id, label, active).
-    accounts: Vec<(String, String, bool)>,
+    /// The fake Codex CLI's own sign-in (it belongs to the CLI, not to RF).
+    codex_signed_in: bool,
+    /// The Codex sign-in that runs: attempt id and when the fake CLI finishes it.
+    codex_login: Option<(String, Instant)>,
     next_attempt: u64,
+    /// The bound folder as `_rf/workspace/*` answers it (echoed, never read from disk).
+    workspace: Option<Value>,
 }
 
 const CLAUDE: &str = "claude_code";
-const CHATGPT: &str = "codex_app_server";
+const CODEX: &str = "codex_app_server";
+/// How long the fake Codex CLI sign-in takes (time to press Cancel).
+const CODEX_LOGIN: Duration = Duration::from_millis(1500);
+/// `_rf/setConnection` Claude Code with this model triggers the retired-notification scenario.
+const DEPRECATED_MODEL: &str = "fake-deprecated-notice";
 
 struct Session {
     created_ms: u64,
@@ -132,7 +152,12 @@ fn words(text: &str) -> Vec<String> {
 impl Fake {
     fn run(&mut self) {
         loop {
-            let next = self.sessions.values().filter_map(|s| s.turn.as_ref()?.due).min();
+            let next = self
+                .sessions
+                .values()
+                .filter_map(|s| s.turn.as_ref()?.due)
+                .chain(self.codex_login.as_ref().map(|(_, due)| *due))
+                .min();
             let message = match next {
                 Some(due) => match self.rx.recv_timeout(due.saturating_duration_since(Instant::now())) {
                     Ok(m) => Some(m),
@@ -191,6 +216,20 @@ impl Fake {
                     .collect();
                 reply(&id, json!({"sessions": sessions}));
             }
+            Some("_rf/workspace/open") => {
+                let (Some(path), Some(identity)) =
+                    (params.get("cwd").and_then(Value::as_str), params.get("expectedIdentity"))
+                else {
+                    return fail(&id, -32602, "Invalid params", None);
+                };
+                let workspace = json!({"path": path, "identity": identity, "branch": null});
+                self.workspace = Some(workspace.clone());
+                reply(&id, json!({"simulationOnly": true, "workspace": workspace}));
+            }
+            Some("_rf/workspace/refresh") => match self.workspace.clone() {
+                Some(workspace) => reply(&id, json!({"simulationOnly": true, "workspace": workspace})),
+                None => fail(&id, -32602, "Invalid params", Some("workspace_not_bound")),
+            },
             Some("_rf/session/close") => {
                 let Some(sid) = session_id.filter(|sid| self.sessions.contains_key(sid)) else {
                     return fail(&id, -32602, "Invalid params", Some("session_not_found"));
@@ -208,15 +247,7 @@ impl Fake {
     /// The active status as `_rf/connection` params.
     fn status(&self) -> Value {
         match &self.active {
-            Some(kind) => {
-                let mut status = json!({"seq": self.seq, "kind": kind, "state": "ready", "model": "fake-model"});
-                if kind == CHATGPT
-                    && let Some((_, label, _)) = self.accounts.iter().find(|a| a.2)
-                {
-                    status["account"] = json!(label);
-                }
-                status
-            }
+            Some(kind) => json!({"seq": self.seq, "kind": kind, "state": "ready", "model": "fake-model"}),
             None => json!({"seq": self.seq, "kind": null, "state": "none"}),
         }
     }
@@ -232,96 +263,85 @@ impl Fake {
         reply(id, self.status());
     }
 
-    /// G4-C1 connection methods; `false` for any other `_rf/` method.
+    /// G4-C1-R1 connection methods (v2); `false` for any other `_rf/` method, so the retired
+    /// `_rf/chatgpt/*` requests get no answer from here.
     fn connection(&mut self, method: &str, id: &Value, params: &Value) -> bool {
-        let local_id = params.get("localId").and_then(Value::as_str).map(str::to_owned);
+        let kind = params.get("kind").and_then(Value::as_str).unwrap_or_default().to_string();
         match method {
             "_rf/listConnections" => reply(
                 id,
                 json!({
                     "kinds": [
                         {"kind": CLAUDE, "label": "Claude Code", "available": true, "signedIn": true},
-                        {"kind": CHATGPT, "label": "ChatGPT", "available": true, "signedIn": !self.accounts.is_empty()},
+                        {"kind": CODEX, "label": "Codex CLI (ChatGPT)", "available": true, "signedIn": self.codex_signed_in},
                     ],
                     "active": self.status(),
                 }),
             ),
             "_rf/connection/capabilities" => reply(
                 id,
-                json!({"version": 1, "kinds": [
+                json!({"version": 2, "kinds": [
                     {"kind": CLAUDE, "canLogin": true, "canChat": true, "executionPolicy": "fixture"},
-                    {"kind": CHATGPT, "canLogin": true, "canChat": true, "executionPolicy": "fixture"},
+                    {"kind": CODEX, "canLogin": true, "canChat": false, "executionPolicy": "disabled"},
                 ]}),
             ),
+            "_rf/codex/status" => {
+                let method = if self.codex_signed_in { "chatgpt" } else { "none" };
+                reply(id, json!({"signedIn": self.codex_signed_in, "authMethod": method}));
+            }
+            "_rf/setConnection" if kind == CODEX => {
+                // C1 never makes Codex ready (r3 §3.1).
+                let code = if self.codex_signed_in { "codex_version_unsupported" } else { "codex_signin_required" };
+                fail(id, -32004, "Connection unavailable", Some(code));
+            }
             "_rf/setConnection" => {
-                let kind = params.get("kind").and_then(Value::as_str).unwrap_or_default();
-                if kind == CHATGPT && !self.accounts.iter().any(|a| Some(&a.0) == local_id.as_ref()) {
-                    return {
-                        fail(id, -32004, "Sign in first", Some("chatgpt_signin_required"));
-                        true
-                    };
-                }
-                if kind == CHATGPT {
-                    self.accounts.iter_mut().for_each(|a| a.2 = Some(&a.0) == local_id.as_ref());
-                }
-                self.active = Some(kind.to_string());
+                self.active = Some(kind);
                 self.answer_status(id);
+                if params.pointer("/params/model").and_then(Value::as_str) == Some(DEPRECATED_MODEL) {
+                    send(json!({"jsonrpc": "2.0", "method": "_rf/chatgpt/login/ended", "params": {
+                        "attemptId": format!("a_{:032x}", 0), "ok": true
+                    }}));
+                }
             }
             "_rf/disconnect" => {
-                self.active = None;
+                // RF's connection only: the fake CLI keeps its sign-in.
+                if self.active.as_deref() == Some(kind.as_str()) {
+                    self.active = None;
+                }
                 self.answer_status(id);
             }
             "_rf/login" => {
-                let kind = params.get("kind").and_then(Value::as_str).unwrap_or_default().to_string();
                 let attempt = format!("a_{:032x}", self.next_attempt);
                 self.next_attempt += 1;
                 reply(id, json!({"attemptId": attempt}));
-                if kind == CHATGPT {
-                    let local = local_id.unwrap_or_else(|| format!("acct_{}", self.accounts.len() + 1));
-                    if !self.accounts.iter().any(|a| a.0 == local) {
-                        let label = format!("Test account {}", self.accounts.len() + 1);
-                        self.accounts.push((local.clone(), label, false));
+                if kind == CODEX {
+                    if self.codex_signed_in {
+                        // Already signed in to the CLI: nothing runs, the sign-in is kept.
+                        send(json!({"jsonrpc": "2.0", "method": "_rf/codex/login/ended", "params": {
+                            "attemptId": attempt, "ok": true
+                        }}));
+                    } else {
+                        self.codex_login = Some((attempt, Instant::now() + CODEX_LOGIN));
                     }
-                    send(json!({"jsonrpc": "2.0", "method": "_rf/chatgpt/login/ended", "params": {
-                        "attemptId": attempt, "ok": true, "localId": local
-                    }}));
                 } else {
                     send(json!({"jsonrpc": "2.0", "method": "_rf/claude/login/ended", "params": {
                         "attemptId": attempt, "ok": true
                     }}));
                 }
             }
-            "_rf/chatgpt/login/cancel" | "_rf/claude/login/cancel" => reply(id, json!({})),
-            "_rf/chatgpt/accounts/list" => {
-                let accounts: Vec<Value> = self
-                    .accounts
-                    .iter()
-                    .map(|(local, label, active)| {
-                        json!({"localId": local, "label": label, "email": null, "planEnabled": true, "active": active})
-                    })
-                    .collect();
-                reply(id, json!({"accounts": accounts}));
-            }
-            "_rf/chatgpt/accounts/setActive" => {
-                self.accounts.iter_mut().for_each(|a| a.2 = Some(&a.0) == local_id.as_ref());
-                self.answer_status(id);
-            }
-            "_rf/chatgpt/accounts/rename" => {
-                let label = params.get("label").and_then(Value::as_str).unwrap_or_default().to_string();
-                if let Some(account) = self.accounts.iter_mut().find(|a| Some(&a.0) == local_id.as_ref()) {
-                    account.1 = label;
-                }
+            "_rf/codex/login/cancel" => {
                 reply(id, json!({}));
-            }
-            "_rf/chatgpt/accounts/signOut" => {
-                let was_active = self.accounts.iter().any(|a| a.2 && Some(&a.0) == local_id.as_ref());
-                self.accounts.retain(|a| Some(&a.0) != local_id.as_ref());
-                reply(id, json!({"remoteRevoked": false, "localDeleted": true}));
-                if was_active && self.active.as_deref() == Some(CHATGPT) {
-                    self.active = None;
-                    self.announce();
+                let attempt = params.get("attemptId").and_then(Value::as_str);
+                if let Some((current, _)) = self.codex_login.take_if(|(current, _)| Some(current.as_str()) == attempt) {
+                    // The CLI had already saved its sign-in: RF cannot undo it, and the late
+                    // end must not be committed by the app.
+                    self.codex_signed_in = true;
+                    send(json!({"jsonrpc": "2.0", "method": "_rf/codex/login/ended", "params": {
+                        "attemptId": current, "ok": true
+                    }}));
                 }
             }
+            "_rf/claude/login/cancel" => reply(id, json!({})),
             _ => return false,
         }
         true
@@ -398,6 +418,12 @@ impl Fake {
     /// Send every chunk that is due.
     fn tick(&mut self) {
         let now = Instant::now();
+        if let Some((attempt, _)) = self.codex_login.take_if(|(_, due)| *due <= now) {
+            self.codex_signed_in = true;
+            send(json!({"jsonrpc": "2.0", "method": "_rf/codex/login/ended", "params": {
+                "attemptId": attempt, "ok": true
+            }}));
+        }
         let mut finished = Vec::new();
         for (sid, session) in &mut self.sessions {
             let Some(turn) = session.turn.as_mut() else { continue };
