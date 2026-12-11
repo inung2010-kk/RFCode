@@ -948,3 +948,16 @@ fn l6_a_stale_or_busy_answer_keeps_the_card_off_until_it_closes() {
         assert!(state.codex_pending().is_none(), "{code}");
     }
 }
+
+#[test]
+fn m1_a_first_request_binds_by_its_session_and_the_held_output_follows() {
+    let mut state = started();
+    let a = state.active_id();
+    codex(&mut state, CodexEventKind::RootThread { thread_id: ROOT.into() });
+    codex(&mut state, delta("early"));
+    assert!(agent_texts(&state, a).is_empty());
+    ask(&mut state, int(1));
+    assert!(!incompatible(&state));
+    assert_eq!(agent_texts(&state, a), vec!["early".to_string()]);
+    assert_eq!(state.codex_pending().unwrap().request.key, int(1));
+}
