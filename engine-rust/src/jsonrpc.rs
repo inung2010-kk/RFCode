@@ -15,6 +15,8 @@ pub const INTERNAL_ERROR: i64 = -32603;
 pub const NOT_INITIALIZED: i64 = -32002;
 /// Server-defined range: every in-flight slot is taken; the request is refused, not queued (ADR-0001 T1).
 pub const SERVER_BUSY: i64 = -32001;
+/// Server-defined range: the connection control is unavailable (G4-C1).
+pub const CONNECTION_UNAVAILABLE: i64 = -32004;
 /// Server-defined range: the process already holds the maximum number of sessions (G4-A).
 pub const SESSION_LIMIT: i64 = -32003;
 

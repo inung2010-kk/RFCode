@@ -4,7 +4,7 @@
 //! `_rf/disconnect`, the restore at start and every `session/prompt` turn go through it.
 //! Responses carry codes only, never request text (§4.2, #59 L3).
 
-use crate::io::{AsyncHandler, Engine};
+use crate::io::{AsyncHandler, Engine, HandlerError};
 use crate::prompt::{handler_from, Model, OpenError, Opening, Pick};
 use crate::session::Sessions;
 use crate::workspace::WorkspaceState;
@@ -249,6 +249,25 @@ impl Connections {
         s
     }
 
+    /// G4-C1 `_rf/connection/capabilities`: a build/policy snapshot, never a Ready claim.
+    /// `executionPolicy` is one of `disabled|fixture|text_only`; no `tools` value is issued.
+    pub fn capabilities(&self) -> Value {
+        let kinds: Vec<Value> = Kind::ALL
+            .iter()
+            .map(|&kind| {
+                // C1 production has no real login/adapter yet: every kind is closed. The debug
+                // `rf-engine-c1-test` binary replaces this snapshot with its fixture policy.
+                json!({
+                    "kind": kind.name(),
+                    "canLogin": false,
+                    "canChat": false,
+                    "executionPolicy": "disabled"
+                })
+            })
+            .collect();
+        json!({"version": 1, "kinds": kinds})
+    }
+
     /// A refused request: nothing ran, the active connection and `seq` are unchanged.
     fn refusal(&self, kind: Option<Kind>, code: &str) -> Value {
         json!({"seq": self.seq.get(), "kind": kind.map(Kind::name), "state": "error", "code": code})
@@ -433,15 +452,156 @@ fn check_params(kind: Kind, params: Map<String, Value>) -> Option<Map<String, Va
     Some(params)
 }
 
-/// ADR 0005 §8: ADR 0003 §9's account methods under `_rf/chatgpt/`.
-pub const CHATGPT_METHODS: [&str; 6] = [
-    "_rf/chatgpt/accounts/list",
-    "_rf/chatgpt/login/start",
-    "_rf/chatgpt/login/cancel",
-    "_rf/chatgpt/accounts/setActive",
-    "_rf/chatgpt/accounts/rename",
-    "_rf/chatgpt/accounts/signOut",
+/// Fixed connection-control codes (G4-C ARCH §3.2). A refusal keeps the previous Status and never
+/// sends `_rf/connection`; the code travels in `error.data.code` and `Status.code` alike.
+pub const CONTROL_CODES: [&str; 28] = [
+    "connection_locked",
+    "connection_busy",
+    "unsupported",
+    "invalid_params",
+    "no_connection",
+    "storage_failed",
+    "preset_integrity_failed",
+    "invalid_api_key",
+    "tools_not_isolated",
+    "tool_execution_unavailable",
+    "claude_code_not_found",
+    "claude_code_login_cancelled",
+    "claude_code_login_timeout",
+    "chatgpt_signin_required",
+    "chatgpt_consent_declined",
+    "chatgpt_login_cancelled",
+    "chatgpt_login_timeout",
+    "chatgpt_plan_disabled",
+    "chatgpt_account_mismatch",
+    "chatgpt_not_eligible",
+    "chatgpt_usage_limit",
+    "chatgpt_unavailable",
+    "chatgpt_auth_expired",
+    "chatgpt_client_invalid",
+    "chatgpt_storage_failed",
+    "chatgpt_unsupported",
+    "codex_unavailable",
+    "codex_version_unsupported",
 ];
+
+/// Map a legacy `Status.code` refusal to the G4-C JSON-RPC error shape. Unknown internal codes are
+/// hidden behind `unsupported`; they never become a new wire code.
+pub(crate) fn control_error(code: &str) -> HandlerError {
+    let code = CONTROL_CODES.iter().find(|known| **known == code).copied().unwrap_or("unsupported");
+    match code {
+        "invalid_params" => HandlerError::InvalidParamsCode("invalid_params"),
+        "connection_busy" => HandlerError::ConnectionBusy,
+        _ => HandlerError::Connection(code),
+    }
+}
+
+/// Exact object with only `allowed` keys; unknown fields and non-objects are refused.
+pub(crate) fn exact_object(p: Option<Value>, allowed: &[&str]) -> Option<Map<String, Value>> {
+    let object = p?.as_object()?.clone();
+    if object.keys().any(|key| !allowed.contains(&key.as_str())) {
+        return None;
+    }
+    Some(object)
+}
+
+/// A non-secret display/identifier field: printable, non-empty, at most 256 bytes.
+pub(crate) fn plain_field(value: &Value) -> Option<&str> {
+    value
+        .as_str()
+        .filter(|text| !text.is_empty() && text.len() <= MAX_FIELD_BYTES && !text.chars().any(char::is_control))
+}
+
+/// `_rf/login`: `{kind:"codex_app_server", localId?}` or `{kind:"claude_code"}` only.
+fn parse_login(p: Option<Value>) -> Option<Kind> {
+    let object = exact_object(p, &["kind", "localId"])?;
+    let kind = Kind::parse(object.get("kind")?.as_str()?)?;
+    match kind {
+        Kind::CodexAppServer => {
+            if let Some(local_id) = object.get("localId") {
+                plain_field(local_id)?;
+            }
+        }
+        Kind::ClaudeCode => {
+            if object.contains_key("localId") {
+                return None;
+            }
+        }
+        Kind::Byok | Kind::Preset => return None,
+    }
+    Some(kind)
+}
+
+/// `a_` + 32 lowercase hex.
+fn attempt_id(value: &Value) -> Option<&str> {
+    let id = value.as_str()?;
+    let hex = id.strip_prefix("a_")?;
+    (hex.len() == 32 && hex.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())).then_some(id)
+}
+
+fn parse_cancel(p: Option<Value>) -> Option<()> {
+    let object = exact_object(p, &["attemptId"])?;
+    if object.len() != 1 {
+        return None;
+    }
+    attempt_id(object.get("attemptId")?)?;
+    Some(())
+}
+
+/// Account method params, exact. `list` is `{}`; `setActive`/`signOut` take `{localId}`;
+/// `rename` takes `{localId,label}`.
+fn parse_accounts(method: &str, p: Option<Value>) -> Option<()> {
+    let object = exact_object(
+        p,
+        if method.ends_with("/rename") {
+            &["localId", "label"]
+        } else if method.ends_with("/list") {
+            &[]
+        } else {
+            &["localId"]
+        },
+    )?;
+    match method {
+        "_rf/chatgpt/accounts/list" => (object.is_empty()).then_some(()),
+        "_rf/chatgpt/accounts/rename" => {
+            if object.len() != 2 {
+                return None;
+            }
+            plain_field(object.get("localId")?)?;
+            plain_field(object.get("label")?)?;
+            Some(())
+        }
+        _ => {
+            if object.len() != 1 {
+                return None;
+            }
+            plain_field(object.get("localId")?)?;
+            Some(())
+        }
+    }
+}
+
+/// `_rf/login` in a production engine: locked kinds are refused before any account access; a kind
+/// that this build cannot log in returns `unsupported`. No attempt is started here.
+fn login(c: &Connections, p: Option<Value>) -> Result<Value, HandlerError> {
+    let kind = parse_login(p).ok_or(HandlerError::InvalidParamsCode("invalid_params"))?;
+    c.open_kind(kind).map_err(control_error)?;
+    Err(HandlerError::Connection("unsupported"))
+}
+
+/// Cancel is an idempotent no-op when no matching attempt exists; the production engine has none.
+fn cancel(p: Option<Value>) -> Result<Value, HandlerError> {
+    parse_cancel(p).ok_or(HandlerError::InvalidParamsCode("invalid_params"))?;
+    Ok(json!({}))
+}
+
+/// Account methods in a production engine: the codex kind is locked in release, and no account store
+/// is wired yet. The lock check stays before any store access.
+fn accounts(c: &Connections, method: &str, p: Option<Value>) -> Result<Value, HandlerError> {
+    parse_accounts(method, p).ok_or(HandlerError::InvalidParamsCode("invalid_params"))?;
+    c.open_kind(Kind::CodexAppServer).map_err(control_error)?;
+    Err(HandlerError::Connection("unsupported"))
+}
 
 /// Registers `session/prompt` (its model comes from `picker`, so every turn goes through `open_kind`) and
 /// the connection methods. `_rf/connection` goes out when a request changed the Status.
@@ -471,6 +631,11 @@ fn register_inner(
         Rc::new(move |p, ctx| {
             let (v, changed) = f(&c, p);
             Box::pin(async move {
+                if !changed {
+                    if let Some(code) = v.get("code").and_then(Value::as_str) {
+                        return Err(control_error(code));
+                    }
+                }
                 if changed {
                     let _ = ctx.notify("_rf/connection", &v).await;
                 }
@@ -479,11 +644,35 @@ fn register_inner(
         })
     };
     engine.register("_rf/listConnections", h(|c, _| (c.list(), false)));
+    engine.register("_rf/connection/capabilities", h(|c, _| (c.capabilities(), false)));
     engine.register("_rf/setConnection", h(Connections::set));
     engine.register("_rf/disconnect", h(Connections::disconnect));
-    engine.register("_rf/login", h(|c, p| (c.chatgpt(only_kind(p.as_ref(), &["kind", "localId"])), false)));
-    for m in CHATGPT_METHODS {
-        engine.register(m, h(|c, _| (c.chatgpt(Some(Kind::CodexAppServer)), false)));
+
+    let login_conn = c.clone();
+    engine.register(
+        "_rf/login",
+        Rc::new(move |p, _ctx| {
+            let c = login_conn.clone();
+            Box::pin(async move { login(&c, p) })
+        }),
+    );
+    for method in ["_rf/chatgpt/login/cancel", "_rf/claude/login/cancel"] {
+        engine.register(method, Rc::new(move |p, _ctx| Box::pin(async move { cancel(p) })));
+    }
+    for method in [
+        "_rf/chatgpt/accounts/list",
+        "_rf/chatgpt/accounts/setActive",
+        "_rf/chatgpt/accounts/rename",
+        "_rf/chatgpt/accounts/signOut",
+    ] {
+        let conn = c.clone();
+        engine.register(
+            method,
+            Rc::new(move |p, _ctx| {
+                let c = conn.clone();
+                Box::pin(async move { accounts(&c, method, p) })
+            }),
+        );
     }
 }
 

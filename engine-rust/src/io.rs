@@ -6,7 +6,7 @@
 
 use crate::jsonrpc::{
     encode_error, encode_error_with_data, encode_notification, encode_request, encode_result, scan, ReadLine, Scan,
-    INTERNAL_ERROR, INVALID_PARAMS, MAX_LINE_BYTES, SERVER_BUSY, SESSION_LIMIT,
+    CONNECTION_UNAVAILABLE, INTERNAL_ERROR, INVALID_PARAMS, MAX_LINE_BYTES, SERVER_BUSY, SESSION_LIMIT,
 };
 use crate::permission::{
     self, PendingPermission, PermissionDecision, PermissionState, MAX_PERMISSION_LINE_BYTES, PERMISSION_TIMEOUT,
@@ -15,7 +15,8 @@ use crate::server::{truncate, Connection, Step};
 use crate::{EXIT_OK, EXIT_PEER};
 use serde_json::Value;
 use std::{
-    collections::HashMap,
+    cell::RefCell,
+    collections::{HashMap, VecDeque},
     future::Future,
     pin::Pin,
     rc::Rc,
@@ -56,6 +57,12 @@ pub enum HandlerError {
     Path(&'static str),
     /// G4-B: root IO/identity/local-filesystem failure (-32603 + workspace_unavailable).
     WorkspaceUnavailable,
+    /// G4-C1: a connection control refusal (-32004) carrying a fixed code in `error.data.code`.
+    Connection(&'static str),
+    /// G4-C1: the connection coordinator already runs another control operation.
+    ConnectionBusy,
+    /// G4-C1: invalid params on a connection control request (-32602 + invalid_params).
+    InvalidParamsCode(&'static str),
 }
 
 impl HandlerError {
@@ -68,6 +75,9 @@ impl HandlerError {
             Self::SessionNotFound => INVALID_PARAMS,
             Self::Path(_) => INVALID_PARAMS,
             Self::WorkspaceUnavailable => INTERNAL_ERROR,
+            Self::Connection(_) => CONNECTION_UNAVAILABLE,
+            Self::ConnectionBusy => SERVER_BUSY,
+            Self::InvalidParamsCode(_) => INVALID_PARAMS,
         }
     }
 
@@ -80,6 +90,9 @@ impl HandlerError {
             Self::SessionNotFound => "Invalid params",
             Self::Path(_) => "Invalid params",
             Self::WorkspaceUnavailable => "Internal error",
+            Self::Connection(_) => "Connection unavailable",
+            Self::ConnectionBusy => "Server busy",
+            Self::InvalidParamsCode(_) => "Invalid params",
         }
     }
 
@@ -90,6 +103,9 @@ impl HandlerError {
             Self::SessionNotFound => Some("session_not_found"),
             Self::Path(code) => Some(code),
             Self::WorkspaceUnavailable => Some("workspace_unavailable"),
+            Self::Connection(code) => Some(code),
+            Self::ConnectionBusy => Some("connection_busy"),
+            Self::InvalidParamsCode(code) => Some(code),
             _ => None,
         }
     }
@@ -117,14 +133,39 @@ pub struct Ctx {
     out: mpsc::Sender<String>,
     cancel: watch::Receiver<bool>,
     permissions: Rc<PermissionState>,
+    /// G4-C1: notifications that must follow this request's result (`_rf/chatgpt/openUrl` after the
+    /// login ack). The dispatcher drains this only after it has queued the result.
+    #[allow(dead_code)] // The G4-C1 fixture (test-provider) is the only user until real login starts.
+    deferred: Rc<RefCell<VecDeque<String>>>,
 }
 impl Ctx {
+    /// G4-C1 fixture tests: a standalone context with no outstanding request.
+    #[cfg(test)]
+    pub(crate) fn fixture_test_ctx(out: mpsc::Sender<String>) -> Self {
+        let (fire, cancel) = watch::channel(false);
+        // Keep the sender alive for the test process: a closed channel looks like shutdown to
+        // Notifier and would suppress the mock login's ended event.
+        std::mem::forget(fire);
+        Self { out, cancel, permissions: PermissionState::new(), deferred: Rc::new(RefCell::new(VecDeque::new())) }
+    }
+
     pub fn is_cancelled(&self) -> bool {
         *self.cancel.borrow()
     }
     /// Resolves once `session/cancel` (or shutdown) reaches this request.
     pub async fn cancelled(&self) {
         let _ = self.cancel.clone().wait_for(|c| *c).await;
+    }
+
+    /// A handle for notifications that outlive this request (a mock login that finishes later).
+    pub fn notifier(&self) -> Notifier {
+        Notifier { out: self.out.clone(), cancel: self.cancel.clone() }
+    }
+
+    /// Queue `method` to be sent after this request's result. Order within the queue is preserved.
+    #[allow(dead_code)] // G4-C1 fixture only; keep the ordering primitive for real login in C2.
+    pub(crate) fn reply_then(&self, method: &str, params: &Value) {
+        self.deferred.borrow_mut().push_back(encode_notification(method, params));
     }
 
     async fn send_text(&self, text: String) -> Result<(), Stopped> {
@@ -238,6 +279,29 @@ impl Ctx {
             }
         }
         decision
+    }
+}
+
+/// G4-C1: a cloneable notification handle used by a control operation that finishes after its
+/// request (the mock login). It respects shutdown cancellation and never touches stdout directly.
+#[derive(Clone)]
+pub struct Notifier {
+    out: mpsc::Sender<String>,
+    cancel: watch::Receiver<bool>,
+}
+
+impl Notifier {
+    pub async fn notify(&self, method: &str, params: &Value) -> Result<(), Stopped> {
+        if *self.cancel.borrow() {
+            return Err(Stopped);
+        }
+        let line = encode_notification(method, params);
+        let mut cancel = self.cancel.clone();
+        tokio::select! {
+            biased;
+            _ = cancel.wait_for(|c| *c) => Err(Stopped),
+            r = self.out.send(line) => r.map_err(|_| Stopped),
+        }
     }
 }
 
@@ -359,7 +423,15 @@ impl Engine {
                     // must still work when all prompt slots are used.
                     let control = matches!(
                         method.as_str(),
-                        "_rf/session/list" | "_rf/session/close" | "_rf/workspace/open" | "_rf/workspace/refresh"
+                        "_rf/session/list"
+                            | "_rf/session/close"
+                            | "_rf/workspace/open"
+                            | "_rf/workspace/refresh"
+                            | "_rf/listConnections"
+                            | "_rf/connection/capabilities"
+                            | "_rf/login"
+                            | "_rf/chatgpt/login/cancel"
+                            | "_rf/claude/login/cancel"
                     );
                     let slot = if control {
                         let Ok(slot) = control_gate.clone().try_acquire_owned() else {
@@ -391,7 +463,8 @@ impl Engine {
                     let out = tx.clone();
                     let permissions = permissions.clone();
                     tasks.spawn_local(async move {
-                        let ctx = Ctx { out: out.clone(), cancel, permissions };
+                        let deferred = Rc::new(RefCell::new(VecDeque::new()));
+                        let ctx = Ctx { out: out.clone(), cancel, permissions, deferred: deferred.clone() };
                         let text = match handler(params, ctx).await {
                             Ok(v) => encode_result(&id, &v),
                             Err(error) => {
@@ -400,6 +473,14 @@ impl Engine {
                             }
                         };
                         let _ = out.send(text).await; // Err: the writer is gone, which is the exit path already.
+                                                      // G4-C1: only now may the ack's follow-up notification (`openUrl`) go out.
+                        loop {
+                            let next = deferred.borrow_mut().pop_front();
+                            let Some(line) = next else { break };
+                            if out.send(line).await.is_err() {
+                                break;
+                            }
+                        }
                         drop(slot);
                     });
                 }
@@ -505,7 +586,8 @@ mod tests {
         let (tx, mut rx) = mpsc::channel(8);
         let (_fire, cancel) = watch::channel(false);
         let permissions = PermissionState::new();
-        let ctx = Ctx { out: tx, cancel, permissions: permissions.clone() };
+        let ctx =
+            Ctx { out: tx, cancel, permissions: permissions.clone(), deferred: Rc::new(RefCell::new(VecDeque::new())) };
         let params = json!({"sessionId":"s","toolCall":{"toolCallId":"c"},"options":[]});
         let (decision, line) =
             tokio::join!(ctx.request_permission_for("s", 1, "c", &params, Duration::from_millis(20)), rx.recv());
@@ -523,7 +605,12 @@ mod tests {
                 let (tx, _rx) = mpsc::channel(8);
                 let (_fire, cancel) = watch::channel(false);
                 let permissions = PermissionState::new();
-                let ctx = Ctx { out: tx, cancel, permissions: permissions.clone() };
+                let ctx = Ctx {
+                    out: tx,
+                    cancel,
+                    permissions: permissions.clone(),
+                    deferred: Rc::new(RefCell::new(VecDeque::new())),
+                };
                 let params = json!({"sessionId":"s","toolCall":{"toolCallId":"c"},"options":[]});
                 let table = permissions.clone();
                 let late = tokio::task::spawn_local(async move {
@@ -545,7 +632,8 @@ mod tests {
         let (tx, _rx) = mpsc::channel(8);
         let (_fire, cancel) = watch::channel(false);
         let permissions = PermissionState::new();
-        let ctx = Ctx { out: tx, cancel, permissions: permissions.clone() };
+        let ctx =
+            Ctx { out: tx, cancel, permissions: permissions.clone(), deferred: Rc::new(RefCell::new(VecDeque::new())) };
         let params = json!({"sessionId":"s","padding": "x".repeat(MAX_PERMISSION_LINE_BYTES)});
         let decision = ctx.request_permission_for("s", 1, "c", &params, Duration::from_secs(1)).await;
         assert_eq!(decision, PermissionDecision::Unavailable);

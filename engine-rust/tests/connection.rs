@@ -75,8 +75,9 @@ fn l1_locked_kinds_are_shown_locked_and_every_path_refuses() {
     assert_eq!(kind_row(&r[0], "byok"), json!({"kind":"byok","available":true,"locked":null,"label":"API key"}));
     assert_eq!(r[0]["active"], json!({"seq": 0, "kind": null, "state": "none"}));
     for (i, res) in r.iter().enumerate().take(7).skip(1) {
-        assert_eq!(res["code"], "connection_locked", "call {}", i + 1);
-        assert_eq!(res["seq"], 0, "a refusal changes nothing");
+        assert_eq!(res["code"], -32004, "call {}", i + 1);
+        assert_eq!(res["data"]["code"], "connection_locked", "call {}", i + 1);
+        assert!(res.get("seq").is_none(), "a refusal has no Status seq");
     }
     // G2-E: an unknown session is refused before any provider lookup.
     assert_eq!(r[7]["code"], -32602);
@@ -110,7 +111,7 @@ fn refusals_never_echo_request_text() {
             ("_rf/disconnect", json!({"kind": SECRET})),
         ],
     );
-    assert!(r.iter().all(|v| v["code"] == "invalid_params"), "{r:?}");
+    assert!(r.iter().all(|v| v["code"] == -32602 && v["data"]["code"] == "invalid_params"), "{r:?}");
     assert!(!text.contains(SECRET));
     std::fs::remove_dir_all(&h).unwrap();
 }
@@ -140,8 +141,10 @@ fn l3_the_dev_unlock_env_opens_that_kind_only() {
     assert_eq!(kind_row(&r[0], "codex_app_server")["locked"], "release_gate");
     assert_eq!(kind_row(&r[0], "codex_app_server")["available"], false);
     assert_eq!((&r[1]["state"], &r[1]["code"], &r[1]["seq"]), (&json!("none"), &Value::Null, &json!(0)));
-    assert_eq!((&r[2]["code"], &r[2]["seq"]), (&json!("connection_locked"), &json!(0)));
-    assert_eq!(r[3]["code"], "connection_locked");
+    assert_eq!(r[2]["code"], -32004);
+    assert_eq!(r[2]["data"]["code"], "connection_locked");
+    assert_eq!(r[3]["code"], -32004);
+    assert_eq!(r[3]["data"]["code"], "connection_locked");
     if !system {
         // Opened, then the builder looked for `claude` (E-C3): this HOME has none, so the §5.3 code.
         let want = (&json!("claude_code"), &json!("claude_code_not_found"), &json!(1));

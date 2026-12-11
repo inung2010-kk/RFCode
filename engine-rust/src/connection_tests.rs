@@ -42,6 +42,21 @@ fn force_active(c: &Connections, kind: Kind) {
 }
 
 #[test]
+fn capabilities_are_a_closed_c1_snapshot() {
+    let (c, _) = conns(None);
+    let value = c.capabilities();
+    assert_eq!(value["version"], 1);
+    let rows = value["kinds"].as_array().unwrap();
+    assert_eq!(rows.len(), 4);
+    for row in rows {
+        assert_eq!(row["canLogin"], false, "{row}");
+        assert_eq!(row["canChat"], false, "{row}");
+        assert_eq!(row["executionPolicy"], "disabled", "{row}");
+        assert!(row.get("tools").is_none(), "{row}");
+    }
+}
+
+#[test]
 fn l1c_a_turn_on_a_locked_active_kind_is_refused_without_building() {
     for kind in [Kind::ClaudeCode, Kind::CodexAppServer] {
         let (c, built) = conns(None);

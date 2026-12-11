@@ -155,7 +155,10 @@ fn the_release_engine_opens_no_locked_kind_over_json_rpc_or_env() {
     // (request, the one refusal it must get). #107 L3: each one pinned, not just "not ready".
     let mut calls = vec![];
     for k in LOCKED {
-        let refused = |code: &str| serde_json::json!({"state": "error", "code": code});
+        let refused = |code: &str| {
+            let rpc = if code == "invalid_params" { -32602 } else { -32004 };
+            serde_json::json!({"code": rpc, "data": {"code": code}})
+        };
         calls.push((("_rf/setConnection", serde_json::json!({"kind": k, "params": {}})), refused("connection_locked")));
         // The lock is checked before the params; a bad top-level shape or kind name is refused as it is.
         let unlock = serde_json::json!({"kind": k, "params": {"forTests": "1", "unlock": k}});
@@ -166,9 +169,8 @@ fn the_release_engine_opens_no_locked_kind_over_json_rpc_or_env() {
         ] {
             calls.push((("_rf/setConnection", p), refused("invalid_params")));
         }
-        // Login is the codex kind's only: locked there, not a login kind for claude_code.
-        let login = if k == "codex_app_server" { "connection_locked" } else { "invalid_params" };
-        calls.push((("_rf/login", serde_json::json!({"kind": k})), refused(login)));
+        // Both provider logins are valid kinds and locked in the release build.
+        calls.push((("_rf/login", serde_json::json!({"kind": k})), refused("connection_locked")));
     }
     calls.push((("_rf/listConnections", serde_json::json!({})), serde_json::Value::Null));
     let (reqs, want): (Vec<_>, Vec<_>) = calls.into_iter().unzip();
@@ -194,11 +196,10 @@ fn the_release_engine_opens_no_locked_kind_over_json_rpc_or_env() {
                     // The saved codex choice was not opened at start (restored as an error, or dropped).
                     assert_ne!(a["result"]["active"]["state"], "ready", "{env:?} {a}");
                 }
-                // A Status of the one refusal; the plain request names the lock (no seq bump, nothing opened).
+                // A JSON-RPC error for every locked control; no Status, no seq bump, nothing opened.
                 _ => {
-                    let got = serde_json::json!({"state": a["result"]["state"], "code": a["result"]["code"]});
+                    let got = serde_json::json!({"code": a["error"]["code"], "data": a["error"]["data"]});
                     assert_eq!(&got, w, "{env:?} {i}: {m} {p} -> {a}");
-                    assert_eq!(a["result"]["seq"], 0, "{env:?} {i}: {a}");
                 }
             }
         }
