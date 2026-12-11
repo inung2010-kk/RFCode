@@ -152,6 +152,45 @@ MUTATIONS = [
         '''    if False:
         return None, "non-default lifecycle allowlist is not trusted"''',
     ),
+    (
+        "whole-file unescape payload removed",
+        HERE / "g5_pro_public_zero.py",
+        '''        add(rel + "::unescaped-whole", unescaped.encode("utf-8", "replace"))''',
+        '''        pass''',
+    ),
+    (
+        "sourceMappingURL/data literal skip restored",
+        HERE / "g5_pro_public_zero.py",
+        '''        for index, raw in enumerate(_js_string_literals(text)):
+            value = _js_unescape(raw)''',
+        '''        for index, raw in enumerate(_js_string_literals(text)):
+            if "sourceMappingURL" in raw or raw.lstrip().startswith("data:"):
+                continue
+            value = _js_unescape(raw)''',
+    ),
+    (
+        "install evidence regex narrowed",
+        HERE / "g5_npm_lock_check.py",
+        '''    command_re = re.compile(
+        r"\\bnpm\\b(?:\\s+-{1,2}[\\w-]+(?:[ =]\\S+)?)*\\s+"
+        r"(ci|clean-install|install|isntall|i|add|in)\\b[^\\n]*"
+    )''',
+        '''    command_re = re.compile(r"\\bnpm\\s+(?:ci|install|i)\\b[^\\n]*")''',
+    ),
+    (
+        "npmrc colon delimiter restored",
+        HERE / "g5_npm_lock_check.py",
+        '''        if "=" in line:
+            key, value = line.split("=", 1)
+        else:
+            continue''',
+        '''        if "=" in line:
+            key, value = line.split("=", 1)
+        elif ":" in line:
+            key, value = line.split(":", 1)
+        else:
+            continue''',
+    ),
 ]
 
 

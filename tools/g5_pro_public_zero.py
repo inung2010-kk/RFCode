@@ -610,9 +610,13 @@ def _nested_payloads(rel, data):
         add(rel + "::data-url[%d]" % match.start(), decoded)
 
     if rel.lower().endswith(TEXT_LITERAL_SUFFIXES):
+        # Regex literals can make quote pairing unreliable in real minified bundles. After one
+        # whole-file unescape, neutralise quote delimiters so code that lived inside a ?raw string
+        # is tokenized as code instead of one giant string token. Literal-level scanning stays
+        # below for exact matches and a separate finding path.
+        unescaped = _js_unescape(text).replace('"', "").replace("'", "").replace("`", "")
+        add(rel + "::unescaped-whole", unescaped.encode("utf-8", "replace"))
         for index, raw in enumerate(_js_string_literals(text)):
-            if "sourceMappingURL" in raw or raw.lstrip().startswith("data:"):
-                continue
             value = _js_unescape(raw)
             add(rel + "::string[%d]" % index, value.encode("utf-8", "replace"))
 
@@ -1167,9 +1171,44 @@ def self_test():
         check(
             21,
             "long JS double-quoted and template literals are decoded and scanned",
-            sum(1 for f in literal_scan["findings"] if f["path"].startswith("double.js")) >= 1
-            and sum(1 for f in literal_scan["findings"] if f["path"].startswith("template.js")) >= 1,
+            sum(1 for f in literal_scan["findings"] if f["path"].startswith("double.js::string[")) >= 1
+            and sum(1 for f in literal_scan["findings"] if f["path"].startswith("template.js::string[")) >= 1,
             "skip JS string literals",
+        )
+        regex_tree = root / "regex-literal-tree"
+        regex_tree.mkdir()
+        raw_json = json.dumps(secret_text)
+        for name, prefix in (
+            ("slash-quote.js", 'const s = x.replace(/\'/g, "&#39;");\n'),
+            ("double-quote-regex.js", 'const r = /["\']/;\n'),
+            ("backtick-regex.js", "const r = /`/;\n"),
+        ):
+            (regex_tree / name).write_text(prefix + "var __raw = " + raw_json + ";\n", encoding="utf-8")
+        regex_scan = scan_tree(regex_tree, load)
+        check(
+            22,
+            "regex literals plus a ?raw-style original still fail",
+            all(
+                any(f["kind"] in ("exact_hash", "normalized_hash", "structure_hash", "fingerprint") and f["path"].startswith(name) for f in regex_scan["findings"])
+                for name in ("slash-quote.js", "double-quote-regex.js", "backtick-regex.js")
+            ),
+            "remove whole-file unescape",
+        )
+        skip_tree = root / "literal-skip-tree"
+        skip_tree.mkdir()
+        (skip_tree / "map-suffix.js").write_text(
+            "const raw = " + json.dumps(secret_text + "\n//# sourceMappingURL=x.map") + ";\n", encoding="utf-8"
+        )
+        (skip_tree / "data-prefix.js").write_text(
+            "const raw = " + json.dumps("data:text/plain,x " + secret_text) + ";\n", encoding="utf-8"
+        )
+        skip_scan = scan_tree(skip_tree, load)
+        check(
+            22,
+            "sourceMappingURL/data-prefix literals are scanned as their own items",
+            sum(1 for f in skip_scan["findings"] if f["path"].startswith("map-suffix.js::string[")) >= 1
+            and sum(1 for f in skip_scan["findings"] if f["path"].startswith("data-prefix.js::string[")) >= 1,
+            "restore literal skip",
         )
         data_tree = root / "data-url-tree"
         data_tree.mkdir()

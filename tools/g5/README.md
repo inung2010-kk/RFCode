@@ -36,18 +36,22 @@ apply. The only lifecycle exception is the exact `fsevents@2.3.3` record in
 `npm-lifecycle-allowlist.json`; it requires
 `--install-command "npm ci --ignore-scripts"` and
 `apps/desktop/ui/.npmrc` containing an active `ignore-scripts=true` assignment.
-The `.npmrc` is parsed as ini: comment lines are ignored, the last assignment
-wins, and `ignore-scripts=false` fails.
+The `.npmrc` is parsed as ini: only `key=value` assignments are accepted,
+comment lines are ignored, the last assignment wins, and `ignore-scripts=false`
+fails. The `key: value` colon form is not an npm assignment.
 
 `--install-command` is a declaration, not an executed command. The gate never
-runs npm. It statically checks `.github/workflows/*.yml`, `.github/workflows/*.yaml`,
-`script/*.sh`, `scripts/*.sh`, `tools/*.sh` and `Makefile` when present: a line
-with `npm install` or `npm ci` without `--ignore-scripts` fails, and a matching
-`npm ci --ignore-scripts` line is recorded in `installEvidence`. Add
-`--require-install-evidence` when the release checklist needs a matching CI or
-script line; without it, a missing line is recorded as `MISSING`, not silently
-treated as proof. A lifecycle allowlist outside this protected `tools/g5/`
-directory is always `INCOMPLETE`; so is a missing or mismatched `trust.json`.
+runs npm. It statically checks `.github/**/*.y*ml`, `script/*.sh`,
+`scripts/*.sh`, `tools/*.sh`, `Makefile` and every `package.json` outside
+generated directories: `npm install`, `npm i`, `npm add`, `npm in`,
+`npm clean-install`, and options-first forms such as
+`npm --prefix apps/desktop/ui install` fail, while
+`npm --prefix apps/desktop/ui ci --ignore-scripts` is recorded in
+`installEvidence`. Add `--require-install-evidence` when the release checklist
+needs a matching CI or script line; without it, a missing line is recorded as
+`MISSING`, not silently treated as proof. A lifecycle allowlist outside this
+protected `tools/g5/` directory is always `INCOMPLETE`; so is a missing or
+mismatched `trust.json`.
 
 ## desktop Cargo.lock gate
 
@@ -89,9 +93,11 @@ them without updating trust makes the gate incomplete.
 - Long string literals: in `.js`, `.mjs`, `.cjs`, `.jsx`, `.ts`, `.tsx`, `.css`,
   `.html` and `.htm`, string literals of 128 UTF-8 bytes or more are decoded
   once (quote, double-quote and template forms, including `\n`, `\xHH`,
-  `\uHHHH` and `\u{...}` escapes) and scanned as separate items. General
-  `data:` URLs are decoded the same way. A malformed base64 data URL is
-  `invalid_data_url` and fails closed.
+  `\uHHHH` and `\u{...}` escapes) and scanned as separate items. A whole-file
+  unescape pass with quote delimiters neutralised also scans bundles where a
+  regex literal makes quote pairing unreliable, such as a `?raw` string after
+  `/'/g`, `/["']/` or ``/`/``. General `data:` URLs are decoded the same way.
+  A malformed base64 data URL is `invalid_data_url` and fails closed.
 - Nested payloads are never decoded again, so one payload cannot recurse into
   another. Per file, at most 1024 nested payloads and 4 MiB of decoded payload
   bytes are processed. JSON/Map files take at most 64 embedded strings and

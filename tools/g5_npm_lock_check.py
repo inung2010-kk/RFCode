@@ -254,8 +254,6 @@ def _npmrc_values(path):
         line = re.split(r"\s+[#;]", line, 1)[0].strip()
         if "=" in line:
             key, value = line.split("=", 1)
-        elif ":" in line:
-            key, value = line.split(":", 1)
         else:
             continue
         value = value.strip()
@@ -266,34 +264,63 @@ def _npmrc_values(path):
 
 
 def _install_evidence(repo_root):
-    """Statically check CI/scripts for the install command, if present.
+    """Statically check CI, scripts and package.json for npm install commands.
 
     This is evidence, not execution: the gate never runs npm. A forbidden
     command fails; a declared command with no matching script is recorded as
     missing (the declaration and .npmrc remain the primary proof).
     """
     root = Path(repo_root)
-    candidates = []
-    for pattern in (".github/workflows/*.yml", ".github/workflows/*.yaml", "script/*.sh", "scripts/*.sh", "tools/*.sh", "Makefile"):
-        candidates.extend(sorted(root.glob(pattern)))
+    command_re = re.compile(
+        r"\bnpm\b(?:\s+-{1,2}[\w-]+(?:[ =]\S+)?)*\s+"
+        r"(ci|clean-install|install|isntall|i|add|in)\b[^\n]*"
+    )
     evidence, forbidden = [], []
-    command_re = re.compile(r"\bnpm\s+(?:ci|install|i)\b[^\n]*")
-    for path in candidates:
+
+    def record(path, line_number, command):
+        command = " ".join(command.split())
+        item = {"path": path.relative_to(root).as_posix(), "line": line_number, "command": command}
+        subcommand = command_re.search(command)
+        if subcommand and subcommand.group(1) == "ci" and "--ignore-scripts" in command:
+            evidence.append(item)
+        else:
+            forbidden.append(item)
+
+    def scan_text(path, text):
+        for line_number, raw in enumerate(text.splitlines(), 1):
+            line = raw.split("#", 1)[0]
+            for match in command_re.finditer(line):
+                record(path, line_number, match.group(0))
+
+    candidates = set()
+    for pattern in (".github/**/*.yml", ".github/**/*.yaml", "script/*.sh", "scripts/*.sh", "tools/*.sh", "Makefile"):
+        for path in root.glob(pattern):
+            if path.is_file():
+                candidates.add(path)
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [
+            name for name in dirnames if name not in (".git", "node_modules", "target", "dist", "build", ".venv", "venv")
+        ]
+        if "package.json" in filenames:
+            candidates.add(Path(dirpath) / "package.json")
+    for path in sorted(candidates):
         try:
-            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+            text = path.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
-        for line_number, raw in enumerate(lines, 1):
-            line = raw.split("#", 1)[0].strip()
-            match = command_re.search(line)
-            if not match:
+        if path.name == "package.json":
+            try:
+                body = json.loads(text)
+            except json.JSONDecodeError:
                 continue
-            command = " ".join(match.group(0).split())
-            record = {"path": path.relative_to(root).as_posix(), "line": line_number, "command": command}
-            if re.match(r"npm ci --ignore-scripts(?:\s|$)", command):
-                evidence.append(record)
-            else:
-                forbidden.append(record)
+            scripts = body.get("scripts") if isinstance(body, dict) else None
+            if isinstance(scripts, dict):
+                for command in scripts.values():
+                    if isinstance(command, str):
+                        for match in command_re.finditer(command):
+                            record(path, 0, match.group(0))
+        else:
+            scan_text(path, text)
     if forbidden:
         status = "FAIL"
     elif evidence:
@@ -686,6 +713,12 @@ def self_test():
             run(fs_lock, None, cache, False, now, True, {}, lifecycle_policy=policy, repo_root=root, install_command="npm ci --ignore-scripts")[1] == 0,
             "last .npmrc assignment wins",
         )
+        npmrc.write_text("ignore-scripts: true\n", encoding="utf-8")
+        expect(
+            run(fs_lock, None, cache, False, now, True, {}, lifecycle_policy=policy, repo_root=root, install_command="npm ci --ignore-scripts")[1] == 1,
+            "npm ini colon form is not an assignment",
+        )
+        npmrc.write_text("ignore-scripts=true\n", encoding="utf-8")
 
         # A non-default lifecycle allowlist is never trusted without the protected trust file.
         other_allow = root / "elsewhere" / "npm-lifecycle-allowlist.json"
@@ -719,6 +752,40 @@ def self_test():
             run(fs_lock, None, cache, False, now, True, {}, lifecycle_policy=policy, repo_root=root, install_command="npm ci --ignore-scripts")[1] == 1,
             "npm install in CI contradicts the declaration",
         )
+        (workflow / "ci.yml").write_text("run: npm --prefix apps/desktop/ui ci --ignore-scripts\n", encoding="utf-8")
+        result, rc = run(fs_lock, None, cache, False, now, True, {}, lifecycle_policy=policy, repo_root=root, install_command="npm ci --ignore-scripts")
+        expect(rc == 0 and result["installEvidence"]["status"] == "PASS", "npm --prefix ci --ignore-scripts is evidence")
+        (workflow / "ci.yml").write_text("run: npm --prefix apps/desktop/ui install --ignore-scripts\n", encoding="utf-8")
+        expect(
+            run(fs_lock, None, cache, False, now, True, {}, lifecycle_policy=policy, repo_root=root, install_command="npm ci --ignore-scripts")[1] == 1,
+            "npm --prefix install is forbidden",
+        )
+        (workflow / "ci.yml").write_text("run: npm clean-install --ignore-scripts\n", encoding="utf-8")
+        expect(
+            run(fs_lock, None, cache, False, now, True, {}, lifecycle_policy=policy, repo_root=root, install_command="npm ci --ignore-scripts")[1] == 1,
+            "npm clean-install is forbidden",
+        )
+        (workflow / "ci.yml").write_text(
+            "run: npm ci --ignore-scripts\nrun: npm install\n", encoding="utf-8"
+        )
+        expect(
+            run(fs_lock, None, cache, False, now, True, {}, lifecycle_policy=policy, repo_root=root, install_command="npm ci --ignore-scripts")[1] == 1,
+            "a forbidden command fails even beside matching evidence",
+        )
+        (workflow / "ci.yml").write_text("run: npm ci --ignore-scripts\n", encoding="utf-8")
+        (root / "package.json").write_text(
+            json.dumps({"scripts": {"postinstall": "npm install"}}), encoding="utf-8"
+        )
+        expect(
+            run(fs_lock, None, cache, False, now, True, {}, lifecycle_policy=policy, repo_root=root, install_command="npm ci --ignore-scripts")[1] == 1,
+            "package.json npm install is forbidden",
+        )
+        (root / "package.json").write_text(
+            json.dumps({"scripts": {"install:ci": "npm --prefix apps/desktop/ui ci --ignore-scripts"}}),
+            encoding="utf-8",
+        )
+        result, rc = run(fs_lock, None, cache, False, now, True, {}, lifecycle_policy=policy, repo_root=root, install_command="npm ci --ignore-scripts")
+        expect(rc == 0 and result["installEvidence"]["status"] == "PASS", "package.json matching evidence is recorded")
 
     return {"checks": len(checks), "passed": len(checks), "self_test": "PASS"}
 
