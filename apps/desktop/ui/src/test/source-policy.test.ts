@@ -44,6 +44,8 @@ describe("UI source policy", () => {
     expect(S.ipcTimeout).toBe("RF Code did not receive a response. The action may still be in progress.");
     expect(S.protectedContent).toBe("Protected content · Review natively");
     expect(S.notExecuted).toBe("The action did not run.");
+    expect(S.retrySendsOriginal)
+      .toBe("Send retries the original message. You can edit it once RF Code knows the result.");
   });
   it("vite config keeps source maps off and one public @rf/pro alias", () => {
     const config = readFileSync(join(root, "vite.config.ts"), "utf8");

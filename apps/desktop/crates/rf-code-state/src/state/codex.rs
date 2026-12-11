@@ -76,6 +76,11 @@ pub struct CodexTurn {
     /// The C2 generation bound to this conversation while this turn ran (GUARD N-4). Only its
     /// output counts for the turn; a stopped earlier generation's late output is dropped.
     generation: Option<u64>,
+    /// GUARD M-1 (ATLAS: retired, not a floor): generations already seen unbound when this turn
+    /// began. They belong to an earlier turn (stopped or ended), so they never claim this one,
+    /// however late they bind. Generation numbers need not grow. Kept per turn, so a stop here
+    /// never retires the generation another conversation's running turn still waits for.
+    retired: HashSet<u64>,
 }
 
 /// Events held per unbound generation, and unbound generations held at once.
@@ -132,6 +137,17 @@ impl CodexBook {
         self.held_bytes -= held.iter().map(held_bytes).sum::<usize>();
         held
     }
+
+    /// Generations seen (held, spilled, or with a root thread) but bound to no session yet.
+    fn unbound_seen(&self) -> HashSet<u64> {
+        self.held
+            .keys()
+            .chain(self.spilled.iter())
+            .chain(self.roots.keys())
+            .filter(|g| !self.sessions.contains_key(g) && !self.dead.contains(g))
+            .copied()
+            .collect()
+    }
 }
 
 /// r8.3: Codex sends only with `canChat`, policy `codex_passthrough` and the current v6 consent.
@@ -184,7 +200,8 @@ impl AppState {
     /// A new turn is a Codex turn when the active connection is Codex.
     pub(super) fn new_codex_turn(&self) -> Option<CodexTurn> {
         let capability = self.active_capability()?;
-        (Provider::from_wire(&capability.kind) == Some(Provider::Codex)).then(CodexTurn::default)
+        (Provider::from_wire(&capability.kind) == Some(Provider::Codex))
+            .then(|| CodexTurn { retired: self.codex.unbound_seen(), ..CodexTurn::default() })
     }
 
     /// The user chose `index` of the card's menu (with `fields` for a form). Sent once; the card
@@ -562,13 +579,14 @@ impl AppState {
     }
 
     /// A generation bound just now belongs to its conversation's Codex turn, if that turn has
-    /// none yet. One bound before the turn began is an earlier turn's and never claims it.
+    /// none yet. One bound before the turn began is an earlier turn's and never claims it, and
+    /// neither does one seen unbound before the turn began (GUARD M-1, `retired`).
     fn codex_claim(&mut self, generation: u64) {
         let Some(id) = self.codex_route(generation) else { return };
         let Some(codex) = self.conv_mut(id).and_then(|c| c.turn.as_mut()).and_then(|t| t.codex.as_mut()) else {
             return;
         };
-        if codex.generation.is_none() {
+        if codex.generation.is_none() && !codex.retired.contains(&generation) {
             codex.generation = Some(generation);
         }
     }

@@ -18,9 +18,14 @@ import { changeTotals, displayFiles, exitCodeOf, textOf, vendorStatus } from "./
 
 export type Controls = Readonly<Record<string, ControlStatus>>;
 
-/** The only two control results the UI states on its own: an IPC timeout, or Rust evidence of no execution. */
+/**
+ * The only two control results the UI states on its own: no answer (an IPC timeout, or an
+ * unresolved result, GUARD H-1), or Rust evidence of no execution.
+ */
 export function ControlNote({ status }: { status: ControlStatus | undefined }) {
-  if (status?.status === "timeout") return <p className="text-fg-muted" role="status">{S.ipcTimeout}</p>;
+  if (status?.status === "timeout" || status?.status === "unknown") {
+    return <p className="text-fg-muted" role="status">{S.ipcTimeout}</p>;
+  }
   if (status?.status === "notExecuted") return <p className="text-fg-muted" role="status">{S.notExecuted}</p>;
   return null;
 }
@@ -120,12 +125,16 @@ export function ChangesPanel({ items, selected, onSelectFile }:
 }
 
 // Composer: typing stays enabled; only Send follows sendEnabled. No model picker ("Codex default").
+// GUARD H-1: while a prompt is unresolved, the composer shows its original text read-only, and Send
+// retries exactly it, only in its own conversation. Rust's evidence (accepted or notExecuted) frees it.
 export function Composer({ snapshot, controls, commands }:
   { snapshot: Snapshot; controls: Controls; commands: Commands }) {
   const [draft, setDraft] = React.useState("");
   const running = snapshot.turn !== null;
   const submit = controls["prompt.submit"];
   const pending = submit?.status === "pending";
+  const frozen = commands.frozenPrompt();
+  const retryHere = frozen === null || frozen.conversationHandle === snapshot.activeConversationHandle;
   const prevSubmit = React.useRef(submit);
   React.useEffect(() => {
     // Clear the draft only after Rust accepted it.
@@ -143,15 +152,20 @@ export function Composer({ snapshot, controls, commands }:
     {consentButton && <div className="flex justify-end">
       <button type="button" className={button} onClick={() => commands.reviewConsent()}>{S.openSettings}</button>
     </div>}
-    <PromptInput value={draft} onValueChange={setDraft} canSend={snapshot.sendEnabled && !pending}
+    <PromptInput value={frozen ? frozen.text : draft} onValueChange={frozen ? keepFrozen : setDraft}
+      canSend={snapshot.sendEnabled && !pending && retryHere}
       running={running} disabledReason={reason}
       onSend={text => { commands.submitPrompt(text); }}
       onStop={running ? () => commands.stopTurn() : undefined} />
     {snapshot.turn?.stopping && <p className="text-fg-muted" role="status">{S.stopping}</p>}
     <ControlNote status={submit} />
+    {frozen && !pending && <p className="text-fg-muted" role="status">{S.retrySendsOriginal}</p>}
     <p className="mt-2 text-center text-fg-subtle">{S.keptOnThisMac}</p>
   </div>;
 }
+
+/** A frozen prompt ignores edits: the shown text is always the one a retry sends. */
+function keepFrozen(): void {}
 
 export function TurnStatus({ snapshot, visible }: { snapshot: Snapshot; visible: boolean }) {
   return <>

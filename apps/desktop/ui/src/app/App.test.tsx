@@ -132,6 +132,53 @@ describe("S3 · conversation", () => {
     expect(screen.getByText(S.notExecuted).getAttribute("role")).toBe("status");
     expect(screen.queryByText("Failed")).toBeNull();
   });
+  it("GUARD H-1: after a timeout the composer shows the original read-only and Send retries exactly it", async () => {
+    const { transport, clock } = await mount(snapshot());
+    const box = screen.getByRole("textbox") as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: "hello" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await act(async () => { clock.advance(5000); await flush(); });
+    const note = screen.getByText(S.retrySendsOriginal);
+    expect(note.getAttribute("role")).toBe("status");
+    expect(screen.getAllByText(S.retrySendsOriginal)).toHaveLength(1);
+    fireEvent.change(box, { target: { value: "edited later" } });
+    expect(box.value).toBe("hello");
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    const sends = transport.commands("rf_prompt_submit");
+    expect(sends).toHaveLength(2);
+    expect(sends[1]!.request.text).toBe(box.value);
+    expect(sends[1]!.request.context.clientActionId).toBe(sends[0]!.request.context.clientActionId);
+  });
+  it("GUARD H-1: unknown shows the timeout text, and notExecuted evidence hides the note at once", async () => {
+    const { transport } = await mount(snapshot());
+    const box = screen.getByRole("textbox") as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: "hello" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await act(async () => {
+      transport.last("rf_prompt_submit").reply.resolve({ accepted: false, code: "staleTarget" });
+      await flush();
+    });
+    expect(screen.getByText(S.ipcTimeout)).toBeTruthy();
+    expect(screen.getByText(S.retrySendsOriginal)).toBeTruthy();
+    await act(async () => {
+      transport.attaches[1]!.reply.resolve(envelope("2", "0", { type: "snapshot",
+        snapshot: snapshot({ rejectedActions: [{ clientActionId: "ns.1", notExecuted: true }] }) }));
+      await flush();
+    });
+    expect(screen.queryByText(S.retrySendsOriginal)).toBeNull();
+    fireEvent.change(box, { target: { value: "edited" } });
+    expect(box.value).toBe("edited");
+  });
+  it("GUARD H-1: the frozen prompt cannot be sent from another conversation", async () => {
+    const { transport, clock, push } = await mount(snapshot());
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "hello" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await act(async () => { clock.advance(5000); await flush(); });
+    push(snapshot({ activeConversationHandle: "c2",
+      conversations: [{ handle: "c2", title: { kind: "text", text: "Second" }, updatedMs: "2" }] }));
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    expect(transport.commands("rf_prompt_submit")).toHaveLength(1);
+  });
   it("running: Responding…, Stop sends rf_turn_stop, then Stopping…", async () => {
     const { transport, push } = await mount(snapshot({ badge: "running", turn: { handle: "t1", stopping: false } }));
     expect(screen.getByText(/Responding…/)).toBeTruthy();

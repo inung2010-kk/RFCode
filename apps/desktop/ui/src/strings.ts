@@ -33,6 +33,7 @@ export const S = {
   protectedContent: "Protected content · Review natively", // [ADR §4.3]
   ipcTimeout: "RF Code did not receive a response. The action may still be in progress.", // [ADR ui_ipc_timeout]
   notExecuted: "The action did not run.", // [new] ADR r2.3 L-1 state; pairs with ipcTimeout
+  retrySendsOriginal: "Send retries the original message. You can edit it once RF Code knows the result.", // [new] GUARD H-1 (PIXEL)
 } as const;
 
 /** "Edit · N files changed +a −d"; counts appear only when Rust sent them. */

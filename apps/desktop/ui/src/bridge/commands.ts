@@ -22,12 +22,17 @@ export class Commands {
     const s = this.snapshot;
     if (s) this.client.run(`conversation.select.${handle}`, "rf_conversation_select", handle, s.revision);
   }
-  renameConversation(handle: string, title: string): void {
+  /** False when nothing was sent, e.g. an unresolved rename with another title is frozen (GUARD H-1). */
+  renameConversation(handle: string, title: string): boolean {
     const s = this.snapshot;
     const length = [...title].length;
-    if (s && length >= 1 && length <= MAX_TITLE_CHARS) {
-      this.client.run(`conversation.rename.${handle}`, "rf_conversation_rename", handle, s.revision, { title });
-    }
+    if (!s || length < 1 || length > MAX_TITLE_CHARS) return false;
+    return this.client.run(`conversation.rename.${handle}`, "rf_conversation_rename", handle, s.revision, { title });
+  }
+  /** The title of an unresolved rename of `handle`: a retry resends exactly it. */
+  frozenTitle(handle: string): string | null {
+    const title = this.client.frozenAction(`conversation.rename.${handle}`)?.fields.title;
+    return typeof title === "string" ? title : null;
   }
   deleteConversation(handle: string): void {
     const s = this.snapshot;
@@ -45,13 +50,21 @@ export class Commands {
     const s = this.snapshot;
     if (s?.project) this.client.run("connection.disconnect", "rf_connection_disconnect", s.project.handle, s.revision);
   }
-  /** "Codex default": the request has only context and text. */
+  /**
+   * "Codex default": the request has only context and text. False when nothing was sent. While a
+   * prompt is unresolved, only the same text to the same conversation is sent again (GUARD H-1).
+   */
   submitPrompt(text: string): boolean {
     const s = this.snapshot;
     const bytes = promptBytes(text);
     if (!s || !s.sendEnabled || !s.activeConversationHandle || bytes < 1 || bytes > MAX_PROMPT_BYTES) return false;
-    this.client.run("prompt.submit", "rf_prompt_submit", s.activeConversationHandle, s.revision, { text });
-    return true;
+    return this.client.run("prompt.submit", "rf_prompt_submit", s.activeConversationHandle, s.revision, { text });
+  }
+  /** The unresolved prompt, frozen: the composer shows it read-only until Rust resolves it. */
+  frozenPrompt(): { text: string; conversationHandle: string } | null {
+    const frozen = this.client.frozenAction("prompt.submit");
+    const text = frozen?.fields.text;
+    return frozen && typeof text === "string" ? { text, conversationHandle: frozen.targetHandle } : null;
   }
   stopTurn(): void {
     const s = this.snapshot;

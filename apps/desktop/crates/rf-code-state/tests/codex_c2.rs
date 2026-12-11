@@ -1126,3 +1126,67 @@ fn n4_a_turn_keeps_the_generation_it_claimed_first() {
     codex(&mut state, delta(" again"));
     assert_eq!(agent_texts(&state, a), vec!["mine again".to_string()]);
 }
+
+#[test]
+fn m1_a_stopped_unbound_generation_binding_late_never_claims_the_next_turn() {
+    // GUARD M-1 PoC: GEN never bound while its turn ran, talked, was stopped; then it binds late
+    // during the next turn and asks a question. The next turn keeps only its own generation.
+    let mut state = started();
+    let a = state.active_id();
+    let op = state.conversation(a).unwrap().turn().unwrap().op;
+    codex(&mut state, CodexEventKind::RootThread { thread_id: ROOT.into() });
+    codex(&mut state, delta("early-from-stopped"));
+    state.reduce(Input::StopTurn);
+    finish(&mut state, op, StopReason::Cancelled);
+    submit(&mut state, 2);
+    bind(&mut state, GEN, SESSION);
+    codex(&mut state, delta("late-from-stopped"));
+    ask(&mut state, int(7));
+    assert!(agent_texts(&state, a).is_empty());
+    assert!(state.codex_pending().is_none(), "the stopped generation's question is no card here");
+    // The new turn's own generation still claims it and shows.
+    bind(&mut state, GEN + 1, SESSION);
+    codex_in(&mut state, GEN + 1, CodexEventKind::RootThread { thread_id: ROOT.into() });
+    codex_in(&mut state, GEN + 1, delta("second"));
+    codex_in(&mut state, GEN + 1, request(CodexKey { generation: GEN + 1, id: RequestId::Int(1) }));
+    assert_eq!(agent_texts(&state, a), vec!["second".to_string()]);
+    assert_eq!(state.codex_pending().map(|p| p.request.key.generation), Some(GEN + 1));
+}
+
+#[test]
+fn m1_a_generation_first_seen_during_the_turn_still_claims_it() {
+    // Seen unbound only after the turn began: not retired, it claims on binding.
+    let mut state = started();
+    let a = state.active_id();
+    codex(&mut state, CodexEventKind::RootThread { thread_id: ROOT.into() });
+    codex(&mut state, delta("mine"));
+    bind(&mut state, GEN, SESSION);
+    ask(&mut state, int(1));
+    assert_eq!(agent_texts(&state, a), vec!["mine".to_string()]);
+    assert_eq!(state.codex_pending().map(|p| p.request.key.generation), Some(GEN));
+}
+
+#[test]
+fn m1_a_stop_in_one_conversation_never_retires_another_running_turns_generation() {
+    // B's generation is seen unbound while A and B run; A stops and a new A turn starts. B's
+    // generation is retired only for the new A turn, so it still claims B.
+    let mut state = started();
+    let b = second(&mut state, "s_b");
+    codex_in(&mut state, GEN + 1, CodexEventKind::RootThread { thread_id: ROOT.into() });
+    codex_in(&mut state, GEN + 1, delta("for B"));
+    let a = state.conversations().iter().map(|c| c.id()).find(|id| *id != b).unwrap();
+    state.reduce(Input::SelectConversation(a));
+    let op = state.conversation(a).unwrap().turn().unwrap().op;
+    state.reduce(Input::StopTurn);
+    finish(&mut state, op, StopReason::Cancelled);
+    submit(&mut state, 20);
+    bind(&mut state, GEN + 1, "s_b");
+    assert_eq!(agent_texts(&state, b), vec!["for B".to_string()]);
+    let choices = vec![choice("Allow once", "accept"), choice("Decline", "decline")];
+    let mut for_b = request_of(CodexKey { generation: GEN + 1, id: RequestId::Int(1) }, command_ask(), choices, false);
+    for_b.session_id = "s_b".into();
+    codex_in(&mut state, GEN + 1, CodexEventKind::Request(Box::new(for_b)));
+    assert!(!incompatible(&state));
+    state.reduce(Input::SelectConversation(b));
+    assert_eq!(state.codex_pending().map(|p| p.request.key.generation), Some(GEN + 1));
+}

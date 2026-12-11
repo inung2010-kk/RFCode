@@ -17,10 +17,18 @@ export type ControlStatus =
   | { status: "notExecuted"; code: RejectCode | null }
   | { status: "unknown" };
 
+/** An unresolved action: a retry resends exactly this target and body (GUARD H-1). */
+export interface FrozenAction {
+  readonly targetHandle: string;
+  readonly fields: Readonly<Record<string, unknown>>;
+}
+
 export interface ViewState {
   phase: "attaching" | "ready" | "unavailable";
   snapshot: Snapshot | null;
   controls: Readonly<Record<string, ControlStatus>>;
+  /** Controls whose last action is unresolved, with its frozen target and body. */
+  frozen: Readonly<Record<string, FrozenAction>>;
 }
 
 type Fields = Record<string, unknown>;
@@ -33,11 +41,26 @@ interface ActionRecord {
 }
 type AckState = "queued" | "inflight" | "done" | "failed";
 
-/** Commands outside the replay ledger: never locked, a new clientActionId per click. */
+/**
+ * Commands outside the replay ledger: never locked, never frozen. Their ids live in their own
+ * space, `${namespace}.safety.${n}`, a new one per click, so no ledger action can ever be judged
+ * by a safety command's operation (GUARD M-2, ATLAS decision; contract wording follows in v2+).
+ */
 const SAFETY_COMMANDS = new Set(["rf_turn_stop", "rf_connection_disconnect"]);
 
+/** Structural equality of JSON-like request fields (key order does not matter). */
+function sameValue(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  const ka = Object.keys(a), kb = Object.keys(b);
+  if (ka.length !== kb.length) return false;
+  return ka.every(k => Object.prototype.hasOwnProperty.call(b, k)
+    && sameValue((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k]));
+}
+
 export class BridgeClient {
-  private state: ViewState = { phase: "attaching", snapshot: null, controls: {} };
+  private state: ViewState = { phase: "attaching", snapshot: null, controls: {}, frozen: {} };
   private listeners = new Set<() => void>();
   private viewEpoch: string | null = null;
   private lastSequence: string | null = null;
@@ -46,6 +69,7 @@ export class BridgeClient {
   private attachAgain = false;
   private namespace: string | null = null;
   private nextNumber = 0n;
+  private safetyNumber = 0n;
   private records = new Map<string, ActionRecord>();
   private acks = new Map<string, { token: string; state: AckState }>();
   private ackFlushQueued = false;
@@ -147,7 +171,7 @@ export class BridgeClient {
         }
       }
     }
-    this.set({ phase: "ready", snapshot, controls });
+    this.set({ ...this.state, phase: "ready", snapshot, controls });
   }
 
   /** ADR r2.3 L-1: "not executed" only with Rust evidence; an operation proves it was received. */
@@ -215,22 +239,36 @@ export class BridgeClient {
     return this.state.controls[controlKey]?.status === "pending";
   }
 
+  /** The frozen target and body of a control's unresolved action, or null. */
+  frozenAction(controlKey: string): FrozenAction | null {
+    return this.state.frozen[controlKey] ?? null;
+  }
+
   /**
-   * Run one command. Re-running a control whose last attempt timed out or is unresolved resends the
-   * same clientActionId and the same frozen body; only viewEpoch is refreshed.
+   * Run one command; false when nothing was sent. Re-running a control whose last attempt timed
+   * out or is unresolved resends the same clientActionId and the same frozen body; only viewEpoch
+   * is refreshed. GUARD H-1: a different target or body is refused, never swapped for the frozen
+   * one. Only Rust evidence (accepted, or notExecuted) releases the record.
    */
-  run(controlKey: string, command: string, targetHandle: string, revision: string, fields: Fields = {}): void {
+  run(controlKey: string, command: string, targetHandle: string, revision: string, fields: Fields = {}): boolean {
     const snapshot = this.state.snapshot;
-    if (this.disposed || !snapshot || this.viewEpoch === null || this.namespace === null) return;
+    if (this.disposed || !snapshot || this.viewEpoch === null || this.namespace === null) return false;
     const safety = SAFETY_COMMANDS.has(command);
-    if (!safety && this.isPending(controlKey)) return;
+    if (!safety && this.isPending(controlKey)) return false;
     let record = safety ? undefined : this.records.get(controlKey);
-    if (record && record.command !== command) record = undefined;
+    if (record && (record.command !== command || record.targetHandle !== targetHandle
+      || !sameValue(record.fields, fields))) return false;
     if (!record) {
-      // Numbers are canonical positive decimals. Safety commands do not consume a ledger number.
-      if (this.nextNumber < 1n) this.nextNumber = 1n;
-      const clientActionId = `${this.namespace}.${this.nextNumber}`;
-      if (!safety) this.nextNumber += 1n;
+      // Ledger numbers are canonical positive decimals; safety ids never take one.
+      let clientActionId: string;
+      if (safety) {
+        this.safetyNumber += 1n;
+        clientActionId = `${this.namespace}.safety.${this.safetyNumber}`;
+      } else {
+        if (this.nextNumber < 1n) this.nextNumber = 1n;
+        clientActionId = `${this.namespace}.${this.nextNumber}`;
+        this.nextNumber += 1n;
+      }
       record = Object.freeze({ command, clientActionId, targetHandle, revision, fields: Object.freeze({ ...fields }) });
       if (!safety) this.records.set(controlKey, record);
     }
@@ -269,9 +307,13 @@ export class BridgeClient {
       this.records.delete(controlKey);
       this.setControl(controlKey, { status: "notExecuted", code: receipt.code });
     });
+    return true;
   }
 
-  /** Forget a resolved control message after the user acknowledged or changed it. */
+  /**
+   * Forget a control message after the user acknowledged it. An unresolved action stays frozen
+   * (GUARD H-1): it is discarded only with Rust's notExecuted evidence, never before.
+   */
   clearControl(controlKey: string): void {
     const control = this.state.controls[controlKey];
     if (!control || control.status === "pending" || control.status === "accepted") return;
@@ -286,7 +328,9 @@ export class BridgeClient {
   }
 
   private set(next: ViewState): void {
-    this.state = next;
+    const frozen: Record<string, FrozenAction> = {};
+    for (const [key, record] of this.records) frozen[key] = { targetHandle: record.targetHandle, fields: record.fields };
+    this.state = { ...next, frozen };
     for (const listener of this.listeners) listener();
   }
 }

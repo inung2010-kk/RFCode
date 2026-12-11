@@ -84,10 +84,61 @@ describe("frozen retry", () => {
     client.attach();
     transport.attaches[1]!.reply.resolve(envelope("2", "0", { type: "snapshot", snapshot: snapshot({ revision: "8" }) }));
     await flush();
-    commands.submitPrompt("edited later");
+    expect(commands.submitPrompt("hello")).toBe(true);
     const [first, second] = transport.commands("rf_prompt_submit");
     expect(second!.request).toEqual({ ...first!.request, context: { ...first!.request.context, viewEpoch: "2" } });
     expect(second!.request.text).toBe("hello");
+  });
+  it("GUARD H-1: refuses another body while unresolved, never swapping it for the frozen one", async () => {
+    const { transport, commands, client, clock } = await attached();
+    commands.submitPrompt("hello");
+    clock.advance(5000);
+    await flush();
+    expect(commands.submitPrompt("edited later")).toBe(false);
+    expect(transport.commands("rf_prompt_submit")).toHaveLength(1);
+    expect(commands.frozenPrompt()).toEqual({ text: "hello", conversationHandle: "c1" });
+    client.clearControl("prompt.submit");
+    expect(commands.submitPrompt("edited later")).toBe(false);
+    expect(commands.frozenPrompt()?.text).toBe("hello");
+  });
+  it("GUARD H-1: unknown stays frozen too, and only notExecuted evidence releases it", async () => {
+    const { transport, commands, client, channel } = await attached();
+    commands.submitPrompt("hello");
+    transport.last("rf_prompt_submit").reply.resolve({ accepted: false, code: "staleTarget" });
+    await flush();
+    expect(client.getState().controls["prompt.submit"]).toEqual({ status: "unknown" });
+    transport.attaches[1]!.reply.resolve(envelope("2", "0", { type: "snapshot", snapshot: snapshot() }));
+    await flush();
+    expect(commands.submitPrompt("other")).toBe(false);
+    expect(commands.frozenPrompt()?.text).toBe("hello");
+    transport.attaches[1]!.send(envelope("2", "1", { type: "snapshot",
+      snapshot: snapshot({ rejectedActions: [{ clientActionId: "ns.1", notExecuted: true }] }) }));
+    expect(commands.frozenPrompt()).toBeNull();
+    expect(commands.submitPrompt("other")).toBe(true);
+    expect(transport.last("rf_prompt_submit").request.text).toBe("other");
+    expect(transport.last("rf_prompt_submit").request.context.clientActionId).toBe("ns.2");
+    void channel;
+  });
+  it("GUARD H-1: a retry to another conversation is refused", async () => {
+    const { transport, commands, clock, channel } = await attached();
+    commands.submitPrompt("hello");
+    clock.advance(5000);
+    await flush();
+    channel.send(envelope("1", "1", { type: "snapshot", snapshot: snapshot({ activeConversationHandle: "c2" }) }));
+    expect(commands.submitPrompt("hello")).toBe(false);
+    expect(transport.commands("rf_prompt_submit")).toHaveLength(1);
+  });
+  it("GUARD H-1: an unresolved rename keeps its title; another title is refused", async () => {
+    const { transport, commands, clock } = await attached();
+    expect(commands.renameConversation("c1", "Alpha")).toBe(true);
+    clock.advance(5000);
+    await flush();
+    expect(commands.frozenTitle("c1")).toBe("Alpha");
+    expect(commands.renameConversation("c1", "Beta")).toBe(false);
+    expect(commands.renameConversation("c1", "Alpha")).toBe(true);
+    const renames = transport.commands("rf_conversation_rename");
+    expect(renames.map(r => r.request.title)).toEqual(["Alpha", "Alpha"]);
+    expect(renames[1]!.request.context.clientActionId).toBe(renames[0]!.request.context.clientActionId);
   });
   it("sends a fresh id once the previous attempt was accepted", async () => {
     const { transport, commands } = await attached();
@@ -101,16 +152,31 @@ describe("frozen retry", () => {
 });
 
 describe("safety commands", () => {
-  it("are never locked, use a new request per click and consume no ledger number", async () => {
+  it("are never locked, use a new ns.safety.n id per click and consume no ledger number", async () => {
     const { transport, commands, client } = await attached(snapshot({ turn: { handle: "t1", stopping: false } }));
     commands.stopTurn();
     commands.stopTurn();
     const stops = transport.commands("rf_turn_stop");
     expect(stops).toHaveLength(2);
     expect(stops[0]!.request.context.targetHandle).toBe("t1");
+    expect(stops.map(s => s.request.context.clientActionId)).toEqual(["ns.safety.1", "ns.safety.2"]);
     expect(client.isPending("turn.stop")).toBe(false);
     commands.createConversation();
     expect(transport.last("rf_conversation_create").request.context.clientActionId).toBe("ns.1");
+  });
+  it("GUARD M-2: a turnStop operation never proves a timed-out ledger action accepted", async () => {
+    const { transport, commands, client, clock, channel } = await attached(snapshot({ turn: { handle: "t1", stopping: false } }));
+    commands.stopTurn();
+    commands.createConversation();
+    clock.advance(5000);
+    await flush();
+    const stopId = transport.last("rf_turn_stop").request.context.clientActionId;
+    expect(transport.last("rf_conversation_create").request.context.clientActionId).toBe("ns.1");
+    expect(stopId).toBe("ns.safety.1");
+    channel.send(envelope("1", "1", { type: "snapshot", snapshot: snapshot({
+      operations: [{ opId: "o5", kind: "turnStop", phase: "queued", clientActionIds: [stopId], terminal: null }],
+    }) }));
+    expect(client.getState().controls["conversation.create"]).toEqual({ status: "timeout" });
   });
   it("disconnect targets the project and is never locked", async () => {
     const { transport, commands } = await attached();
