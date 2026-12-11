@@ -72,9 +72,8 @@ impl Host {
         }
         Ok(1) // stable logical domain owner
     }
-    pub fn watch(&self, window: &WebviewWindow) {
+    pub fn watch(&self, window: &WebviewWindow, identity: Identity) {
         let app = self.app.clone();
-        let name = window.label().to_string();
         window.on_window_event(move |event| {
             let state = app.state::<crate::App>();
             match event {
@@ -83,16 +82,16 @@ impl Host {
                     state.runtime.begin_shutdown();
                 }
                 tauri::WindowEvent::Destroyed => {
-                    state.host.observed_destroyed(&name);
+                    state.host.observed_destroyed(identity);
                 }
                 _ => {}
             }
         });
     }
-    fn observed_destroyed(&self, name: &str) {
+    fn observed_destroyed(&self, identity: Identity) {
         if let Ok(mut r) = self.registry.lock() {
             for v in &mut r.views {
-                if label(v.identity) == name {
+                if v.identity == identity {
                     v.observed_destroyed = true;
                 }
             }
@@ -159,7 +158,7 @@ impl Host {
                         }
                         return;
                     }
-                    host.watch(&new);
+                    host.watch(&new, plan.new);
                     if let Ok(mut r) = host.registry.lock() {
                         r.machine.created(plan.new);
                     }

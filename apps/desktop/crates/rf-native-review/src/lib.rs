@@ -317,6 +317,10 @@ pub fn parse_fields(content: &Content, values: &[(String, String)]) -> Result<Op
                     }
                     continue;
                 }
+                // Preserve these constraints for review, but do not accept a value without a validator.
+                if f.constraints.pattern.is_some() || f.constraints.format.is_some() {
+                    return Err(ReviewError::InvalidChoice);
+                }
                 let v: serde_json::Value = serde_json::from_str(raw).map_err(|_| ReviewError::InvalidChoice)?;
                 let bad = || ReviewError::InvalidChoice;
                 let value = match f.kind.as_str() {
@@ -583,5 +587,28 @@ mod tests {
         let c = Content::Consent { text: "x" };
         assert!(parse_fields(&c, &[("response".into(), "true".into())]).is_err());
         assert!(parse_fields(&c, &[]).unwrap().is_none());
+    }
+    #[test]
+    fn unsupported_pattern_or_format_cannot_silently_accept_a_form_value() {
+        use rf_code_state::*;
+        for constraints in [
+            FieldConstraints { pattern: Some("^[a-z]+$".into()), ..Default::default() },
+            FieldConstraints { format: Some("email".into()), ..Default::default() },
+        ] {
+            let c = request(CodexAsk::Mcp(McpAsk {
+                server: "s".into(),
+                message: "m".into(),
+                mode: McpMode::Form {
+                    fields: vec![CodexField {
+                        name: "s".into(),
+                        title: None,
+                        kind: "string".into(),
+                        required: true,
+                        constraints,
+                    }],
+                },
+            }));
+            assert!(parse_fields(&c, &[("s".into(), "\"123\"".into())]).is_err());
+        }
     }
 }

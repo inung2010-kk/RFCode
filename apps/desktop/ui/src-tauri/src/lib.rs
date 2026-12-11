@@ -159,7 +159,7 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
             {
                 let state = app.state::<App>();
                 state.host.register(&window, identity).map_err(|_| "native identity")?;
-                state.host.watch(&window);
+                state.host.watch(&window, identity);
             }
             window.show()?;
             let stop = tauri::menu::MenuItem::with_id(app, "rf-stop", "Stop", true, Some("CmdOrCtrl+."))?;

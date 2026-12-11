@@ -42,6 +42,7 @@ def main():
     add('native-schema-budget-skipped',client,'+ opt(&c.pattern)', '+ 0','rf-engine-client','retained_native_data')
     add('native-read-budget-skipped',client,'+ r.command.len()', '+ 0','rf-engine-client','retained_native_data')
     add('held-read-budget-skipped','rf-code-state/src/state/codex.rs','+ r.command.len()', '+ 0','rf-code-state','g5_read_budget_tests')
+    add('unsupported-schema-accepted',native,'f.constraints.pattern.is_some() || f.constraints.format.is_some()', 'false','rf-native-review','unsupported_pattern_or_format')
     if args.only: cases=[c for c in cases if args.only in c[0]]
     env=dict(os.environ);env['CARGO_NET_OFFLINE']='true';env['CARGO_TARGET_DIR']=str(out/'target')
     def run(name,package=None,filter=''):
