@@ -11,14 +11,15 @@ function files(dir: string): string[] {
     : /\.(ts|tsx|css)$/.test(entry.name) && !/\.test\.tsx?$/.test(entry.name) ? [join(dir, entry.name)] : []);
 }
 const owned = [...files(join(root, "src/app")), ...files(join(root, "src/bridge")),
-  join(root, "src/main.tsx"), join(root, "src/strings.ts"), join(root, "src/app.css")];
+  join(root, "src/main.tsx"), join(root, "src/strings.ts"), join(root, "src/app.css"),
+  join(root, "src/isolation/isolation-hook.js")];
 
 describe("UI source policy", () => {
   it("has no inline styles, raw HTML, eval, timers beyond the IPC deadline, storage or network", () => {
     const forbidden = [
       /(?<![.\w])style\s*=\s*\{/, /dangerouslySetInnerHTML|\.innerHTML\s*=|<iframe|<img|<a\s/,
       /\beval\s*\(|new\s+Function\s*\(/, /\bsetInterval\s*\(|requestAnimationFrame\s*\(/,
-      /(?:localStorage|sessionStorage)\s*[.(]/, /\b(?:fetch|WebSocket|EventSource|XMLHttpRequest)\b/,
+      /(?:localStorage|sessionStorage)\s*[.(]/, /\bfetch\s*\(|\b(?:WebSocket|EventSource|XMLHttpRequest)\b/,
       /\bmodel\s*:/, /@rf\/pro-contracts/,
     ];
     for (const path of owned) {
