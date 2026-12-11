@@ -204,7 +204,7 @@ pub const CLAUDE_NOTE: &str = "Uses the Claude Code app installed on this Mac. C
 pub const CODEX_NOTE: &str = "Uses the Codex CLI installed on this Mac. The Codex CLI signs in with ChatGPT and \
                               keeps its own sign-in; RF Code never sees it.";
 /// r3 §1.2 and C1 r8 fixed texts.
-pub const CODEX_LOGIN_IN_TERMINAL: &str = "Run `codex login` in Terminal, then choose Check connection.";
+pub const CODEX_LOGIN_IN_TERMINAL: &str = "Run codex login in Terminal, then choose Check connection.";
 pub const CODEX_NO_FOLDER: &str = "Open a project folder to check the Codex CLI.";
 pub const CODEX_MANAGE: &str = "Manage this sign-in in the installed Codex CLI.";
 pub const CODEX_DEFAULT_HOME: &str =
@@ -410,7 +410,8 @@ mod tests {
         assert!(i.can_check(Provider::Codex));
         assert!(!i.notes(Provider::Codex).contains(&CODEX_LOGIN_IN_TERMINAL), "not before a check");
         i.codex = CodexAuth::SignedOut;
-        assert_eq!(CODEX_LOGIN_IN_TERMINAL, "Run `codex login` in Terminal, then choose Check connection.");
+        assert_eq!(CODEX_LOGIN_IN_TERMINAL, "Run codex login in Terminal, then choose Check connection.");
+        assert!(!CODEX_LOGIN_IN_TERMINAL.contains('`'), "plain text: no backticks on screen");
         assert!(i.notes(Provider::Codex).contains(&CODEX_LOGIN_IN_TERMINAL));
         i.codex = CodexAuth::SignedIn;
         assert!(!i.notes(Provider::Codex).contains(&CODEX_LOGIN_IN_TERMINAL));
