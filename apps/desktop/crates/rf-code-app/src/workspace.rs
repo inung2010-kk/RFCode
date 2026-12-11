@@ -1,57 +1,79 @@
-//! What the window may say about the engine's working folder (ATLAS 2026-12-11 decision).
+//! What the window may say about the open folder (contract G4-B §3.3).
 //!
-//! G3 has no folder picker: the engine runs in the app's temp folder. While it does, nothing about
-//! the folder is shown (no folder chip, no branch chip, sidebar label "RF Code"), so the temp
-//! folder's name never reaches the screen. With a real folder (G4), the folder name and the git
-//! branch from `.git/HEAD` are shown, read-only.
+//! Everything comes from the reducer: the folder name from the folder the engine bound, the branch
+//! only from the engine's `_rf/workspace/open|refresh` answer. The app never reads the folder
+//! itself (no `.git/HEAD`). With no folder, or a folder that is no longer the chosen one, nothing
+//! is shown: no chip, sidebar label "RF Code".
 
-use std::path::Path;
+use rf_code_state::{AppState, FolderStatus};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Workspace {
-    /// Folder name for the sidebar label and folder chip; `None` while the cwd is the temp folder.
+    /// Folder name for the sidebar label and folder chip.
     pub folder: Option<String>,
-    /// Current branch, when the folder is a git work tree on a branch.
+    /// Current branch, as the engine reported it.
     pub branch: Option<String>,
 }
 
 impl Workspace {
-    /// `cwd` is the engine's working folder, `temp` the app's temp folder.
-    pub fn detect(cwd: &Path, temp: &Path) -> Self {
-        let same = |a: &Path, b: &Path| match (a.canonicalize(), b.canonicalize()) {
-            (Ok(a), Ok(b)) => a == b,
-            _ => a == b,
-        };
-        if same(cwd, temp) {
+    pub fn of(state: &AppState) -> Self {
+        let Some(open) = state.folder().filter(|f| !matches!(f.status, FolderStatus::Lost(_))) else {
             return Self::default();
-        }
-        let folder = cwd.file_name().map(|n| n.to_string_lossy().into_owned());
-        let branch = std::fs::read_to_string(cwd.join(".git").join("HEAD")).ok().and_then(|head| branch_of(&head));
+        };
+        let folder = open.folder.name().map(str::to_owned);
+        let branch = open.branch.clone().filter(|b| !b.is_empty());
         Self { folder, branch }
     }
-}
-
-/// The branch named by a `.git/HEAD` file; `None` for a detached head.
-fn branch_of(head: &str) -> Option<String> {
-    let name = head.trim().strip_prefix("ref: refs/heads/")?;
-    (!name.is_empty()).then(|| name.to_string())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rf_code_state::{
+        Command, EngineEvent, Folder, FolderIdentity, Input, ReplyBody, WorkspaceError, WorkspaceInfo,
+    };
 
-    #[test]
-    fn the_temp_folder_shows_nothing() {
-        let temp = std::env::temp_dir();
-        assert_eq!(Workspace::detect(&temp, &temp), Workspace::default());
+    fn folder() -> Folder {
+        Folder {
+            path: "/Users/example/Projects/App".into(),
+            identity: FolderIdentity { dev: "1".into(), ino: "2".into(), birth_sec: "3".into(), birth_nsec: 0 },
+        }
+    }
+
+    fn op(commands: &[Command]) -> rf_code_state::OpId {
+        commands
+            .iter()
+            .find_map(|c| match c {
+                Command::Initialize { op, .. } | Command::OpenWorkspace { op, .. } => Some(*op),
+                _ => None,
+            })
+            .unwrap()
     }
 
     #[test]
-    fn head_names_a_branch_or_nothing() {
-        assert_eq!(branch_of("ref: refs/heads/main\n").as_deref(), Some("main"));
-        assert_eq!(branch_of("ref: refs/heads/swift3/g3\n").as_deref(), Some("swift3/g3"));
-        assert_eq!(branch_of("88deeb5c0ffee\n"), None, "detached head");
-        assert_eq!(branch_of("ref: refs/heads/\n"), None);
+    fn g4b_chips_follow_the_engine_only() {
+        let mut state = AppState::at(1);
+        assert_eq!(Workspace::of(&state), Workspace::default(), "no folder: nothing shown");
+        state.reduce(Input::OpenFolder { folder: folder(), now_ms: 1 });
+        let start = state.reduce(Input::SavesFlushed { ok: true });
+        let generation = state.generation();
+        let reply = |state: &mut AppState, op, result| {
+            state.reduce(Input::Engine { generation, event: EngineEvent::Reply { op, result } })
+        };
+        let open = reply(&mut state, op(&start), Ok(ReplyBody::Initialized));
+        assert_eq!(Workspace::of(&state).branch, None, "no branch before the engine answers");
+        let info = WorkspaceInfo { folder: folder(), branch: Some("main".into()) };
+        reply(&mut state, op(&open), Ok(ReplyBody::WorkspaceOpened(info)));
+        assert_eq!(Workspace::of(&state), Workspace { folder: Some("App".into()), branch: Some("main".into()) });
+        let refresh = state.reduce(Input::RefreshFolder);
+        let check = refresh
+            .iter()
+            .find_map(|c| match c {
+                Command::RefreshWorkspace { op, .. } => Some(*op),
+                _ => None,
+            })
+            .unwrap();
+        reply(&mut state, check, Err(rf_code_state::ReplyError::Workspace(WorkspaceError::Changed)));
+        assert_eq!(Workspace::of(&state), Workspace::default(), "a changed folder shows nothing");
     }
 }

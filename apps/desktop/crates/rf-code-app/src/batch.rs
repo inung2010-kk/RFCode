@@ -248,13 +248,23 @@ mod tests {
     fn merged_batch_reduces_to_the_same_state() {
         // The same reducer-only handshake as the dev seed: ready on session "s", one turn open.
         fn ready_streaming() -> AppState {
+            use rf_code_state::{Folder, FolderIdentity, WorkspaceInfo};
+            let folder = Folder {
+                path: "/Users/example/Projects/App".into(),
+                identity: FolderIdentity { dev: "1".into(), ino: "2".into(), birth_sec: "3".into(), birth_nsec: 0 },
+            };
             let mut state = AppState::new();
-            state.reduce(Input::StartEngine);
+            state.reduce(Input::OpenFolder { folder: folder.clone(), now_ms: 0 });
+            state.reduce(Input::SavesFlushed { ok: true });
             let generation = state.generation();
             assert_eq!(generation, Generation(1));
             let engine = |event| Input::Engine { generation, event };
             if let EnginePhase::Starting { op } = state.phase().clone() {
                 state.reduce(engine(EngineEvent::Reply { op, result: Ok(ReplyBody::Initialized) }));
+            }
+            if let EnginePhase::Binding { op } = state.phase().clone() {
+                let opened = ReplyBody::WorkspaceOpened(WorkspaceInfo { folder, branch: None });
+                state.reduce(engine(EngineEvent::Reply { op, result: Ok(opened) }));
             }
             if let rf_code_state::Session::Opening { op } = state.active().session().clone() {
                 let created = ReplyBody::SessionCreated { session_id: "s".into() };

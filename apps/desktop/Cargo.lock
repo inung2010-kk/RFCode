@@ -3815,6 +3815,7 @@ dependencies = [
  "rf-code-state",
  "rf-display-options",
  "rf-engine-client",
+ "rf-path-policy",
  "serde_json",
 ]
 
@@ -3839,6 +3840,13 @@ dependencies = [
  "rf-code-state",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "rf-path-policy"
+version = "0.1.0"
+dependencies = [
+ "rustix",
 ]
 
 [[package]]

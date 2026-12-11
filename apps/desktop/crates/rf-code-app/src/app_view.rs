@@ -12,6 +12,7 @@
 
 mod chrome;
 mod conversation;
+mod folder;
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -57,7 +58,8 @@ actions!(
         NewConversation,
         PreviousConversation,
         NextConversation,
-        DeleteConversation
+        DeleteConversation,
+        OpenFolder
     ]
 );
 
@@ -100,6 +102,10 @@ enum StorageProblem {
     DeleteFailed(String),
     /// No conversation folder (no home folder) or no file thread: nothing is saved this launch.
     Unavailable,
+    /// A save failed during a folder switch: the switch stopped, the old folder stays (G4-B §2).
+    SwitchAborted,
+    /// The recent-folders list could not be written (the folder itself is open).
+    RecentNotSaved(String),
 }
 
 impl StorageProblem {
@@ -136,6 +142,10 @@ impl StorageProblem {
             Self::SaveFailed(e) => format!("The conversation could not be saved: {e}."),
             Self::DeleteFailed(e) => format!("The conversation file could not be deleted: {e}."),
             Self::Unavailable => "Conversations are not saved: the storage folder is not available.".into(),
+            Self::SwitchAborted => {
+                "The folder was not opened: a conversation could not be saved. The current folder stays open.".into()
+            }
+            Self::RecentNotSaved(e) => format!("The recent folders list could not be saved: {e}."),
         }
     }
 }
@@ -144,8 +154,6 @@ impl StorageProblem {
 pub struct Launch {
     pub bridge: Bridge,
     pub seed: AppState,
-    pub start: Input,
-    pub workspace: Workspace,
     pub translucent: bool,
     /// The conversation-file thread; `None` when there is no folder for it.
     pub store: Option<StoreWorker>,
@@ -175,8 +183,21 @@ pub struct AppView {
     /// The engine failure already moved focus to Restart engine (once per failure).
     focused_failure: bool,
     close: Close,
-    /// Read-only folder and branch (ATLAS 2026-12-11: nothing while the cwd is the temp folder).
+    /// Read-only folder and branch, from the state only (G4-B §3.3).
     workspace: Workspace,
+    /// The folder chooser is open (one at a time).
+    choosing: bool,
+    /// The recent folder whose name the window shows while the chooser is open: a hint only, the
+    /// chooser decides (ATLAS option A).
+    hint: Option<String>,
+    /// Why the chosen folder was refused (dismissible).
+    folder_refusal: Option<&'static str>,
+    /// Recent folders (read after the first frame).
+    recent: crate::folders::RecentFolders,
+    /// The folder run already recorded in the recent list.
+    recent_run: Option<rf_code_state::FolderRunId>,
+    /// The list was read from disk (only then is it written back).
+    recent_loaded: bool,
     sidebar_open: bool,
     /// How titlebar, sidebar and status bar are drawn now (G3-2): see [`AppView::wanted_chrome`].
     chrome: Chrome,
@@ -230,7 +251,7 @@ pub struct AppView {
 
 impl AppView {
     pub fn new(launch: Launch, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let Launch { bridge, seed, start, workspace, translucent, store } = launch;
+        let Launch { bridge, seed, translucent, store } = launch;
         let composer = cx.new(ComposerInput::new);
         let subscriptions = vec![
             cx.subscribe_in(&composer, window, |this, composer, _: &Edited, _, cx| {
@@ -250,7 +271,8 @@ impl AppView {
                 } else {
                     // Session times are not ticked while idle; coming back redraws them.
                     this.utc_offset = rf_display_options::utc_offset_seconds();
-                    cx.notify();
+                    // The open folder is checked once more on every return (no polling, §2).
+                    this.apply(Input::RefreshFolder, window, cx);
                 }
             }),
             // Full screen in or out: the window resizes, so this is the change notification.
@@ -317,6 +339,7 @@ impl AppView {
         .detach();
         window.focus(&composer.focus_handle(cx), cx);
 
+        let workspace = Workspace::of(&seed);
         let mut this = Self {
             focus_handle: cx.focus_handle(),
             composer,
@@ -332,6 +355,12 @@ impl AppView {
             focused_failure: false,
             close: Close::Open,
             workspace,
+            choosing: false,
+            hint: None,
+            folder_refusal: None,
+            recent: crate::folders::RecentFolders::default(),
+            recent_run: None,
+            recent_loaded: false,
             sidebar_open: true,
             chrome: Chrome::Opaque,
             translucent_choice: translucent,
@@ -361,7 +390,8 @@ impl AppView {
         };
         this.apply_chrome(window, cx);
         this.update_menus(cx);
-        this.apply(start, window, cx);
+        // No folder, no engine: it starts when a folder is chosen (G4-B §1).
+        this.after_change(window, cx);
         // Saved titles after the first frame: the window never waits for the disk (§1-2).
         cx.on_next_frame(window, |this, window, cx| this.list_saved(window, cx));
         this
@@ -446,8 +476,16 @@ impl AppView {
                 self.app_command(command, window, cx);
                 continue;
             }
+            if let Command::ShutdownEngine { generation } = command {
+                // The worker answers once the child is gone; a folder switch waits for that (§4).
+                let gone = self.bridge.shutdown(command);
+                self.await_store(gone, window, cx, move |this, (), window, cx| {
+                    this.apply(Input::EngineShutDown { generation }, window, cx);
+                });
+                continue;
+            }
             let spawn = match command {
-                Command::SpawnEngine { generation } => Some(generation),
+                Command::SpawnEngine { generation, .. } => Some(generation),
                 _ => None,
             };
             if let (Some(generation), Some(reply)) = (spawn, self.bridge.dispatch(command)) {
@@ -473,6 +511,9 @@ impl AppView {
             this.apply(Input::Restored(listing.metas), window, cx);
             this.refresh_settings(cx);
         });
+        let Some(store) = &self.store else { return };
+        let recent = store.request(Job::ReadRecent);
+        self.await_store(recent, window, cx, |this, list, window, cx| this.recent_read(list, window, cx));
     }
 
     /// Queue one file job for an app command. The answer, if any, is awaited by the caller.
@@ -493,10 +534,14 @@ impl AppView {
 
     /// Conversation files: never sent to the engine worker, never awaited on the UI thread.
     fn app_command(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
+        if let Command::FlushSaves = command {
+            self.flush_saves(window, cx);
+            return;
+        }
         let Some(answer) = self.queue_store(&command) else {
             if let Command::LoadConversation(id) = command {
                 // No file thread: the conversation cannot be read.
-                self.apply(Input::Loaded { id, messages: None }, window, cx);
+                self.apply(Input::Loaded { id, messages: None, workspace: None }, window, cx);
             }
             return;
         };
@@ -510,11 +555,13 @@ impl AppView {
                 this.refresh_settings(cx);
                 cx.notify();
             }),
-            StoreAnswer::Loaded(id, answer) => {
-                self.await_store(answer, window, cx, move |this, messages, window, cx| {
-                    this.apply(Input::Loaded { id, messages }, window, cx);
-                })
-            }
+            StoreAnswer::Loaded(id, answer) => self.await_store(answer, window, cx, move |this, stored, window, cx| {
+                let (messages, workspace) = match stored {
+                    Some(store::Stored { messages, workspace }) => (Some(messages), workspace),
+                    None => (None, None),
+                };
+                this.apply(Input::Loaded { id, messages, workspace }, window, cx);
+            }),
             StoreAnswer::Deleted(answer, all) => self.await_store(answer, window, cx, move |this, result, _, cx| {
                 match result {
                     Ok(usage) => {
@@ -626,7 +673,9 @@ impl AppView {
                 self.unseen = true;
             }
         }
-        let hidden = (matches!(self.state.phase(), EnginePhase::Failed(_))
+        self.workspace = Workspace::of(&self.state);
+        self.note_recent(window, cx);
+        let hidden = (self.failed()
             && matches!(self.state.messages().last(), Some(Message::Notice(Notice::EngineFailed(_)))))
         .then(|| self.state.messages().len() - 1);
         if hidden != self.hidden_notice {
@@ -881,13 +930,17 @@ impl AppView {
         .detach();
     }
 
+    /// The engine stopped for an engine reason (Restart engine helps). A folder that is no longer
+    /// the chosen one is not that: it shows the folder card instead (G4-B §2).
     fn failed(&self) -> bool {
-        matches!(self.state.phase(), EnginePhase::Failed(_)) && self.close == Close::Open
+        matches!(self.state.phase(), EnginePhase::Failed(f) if !matches!(f, Failure::Workspace(_)))
+            && self.close == Close::Open
     }
 
-    /// The composer takes text: not while an approval waits or the engine is stopped (v0.1 §3).
+    /// The composer takes text: not while an approval waits, the engine is stopped or no folder is
+    /// open (v0.1 §3, G4-B §1).
     fn composer_enabled(&self) -> bool {
-        self.state.pending_approval().is_none() && !self.failed()
+        self.state.pending_approval().is_none() && !self.failed() && self.state.folder().is_some()
     }
 
     fn restart(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1113,12 +1166,22 @@ impl AppView {
             let text = if provider { text.to_string() } else { format!("{text} · no provider") };
             plain(text, Tone::Busy)
         };
+        if self.state.switching() {
+            return plain("Opening folder…".into(), Tone::Busy);
+        }
         match self.state.phase() {
+            EnginePhase::Idle if self.state.folder().is_none() => plain("No folder open".into(), Tone::Quiet),
             EnginePhase::Idle | EnginePhase::Starting { .. } => plain("Connecting…".into(), Tone::Busy),
+            EnginePhase::Binding { .. } => plain("Opening folder…".into(), Tone::Busy),
+            EnginePhase::Switching => plain("Opening folder…".into(), Tone::Busy),
+            EnginePhase::Failed(Failure::Workspace(_)) => plain("Folder changed".into(), Tone::Danger),
             EnginePhase::Ready => match (self.state.turn(), connection) {
                 (Some(turn), _) if turn.cancelling => busy("Stopping…"),
                 (Some(turn), _) if turn.pending.is_some() => busy("Waiting for your approval"),
                 (Some(_), _) => busy("Responding…"),
+                (None, _) if self.state.send_block() == Some(rf_code_state::SendBlock::Checking) => {
+                    plain("Checking folder…".into(), Tone::Busy)
+                }
                 (None, connection) => self.idle_status(connection, plain),
             },
             EnginePhase::Failed(_) => plain("Engine stopped".into(), Tone::Danger),
@@ -1180,7 +1243,7 @@ impl AppView {
 /// A queued file job's answer.
 enum StoreAnswer {
     Saved(Receiver<Result<Usage, SaveError>>),
-    Loaded(rf_code_state::ConvId, Receiver<Option<Vec<Message>>>),
+    Loaded(rf_code_state::ConvId, Receiver<Option<store::Stored>>),
     /// One delete, or Delete All (`true`).
     Deleted(Receiver<Result<Usage, String>>, bool),
 }
@@ -1280,10 +1343,12 @@ fn failure_text(f: &Failure) -> String {
             let step = match step {
                 HandshakeStep::Initialize => "start-up",
                 HandshakeStep::NewSession => "opening a session",
+                HandshakeStep::OpenWorkspace => "opening the folder",
             };
             format!("{step} failed ({})", reply_error_text(error))
         }
         Failure::UnexpectedReply => "unexpected reply".into(),
+        Failure::Workspace(_) => "the folder is no longer the one you chose".into(),
         Failure::DuplicateRequestId => "repeated approval request".into(),
         Failure::Stopped(stop) => match stop {
             EngineStop::Exited { code: Some(code) } => format!("exited with code {code}"),
@@ -1303,6 +1368,7 @@ fn reply_error_text(e: &ReplyError) -> String {
         ReplyError::Remote { code, message } => format!("error {code}: {message}"),
         ReplyError::Timeout => "timed out".into(),
         ReplyError::Closed => "connection closed".into(),
+        ReplyError::Workspace(e) => format!("folder error {}", e.code()),
     }
 }
 
@@ -1353,6 +1419,7 @@ impl Render for AppView {
             .on_action(cx.listener(Self::on_next_conversation))
             .on_action(cx.listener(Self::on_delete_conversation))
             .on_action(cx.listener(Self::on_open_settings))
+            .on_action(cx.listener(Self::on_open_folder))
             .on_action(cx.listener(|this, _: &CloseWindow, window, cx| this.begin_close(window, cx)))
             .on_action(cx.listener(|this, _: &Quit, window, cx| this.begin_close(window, cx)))
             .size_full()

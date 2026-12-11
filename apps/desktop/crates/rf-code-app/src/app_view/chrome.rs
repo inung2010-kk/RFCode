@@ -92,7 +92,7 @@ impl AppView {
             .on_click(cx.listener(|this, _, window, cx| this.on_toggle_sidebar(&super::ToggleSidebar, window, cx)))
     }
 
-    /// Read-only: "RF Code" while the engine runs in the temp folder (ATLAS 2026-12-11).
+    /// Read-only: the open folder's name, "RF Code" with no folder (G4-B §3.3).
     fn workspace_label(&self, chrome: Chrome) -> Stateful<Div> {
         let (name, label) = match &self.workspace.folder {
             Some(folder) => (folder.clone(), format!("Workspace: {folder}")),
@@ -113,8 +113,7 @@ impl AppView {
             .child(div().min_w_0().truncate().child(name))
     }
 
-    /// Session rows `range`: title and time on one 32pt line (folder, branch and model chips stay
-    /// hidden until G4-B). The selected row has `bg.raised` and the accent bar; a responding one
+    /// Session rows `range`: title and time on one 32pt line. The selected row has `bg.raised` and the accent bar; a responding one
     /// shows a static dot instead of the time.
     fn session_rows(&mut self, range: Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let now = super::now_ms();
@@ -279,7 +278,8 @@ impl AppView {
                             .min_h_0()
                             .w_full()
                             .child(messages)
-                            .when(empty, |d| d.child(self.empty_state()))
+                            .when(empty && self.state.folder().is_none(), |d| d.child(self.no_folder_state(cx)))
+                            .when(empty && self.state.folder().is_some(), |d| d.child(self.empty_state()))
                             .when(show_jump, |d| d.child(self.jump_button(cx))),
                     )
                     .child(
@@ -292,6 +292,7 @@ impl AppView {
                                 .when_some(self.storage_problem.as_ref().map(|p| p.text()), |d, text| {
                                     d.child(self.storage_card(text, cx))
                                 })
+                                .children(self.folder_cards(cx))
                                 .when(self.state.pending_approval().is_some(), |d| {
                                     d.child(self.approval_card(window, cx))
                                 })
@@ -743,7 +744,7 @@ fn icon_button(id: &'static str, label: &'static str, icon: Icon) -> Stateful<Di
 
 /// A neutral push button (`bg.raised` + `border.control`). Disabled ones are [`disabled_neutral`]
 /// (GUARD3 F8: `AXEnabled=false`).
-fn neutral_button(id: &'static str, label: &'static str) -> Stateful<Div> {
+pub(super) fn neutral_button(id: &'static str, label: &'static str) -> Stateful<Div> {
     theme::LABEL
         .on(div().id(id))
         .role(Role::Button)
@@ -780,7 +781,7 @@ fn disabled_neutral(id: &'static str, label: &'static str) -> DisabledButton {
 
 /// Focus ring: `accent.text` 2pt, 2pt outside the control; the slot is always there, so focus
 /// never moves anything.
-fn ring(focused: bool, control: impl IntoElement) -> Div {
+pub(super) fn ring(focused: bool, control: impl IntoElement) -> Div {
     div()
         .flex_none()
         .p(theme::FOCUS_RING)

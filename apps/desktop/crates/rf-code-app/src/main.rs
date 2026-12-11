@@ -10,6 +10,7 @@ mod batch;
 mod bridge;
 mod composer;
 mod composer_view;
+mod folders;
 #[cfg(feature = "dev-frames")]
 mod frames;
 mod icons;
@@ -28,12 +29,14 @@ use gpui::{
     App, Bounds, KeyBinding, QuitMode, TitlebarOptions, WindowBounds, WindowOptions, point, prelude::*, px, size,
 };
 use gpui_platform::application;
-use rf_code_state::{AppState, EnginePhase, Input};
+use rf_code_state::AppState;
+#[cfg(feature = "dev-seed")]
+use rf_code_state::{EnginePhase, Input};
 use rf_engine_client::{EngineClient, EngineConfig};
 
 use app_view::{
     APP_NAME, AppView, CloseWindow, Escape, FocusComposer, FocusNext, FocusPrev, NewConversation, NewLine,
-    NextConversation, OpenSettings, PreviousConversation, Quit, StopTurn, Submit, ToggleSidebar,
+    NextConversation, OpenFolder, OpenSettings, PreviousConversation, Quit, StopTurn, Submit, ToggleSidebar,
 };
 use bridge::Bridge;
 
@@ -74,20 +77,30 @@ fn log_first_frame(started: Instant) {
 }
 
 /// Synthetic transcript for the 1,000-message memory/scroll measurement (feature `dev-seed`, not
-/// in the default build). Driven through the pure reducer with made-up generation-1 events; no
-/// engine runs for it. Ends in `Failed`, so the window restarts a real engine as generation 2.
+/// in the default build). Driven through the pure reducer with made-up generation-1 events in a
+/// made-up folder; no engine runs for it and none starts (the folder does not exist). Ends in
+/// `Failed`; ⌘O opens a real folder (and a real engine) as usual.
 #[cfg(feature = "dev-seed")]
 fn seeded_state(messages: usize) -> AppState {
-    use rf_code_state::{EngineEvent, EngineStop, ReplyBody, StopReason};
+    use rf_code_state::{EngineEvent, EngineStop, Folder, FolderIdentity, ReplyBody, StopReason, WorkspaceInfo};
     let mut state = AppState::new();
     if messages == 0 {
         return state;
     }
-    state.reduce(Input::StartEngine);
+    let folder = Folder {
+        path: "/RF Code seed".into(),
+        identity: FolderIdentity { dev: "0".into(), ino: "1".into(), birth_sec: "0".into(), birth_nsec: 0 },
+    };
+    state.reduce(Input::OpenFolder { folder: folder.clone(), now_ms: 0 });
+    state.reduce(Input::SavesFlushed { ok: true });
     let generation = state.generation();
     let engine = |event| Input::Engine { generation, event };
     if let EnginePhase::Starting { op } = state.phase().clone() {
         state.reduce(engine(EngineEvent::Reply { op, result: Ok(ReplyBody::Initialized) }));
+    }
+    if let EnginePhase::Binding { op } = state.phase().clone() {
+        let opened = ReplyBody::WorkspaceOpened(WorkspaceInfo { folder, branch: Some("seed".into()) });
+        state.reduce(engine(EngineEvent::Reply { op, result: Ok(opened) }));
     }
     if let rf_code_state::Session::Opening { op } = state.active().session().clone() {
         let created = ReplyBody::SessionCreated { session_id: "seed".into() };
@@ -125,6 +138,7 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-.", StopTurn, None),
         KeyBinding::new("cmd-,", OpenSettings, None),
         KeyBinding::new("cmd-n", NewConversation, None),
+        KeyBinding::new("cmd-o", OpenFolder, None),
         KeyBinding::new("cmd-[", PreviousConversation, None),
         KeyBinding::new("cmd-]", NextConversation, None),
         KeyBinding::new("enter", Submit, Some("Composer")),
@@ -154,10 +168,10 @@ fn main() {
         // view's `on_app_quit` safety net.
         cx.on_action(|_: &Quit, cx| cx.quit());
 
-        // The working directory for the engine. G3 has no folder picker (ATLAS decision: ⌘O is G4);
-        // the temp dir keeps the engine away from user files, and the window then shows no folder.
-        let factory: bridge::EngineFactory = Box::new(|generation| {
-            let config = EngineConfig::bundled(generation, std::env::temp_dir()).map_err(|e| e.to_string())?;
+        // The engine starts only for a chosen folder, with that folder as its working directory
+        // (G4-B §1). No folder, no engine: the temp folder is never a working folder.
+        let factory: bridge::EngineFactory = Box::new(|generation, cwd| {
+            let config = EngineConfig::bundled(generation, cwd.to_path_buf()).map_err(|e| e.to_string())?;
             EngineClient::spawn(config).map_err(|e| e.to_string())
         });
         let bridge = match Bridge::start(factory) {
@@ -167,8 +181,6 @@ fn main() {
                 return;
             }
         };
-        let temp = std::env::temp_dir();
-        let workspace = workspace::Workspace::detect(&temp, &temp);
         let seed = seeded_state(options.seed_messages);
         let log_timing = options.log_startup_timing;
         // Conversation files: their own thread, started now, asked for the list after the first
@@ -196,12 +208,7 @@ fn main() {
                 if log_timing {
                     window.on_next_frame(move |_, _| log_first_frame(started));
                 }
-                let start = if matches!(seed.phase(), EnginePhase::Failed(_)) {
-                    Input::RestartEngine
-                } else {
-                    Input::StartEngine
-                };
-                let launch = app_view::Launch { bridge, seed, start, workspace, translucent, store };
+                let launch = app_view::Launch { bridge, seed, translucent, store };
                 cx.new(|cx| AppView::new(launch, window, cx))
             },
         );

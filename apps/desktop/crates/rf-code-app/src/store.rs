@@ -2,9 +2,12 @@
 //! `~/Library/Application Support/RF Code/conversations/`: folder 0700, files 0600, each write to a
 //! new temporary file, then fsync and an atomic rename, then fsync of the folder.
 //!
-//! Only text and times are written: the user's questions, the answers, the turn-end notices and
-//! the title. No session id, engine id, error text, connection detail, token, key or working
-//! folder ever reaches a file.
+//! Only text and times are written: the user's questions, the answers, the turn-end notices, the
+//! title and (G4-B, version 2) the folder the conversation belongs to as the user chose it and the
+//! engine confirmed it: canonical path and identity, after the messages. No session id, engine id,
+//! error text, connection detail, token, key, branch or temporary folder ever reaches a file.
+//! Version 1 files are read as conversations without a folder and become version 2 only when the
+//! conversation is saved again.
 //!
 //! Launch reads titles and times only: the first [`META_PEEK`] bytes of each file, up to its
 //! `"messages"` key (written last). A conversation's messages are read when it is opened. A file
@@ -24,7 +27,9 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use rf_code_state::{ConvId, Conversation, Message, Notice, StopReason, StoredMeta, TITLE_MAX_CHARS};
+use rf_code_state::{ConvId, Conversation, Folder, Message, Notice, StopReason, StoredMeta, TITLE_MAX_CHARS};
+
+use crate::folders::{self, RECENT_BYTES, RECENT_FILE, RecentFolders};
 use serde_json::{Value, json};
 
 /// Most conversation files kept.
@@ -35,7 +40,12 @@ pub const TOTAL_MAX: u64 = 50 * 1024 * 1024;
 pub const FILE_MAX: u64 = 5 * 1024 * 1024;
 /// Bytes read from each file at launch for its title and times.
 pub const META_PEEK: usize = 4096;
-const VERSION: u64 = 1;
+/// Conversation files written now (G4-B adds the folder after the messages).
+const VERSION: u64 = 2;
+/// Conversation files of G4-A: read, never written.
+const VERSION_V1: u64 = 1;
+/// The settings file keeps its own version (unchanged by the conversation format).
+const SETTINGS_VERSION: u64 = 1;
 /// App settings, next to the conversation folder.
 const SETTINGS_FILE: &str = "settings.json";
 const SETTINGS_MAX: u64 = 4096;
@@ -140,13 +150,21 @@ impl Store {
         listing
     }
 
-    /// The messages of one conversation; `None` when its file is missing, too large or not a
-    /// conversation file.
-    pub fn load(&self, id: ConvId) -> Option<Vec<Message>> {
+    /// The messages and folder of one conversation; `None` when its file is missing, too large or
+    /// not a conversation file. Version 1 has no folder; version 2 must name one or `null`.
+    pub fn load(&self, id: ConvId) -> Option<Stored> {
         let bytes = read_bounded(&self.path(id.0), FILE_MAX)?;
         let value: Value = serde_json::from_slice(&bytes).ok()?;
         header_of(&value, id.0)?;
-        value.get("messages")?.as_array()?.iter().map(message_of).collect::<Option<Vec<_>>>()
+        let messages = value.get("messages")?.as_array()?.iter().map(message_of).collect::<Option<Vec<_>>>()?;
+        let workspace = match value.get("version")?.as_u64()? {
+            VERSION => match value.get("workspace")? {
+                Value::Null => None,
+                folder => Some(folders::folder_of(folder)?),
+            },
+            _ => None,
+        };
+        Some(Stored { messages, workspace })
     }
 
     /// Write one conversation file (bytes from [`encode`]), unless that passes a cap.
@@ -246,12 +264,38 @@ impl Store {
 
     /// Write the settings file (bytes from [`Settings::encode`]) next to the conversation folder.
     pub fn save_settings(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.write_in_root(SETTINGS_FILE, "settings", bytes)
+    }
+
+    /// The recent-folders list (G4-B): one bounded read of its file, no folder in it is looked at.
+    pub fn read_recent(&self) -> RecentFolders {
+        let Some(root) = self.dir.parent() else { return RecentFolders::default() };
+        read_bounded(&root.join(RECENT_FILE), RECENT_BYTES).map(|b| RecentFolders::decode(&b)).unwrap_or_default()
+    }
+
+    /// Write the recent-folders file (bytes from [`RecentFolders::encode`]).
+    pub fn save_recent(&mut self, bytes: &[u8]) -> io::Result<()> {
+        if bytes.len() as u64 > RECENT_BYTES {
+            return Err(io::Error::other("the recent folders list is too large"));
+        }
+        self.write_in_root(RECENT_FILE, "recent", bytes)
+    }
+
+    fn write_in_root(&mut self, name: &str, tag: &str, bytes: &[u8]) -> io::Result<()> {
         let root = self.dir.parent().ok_or_else(|| io::Error::other("no data folder"))?.to_path_buf();
         fs::create_dir_all(&root)?;
         self.temp_seq += 1;
-        let temp = format!(".settings.{}.{}.tmp", std::process::id(), self.temp_seq);
-        write_file(&root, SETTINGS_FILE, &temp, bytes)
+        let temp = format!(".{tag}.{}.{}.tmp", std::process::id(), self.temp_seq);
+        write_file(&root, name, &temp, bytes)
     }
+}
+
+/// A conversation as read from its file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Stored {
+    pub messages: Vec<Message>,
+    /// The folder it belongs to; `None` for version 1 files and `"workspace":null`.
+    pub workspace: Option<Folder>,
 }
 
 /// New temporary file (0600, never an existing one) → write → fsync → rename over `name` → fsync
@@ -299,12 +343,13 @@ impl Settings {
     }
 
     pub fn encode(&self) -> Vec<u8> {
-        format!("{{\"version\":{VERSION},\"translucent\":{}}}\n", self.translucent).into_bytes()
+        format!("{{\"version\":{SETTINGS_VERSION},\"translucent\":{}}}\n", self.translucent).into_bytes()
     }
 }
 
-/// The file bytes for a conversation: header first, `"messages"` last, so launch reads only the
-/// start. Errors in the transcript are stored as their kind, never their text.
+/// The file bytes for a conversation: header first, then `"messages"`, then `"workspace"`, so launch
+/// reads only the start and a long folder path never pushes the header past [`META_PEEK`]. Errors
+/// in the transcript are stored as their kind, never their text.
 pub fn encode(conversation: &Conversation) -> Vec<u8> {
     let title = conversation.title().unwrap_or_default();
     let messages: Vec<Value> = conversation.messages().iter().filter_map(stored_message).collect();
@@ -319,6 +364,11 @@ pub fn encode(conversation: &Conversation) -> Vec<u8> {
     .into_bytes();
     // A Vec of Values always encodes.
     out.extend(serde_json::to_vec(&messages).unwrap_or_else(|_| b"[]".to_vec()));
+    out.extend(b",\"workspace\":");
+    match conversation.workspace().filter(|f| f.is_valid()) {
+        Some(folder) => out.extend(folders::folder_json(folder).into_bytes()),
+        None => out.extend(b"null"),
+    }
     out.push(b'}');
     out
 }
@@ -400,7 +450,8 @@ fn read_meta(path: &Path, id: u64) -> Option<StoredMeta> {
 }
 
 fn header_of(value: &Value, id: u64) -> Option<StoredMeta> {
-    if value.get("version")?.as_u64()? != VERSION || value.get("id")?.as_u64()? != id {
+    let version = value.get("version")?.as_u64()?;
+    if (version != VERSION && version != VERSION_V1) || value.get("id")?.as_u64()? != id {
         return None;
     }
     let title: String = value.get("title")?.as_str()?.chars().take(TITLE_MAX_CHARS).collect();
@@ -472,12 +523,18 @@ fn io_text(error: &io::Error) -> String {
 /// A file job and where its answer goes.
 pub enum Job {
     List(Sender<Listing>),
-    Load(ConvId, Sender<Option<Vec<Message>>>),
+    Load(ConvId, Sender<Option<Stored>>),
     Save(ConvId, Vec<u8>, Sender<Result<Usage, SaveError>>),
     Delete(ConvId, Sender<Result<Usage, String>>),
     DeleteAll(Sender<Result<Usage, String>>),
     /// Settings bytes; a failure only means the choice is not kept for the next launch.
     SaveSettings(Vec<u8>),
+    /// G4-B: answers `true` when every save since the last flush went through (a folder switch
+    /// goes on only then).
+    Flush(Sender<bool>),
+    ReadRecent(Sender<RecentFolders>),
+    /// Recent-folders bytes; the answer is the failure for the warning, if any.
+    SaveRecent(Vec<u8>, Sender<Result<(), String>>),
 }
 
 /// One thread that does every file job in order, so a later save of a conversation always lands
@@ -535,14 +592,24 @@ impl StoreWorker {
         std::thread::Builder::new().name("rf-store".into()).spawn(move || {
             let _finished = finished;
             let mut store = store;
+            let mut save_failed = false;
             while let Ok(job) = inbox.recv() {
                 match job {
                     Job::List(reply) => drop(reply.send(store.list())),
                     Job::Load(id, reply) => drop(reply.send(store.load(id))),
-                    Job::Save(id, bytes, reply) => drop(reply.send(store.save(id, &bytes))),
+                    Job::Save(id, bytes, reply) => {
+                        let result = store.save(id, &bytes);
+                        save_failed |= result.is_err();
+                        drop(reply.send(result));
+                    }
                     Job::Delete(id, reply) => drop(reply.send(store.delete(id))),
                     Job::DeleteAll(reply) => drop(reply.send(store.delete_all())),
                     Job::SaveSettings(bytes) => drop(store.save_settings(&bytes)),
+                    Job::Flush(reply) => drop(reply.send(!std::mem::take(&mut save_failed))),
+                    Job::ReadRecent(reply) => drop(reply.send(store.read_recent())),
+                    Job::SaveRecent(bytes, reply) => {
+                        drop(reply.send(store.save_recent(&bytes).map_err(|e| io_text(&e))))
+                    }
                 }
             }
         })?;
@@ -605,17 +672,31 @@ mod tests {
         }
     }
 
-    /// A conversation with one question and answer, through the reducer.
+    fn project() -> Folder {
+        Folder {
+            path: "/Users/example/Projects/App".into(),
+            identity: rf_code_state::FolderIdentity {
+                dev: "1".into(),
+                ino: "42".into(),
+                birth_sec: "1700000000".into(),
+                birth_nsec: 0,
+            },
+        }
+    }
+
+    /// A conversation with one question and answer in [`project`], through the reducer.
     fn conversation(id: u64, question: &str, answer: &str) -> Conversation {
-        use rf_code_state::{EngineEvent, ReplyBody};
+        use rf_code_state::{EngineEvent, ReplyBody, WorkspaceInfo};
         let mut state = AppState::at(id);
-        let start = state.reduce(Input::StartEngine);
+        state.reduce(Input::OpenFolder { folder: project(), now_ms: id });
+        let start = state.reduce(Input::SavesFlushed { ok: true });
         let generation = state.generation();
         let op = |commands: &[rf_code_state::Command]| {
             commands
                 .iter()
                 .find_map(|c| match c {
                     rf_code_state::Command::Initialize { op, .. }
+                    | rf_code_state::Command::OpenWorkspace { op, .. }
                     | rf_code_state::Command::NewSession { op, .. }
                     | rf_code_state::Command::Prompt { op, .. } => Some(*op),
                     _ => None,
@@ -625,7 +706,9 @@ mod tests {
         let reply = |state: &mut AppState, op, result| {
             state.reduce(Input::Engine { generation, event: EngineEvent::Reply { op, result } })
         };
-        let open = reply(&mut state, op(&start), Ok(ReplyBody::Initialized));
+        let bind = reply(&mut state, op(&start), Ok(ReplyBody::Initialized));
+        let opened = WorkspaceInfo { folder: project(), branch: Some("main".into()) };
+        let open = reply(&mut state, op(&bind), Ok(ReplyBody::WorkspaceOpened(opened)));
         reply(&mut state, op(&open), Ok(ReplyBody::SessionCreated { session_id: "secret-session".into() }));
         state.reduce(Input::SetDraft(question.into()));
         let prompt = state.reduce(Input::Submit { now_ms: id + 5 });
@@ -647,6 +730,8 @@ mod tests {
         let text = String::from_utf8(bytes.clone()).unwrap();
         assert!(!text.contains("secret-session") && !text.contains("sk-should-not-leak"), "{text}");
         assert!(!text.contains(&std::env::temp_dir().to_string_lossy().to_string()));
+        assert!(!text.contains("main") && !text.contains("branch"), "the branch is never saved: {text}");
+        assert!(text.starts_with("{\"version\":2,"), "{text}");
         store.save(c.id(), &bytes).unwrap();
 
         let listing = dir.store().list();
@@ -661,14 +746,16 @@ mod tests {
             }]
         );
         assert_eq!(listing.usage, Usage { count: 1, bytes: bytes.len() as u64 });
+        let stored = store.load(c.id()).unwrap();
         assert_eq!(
-            store.load(c.id()).unwrap(),
+            stored.messages,
             vec![
                 Message::User { turn: 0, text: "How do I \"quote\"?\n두 번째 줄".into() },
                 Message::Agent { turn: 0, text: "Like `this` ✓".into() },
                 Message::Notice(Notice::RequestFailed),
             ]
         );
+        assert_eq!(stored.workspace, Some(project()));
     }
 
     #[cfg(unix)]
@@ -749,7 +836,7 @@ mod tests {
         .unwrap();
         fs::write(
             folder.join("14.json"),
-            br#"{"version":2,"id":14,"title":"future","created_ms":1,"updated_ms":1,"messages":[]}"#,
+            br#"{"version":3,"id":14,"title":"future","created_ms":1,"updated_ms":1,"messages":[]}"#,
         )
         .unwrap();
         fs::write(folder.join("notes.txt"), b"not ours").unwrap();
@@ -773,7 +860,7 @@ mod tests {
         .unwrap();
         let mut store = dir.store();
         assert_eq!(store.list().metas.len(), 1);
-        assert_eq!(store.load(ConvId(5)).unwrap(), vec![Message::User { turn: 0, text: "q".into() }]);
+        assert_eq!(store.load(ConvId(5)).unwrap().messages, vec![Message::User { turn: 0, text: "q".into() }]);
     }
 
     #[test]
@@ -869,5 +956,120 @@ mod tests {
         fs::write(&path, b"{not json").unwrap();
         assert_eq!(Settings::read(&dir.0), Settings::default(), "a broken file is the default");
         assert!(!dir.0.join("conversations").exists(), "settings never create the conversation folder");
+    }
+
+    #[test]
+    fn g4b_v1_reads_without_a_folder_and_is_kept_until_saved() {
+        let dir = TempDir::new("v1");
+        let folder = dir.0.join("conversations");
+        fs::create_dir_all(&folder).unwrap();
+        let v1 = br#"{"version":1,"id":21,"title":"old","created_ms":1,"updated_ms":2,"messages":[{"role":"user","text":"q"}]}"#;
+        fs::write(folder.join("21.json"), v1).unwrap();
+        let mut store = dir.store();
+        assert_eq!(store.list().metas.len(), 1);
+        let stored = store.load(ConvId(21)).unwrap();
+        assert_eq!(stored.workspace, None, "no folder is guessed");
+        assert_eq!(stored.messages, vec![Message::User { turn: 0, text: "q".into() }]);
+        assert_eq!(fs::read(folder.join("21.json")).unwrap(), v1.to_vec(), "reading never rewrites");
+        // A v1 file that happens to carry a workspace key still has no folder.
+        let odd = br#"{"version":1,"id":22,"title":"t","created_ms":1,"updated_ms":2,"messages":[],"workspace":{"version":1,"path":"/a","identity":{"dev":"1","ino":"2","birthSec":"3","birthNsec":0}}}"#;
+        fs::write(folder.join("22.json"), odd).unwrap();
+        assert_eq!(store.load(ConvId(22)).unwrap().workspace, None);
+    }
+
+    #[test]
+    fn g4b_v2_workspace_null_missing_or_broken() {
+        let dir = TempDir::new("v2");
+        let folder = dir.0.join("conversations");
+        fs::create_dir_all(&folder).unwrap();
+        let head = r#"{"version":2,"id":ID,"title":"t","created_ms":1,"updated_ms":2,"messages":[]"#;
+        let write = |id: u64, tail: &str| {
+            fs::write(folder.join(format!("{id}.json")), format!("{}{tail}}}", head.replace("ID", &id.to_string())))
+                .unwrap();
+        };
+        write(31, r#","workspace":null"#);
+        write(32, "");
+        write(33, r#","workspace":{"version":1,"path":"/a","identity":{"dev":"1","ino":"2","birthSec":"3"}}"#);
+        write(34, r#","workspace":"/Users/example/Projects/App""#);
+        let mut store = dir.store();
+        assert_eq!(store.list().metas.len(), 4, "the header is fine in all four");
+        assert_eq!(store.load(ConvId(31)).unwrap().workspace, None);
+        for id in [32, 33, 34] {
+            assert_eq!(store.load(ConvId(id)), None, "{id}: unreadable, left as it is");
+            assert!(folder.join(format!("{id}.json")).exists());
+        }
+    }
+
+    #[test]
+    fn g4b_a_long_folder_path_never_pushes_the_header_past_the_peek() {
+        let dir = TempDir::new("longpath");
+        let mut store = dir.store();
+        let mut long = project();
+        long.path = format!("/{}", "p".repeat(4000));
+        let c = conversation(41, "title here", "a");
+        // Bind the long folder by encoding a copy with it (the reducer only binds valid folders).
+        let bytes = String::from_utf8(encode(&c)).unwrap().replace(&project().path, &long.path).into_bytes();
+        store.save(c.id(), &bytes).unwrap();
+        let at = bytes.windows(MESSAGES_KEY.len()).position(|w| w == MESSAGES_KEY).unwrap();
+        assert!(at < 200, "the header stays short: {at}");
+        let workspace_at = bytes.windows(13).position(|w| w == b",\"workspace\":").unwrap();
+        assert!(workspace_at > at, "the folder comes after the messages");
+        // The peek finds the header from the first bytes, so a broken tail does not stop the list.
+        let path = dir.0.join("conversations/41.json");
+        let mut broken = bytes.clone();
+        broken.truncate(bytes.len() - 5);
+        fs::write(&path, &broken).unwrap();
+        let listing = dir.store().list();
+        assert_eq!(listing.metas.len(), 1);
+        assert_eq!(listing.metas[0].title, "title here");
+        fs::write(&path, &bytes).unwrap();
+        assert_eq!(dir.store().load(c.id()).unwrap().workspace, Some(long));
+    }
+
+    #[test]
+    fn g4b_flush_reports_a_failed_save_once() {
+        let dir = TempDir::new("flush");
+        let mut worker = StoreWorker::start(dir.store()).unwrap();
+        let c = conversation(51, "q", "a");
+        let saved = worker.request(|r| Job::Save(c.id(), encode(&c), r));
+        assert!(worker.request(Job::Flush).recv().unwrap(), "every save went through");
+        assert!(saved.recv().unwrap().is_ok());
+        let too_big = vec![b' '; FILE_MAX as usize + 1];
+        let refused = worker.request(|r| Job::Save(ConvId(52), too_big, r));
+        assert!(!worker.request(Job::Flush).recv().unwrap(), "a refused save stops a folder switch");
+        assert!(refused.recv().unwrap().is_err());
+        assert!(worker.request(Job::Flush).recv().unwrap(), "reported once");
+        assert!(worker.finish(Duration::from_secs(2)));
+    }
+
+    #[test]
+    fn g4b_recent_file_round_trip_and_bounded_read() {
+        let dir = TempDir::new("recent");
+        let mut store = dir.store();
+        assert_eq!(store.read_recent(), RecentFolders::default(), "no file: empty");
+        let mut list = RecentFolders::default();
+        list.touch(&project(), 5);
+        store.save_recent(&list.encode()).unwrap();
+        assert_eq!(store.read_recent(), list);
+        let path = dir.0.join(RECENT_FILE);
+        #[cfg(unix)]
+        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        assert!(store.save_recent(&vec![b' '; RECENT_BYTES as usize + 1]).is_err());
+        fs::write(&path, vec![b' '; RECENT_BYTES as usize + 1]).unwrap();
+        assert_eq!(store.read_recent(), RecentFolders::default(), "over 64 KiB is not read");
+        #[cfg(unix)]
+        {
+            let target = dir.0.join("elsewhere.json");
+            fs::write(&target, list.encode()).unwrap();
+            fs::remove_file(&path).unwrap();
+            std::os::unix::fs::symlink(&target, &path).unwrap();
+            assert_eq!(store.read_recent(), RecentFolders::default(), "a link is not followed");
+        }
+        assert!(!dir.0.join("conversations").exists(), "the list never creates the conversation folder");
+    }
+
+    #[test]
+    fn g4b_settings_keep_version_1() {
+        assert!(String::from_utf8(Settings { translucent: true }.encode()).unwrap().starts_with("{\"version\":1,"));
     }
 }

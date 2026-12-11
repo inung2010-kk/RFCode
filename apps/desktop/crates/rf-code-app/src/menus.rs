@@ -4,8 +4,8 @@
 use gpui::{App, Menu, MenuItem, OsAction, SystemMenuType};
 
 use crate::app_view::{
-    APP_NAME, CloseWindow, DeleteConversation, FocusComposer, NewConversation, NextConversation, OpenSettings,
-    PreviousConversation, Quit, StopTurn, ToggleSidebar, ToggleTranslucency,
+    APP_NAME, CloseWindow, DeleteConversation, FocusComposer, NewConversation, NextConversation, OpenFolder,
+    OpenSettings, PreviousConversation, Quit, StopTurn, ToggleSidebar, ToggleTranslucency,
 };
 use crate::composer_view::{Copy, Cut, Paste, SelectAll};
 
@@ -30,7 +30,8 @@ pub fn set(cx: &mut App, state: MenuState) {
             MenuItem::separator(),
             MenuItem::action("Quit RF Code", Quit),
         ]),
-        Menu::new("File").items([MenuItem::action("New Session", NewConversation)]),
+        Menu::new("File")
+            .items([MenuItem::action("New Session", NewConversation), MenuItem::action("Open Folder…", OpenFolder)]),
         Menu::new("Edit").items([
             MenuItem::os_action("Cut", Cut, OsAction::Cut),
             MenuItem::os_action("Copy", Copy, OsAction::Copy),

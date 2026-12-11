@@ -29,6 +29,9 @@ rf-display-options = { path = "../rf-display-options" }
 # G4-A conversation files (serde_json::Value only, no derive). Already a pinned workspace
 # dependency used by rf-engine-client, so nothing new enters Cargo.lock.
 serde_json.workspace = true
+# G4-B folder policy (FORGE2, unsafe forbidden). Its only dependency, rustix =1.1.6, is already in
+# Cargo.lock through GPUI, so no new external crate or version enters the lock.
+rf-path-policy = { path = "../../../../crates/rf-path-policy" }
 
 [lints]
 workspace = true
