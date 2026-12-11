@@ -192,6 +192,9 @@ describe("S3 · conversation", () => {
   it("recheck M-1 Q1: after c1 is deleted, c2's composer is free and not told \"not executed\"", async () => {
     const { transport, clock, push } = await frozenInC1();
     push(snapshot({ activeConversationHandle: "c2", conversations: [c2] }));
+    push(snapshot({ activeConversationHandle: "c2", conversations: [c2] }));
+    // m1-check L-2: c1's unanswered text never becomes an editable draft in c2.
+    expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("");
     for (let i = 0; i < 3; i++) await act(async () => { clock.advance(60000); await flush(); });
     sendsFreelyInC2(transport);
   });
@@ -204,6 +207,33 @@ describe("S3 · conversation", () => {
     push(snapshot({ conversations: [c1, c2] }));
     expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("hello");
     expect(screen.getByText(S.retrySendsOriginal)).toBeTruthy();
+  });
+  it("m1-check L-2: each conversation keeps its own draft", async () => {
+    const { push } = await mount(snapshot({ conversations: [c1, c2] }));
+    const box = () => screen.getByRole("textbox") as HTMLTextAreaElement;
+    fireEvent.change(box(), { target: { value: "draft one" } });
+    push(snapshot({ activeConversationHandle: "c2", conversations: [c1, c2] }));
+    expect(box().value).toBe("");
+    fireEvent.change(box(), { target: { value: "draft two" } });
+    push(snapshot({ conversations: [c1, c2] }));
+    expect(box().value).toBe("draft one");
+    push(snapshot({ activeConversationHandle: "c2", conversations: [c1, c2] }));
+    expect(box().value).toBe("draft two");
+  });
+  it("m1-check L-2: an accepted prompt clears its own draft even after the user moved on", async () => {
+    const { transport, push } = await mount(snapshot({ conversations: [c1, c2] }));
+    const box = () => screen.getByRole("textbox") as HTMLTextAreaElement;
+    fireEvent.change(box(), { target: { value: "hello" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    push(snapshot({ activeConversationHandle: "c2", conversations: [c1, c2] }));
+    fireEvent.change(box(), { target: { value: "keep me" } });
+    await act(async () => {
+      transport.last("rf_prompt_submit").reply.resolve({ accepted: true, opId: "o1" });
+      await flush();
+    });
+    expect(box().value).toBe("keep me");
+    push(snapshot({ conversations: [c1, c2] }));
+    expect(box().value).toBe("");
   });
   it("running: Responding…, Stop sends rf_turn_stop, then Stopping…", async () => {
     const { transport, push } = await mount(snapshot({ badge: "running", turn: { handle: "t1", stopping: false } }));

@@ -128,20 +128,33 @@ export function ChangesPanel({ items, selected, onSelectFile }:
 // GUARD H-1: while this conversation's prompt is unresolved, the composer shows its original text
 // read-only, and Send retries exactly it. Rust's evidence (accepted or notExecuted) frees it. Each
 // conversation has its own record, so another conversation's prompt never locks this one (recheck M-1).
+// GUARD m1-check L-2: each conversation has its own draft, so text never moves to another one.
 export function Composer({ snapshot, controls, commands }:
   { snapshot: Snapshot; controls: Controls; commands: Commands }) {
-  const [draft, setDraft] = React.useState("");
+  const [drafts, setDrafts] = React.useState<Readonly<Record<string, string>>>({});
   const running = snapshot.turn !== null;
   const handle = snapshot.activeConversationHandle;
+  const draft = handle === null ? "" : drafts[handle] ?? "";
+  const setDraft = (text: string) => {
+    if (handle !== null) setDrafts(all => ({ ...all, [handle]: text }));
+  };
   const submit = handle === null ? undefined : controls[promptKey(handle)];
   const pending = submit?.status === "pending";
   const frozen = handle === null ? null : commands.frozenPrompt(handle);
-  const prevSubmit = React.useRef(submit);
+  const prevControls = React.useRef(controls);
   React.useEffect(() => {
-    // Clear the draft only after Rust accepted it.
-    if (submit?.status === "accepted" && prevSubmit.current?.status !== "accepted") setDraft("");
-    prevSubmit.current = submit;
-  }, [submit]);
+    // Clear a conversation's draft only after Rust accepted its prompt, wherever the user is now.
+    const before = prevControls.current;
+    prevControls.current = controls;
+    const accepted = Object.keys(drafts).filter(h =>
+      controls[promptKey(h)]?.status === "accepted" && before[promptKey(h)]?.status !== "accepted");
+    if (accepted.length === 0) return;
+    setDrafts(all => {
+      const next = { ...all };
+      for (const h of accepted) delete next[h];
+      return next;
+    });
+  }, [controls, drafts]);
   let reason: string | undefined;
   let consentButton = false;
   if (snapshot.badge === "waitingForYourApproval") reason = S.waitingReason;

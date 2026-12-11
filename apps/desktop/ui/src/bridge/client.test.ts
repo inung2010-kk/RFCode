@@ -133,6 +133,9 @@ describe("frozen retry", () => {
     clock.advance(5000);
     await flush();
     channel.send(envelope("1", "1", { type: "snapshot", snapshot: onlyC2() }));
+    // One snapshot without c1 is not enough (GUARD m1-check L-1); the second in a row lets go.
+    expect(commands.frozenPrompt("c1")).toBe("hello");
+    channel.send(envelope("1", "2", { type: "snapshot", snapshot: onlyC2() }));
     for (let i = 0; i < 3; i++) { clock.advance(60000); await flush(); }
     expect(commands.frozenPrompt("c1")).toBeNull();
     expect(commands.frozenPrompt("c2")).toBeNull();
@@ -148,10 +151,51 @@ describe("frozen retry", () => {
     const { transport, commands, client, channel } = await attached(two());
     commands.submitPrompt("hello");
     channel.send(envelope("1", "1", { type: "snapshot", snapshot: onlyC2() }));
+    expect(client.getState().controls["prompt.submit.c1"]).toEqual({ status: "pending" });
+    channel.send(envelope("1", "2", { type: "snapshot", snapshot: onlyC2() }));
     expect(client.getState().controls["prompt.submit.c1"]).toEqual({ status: "unknown" });
     transport.last("rf_prompt_submit").reply.resolve({ accepted: true, opId: "o1" });
     await flush();
     expect(client.getState().controls["prompt.submit.c1"]).toEqual({ status: "unknown" });
+  });
+  it("GUARD R3 (m1-check L-1): missing from one snapshot, then back, keeps the prompt frozen", async () => {
+    const { transport, commands, clock, channel } = await attached(two());
+    commands.submitPrompt("hello");
+    clock.advance(5000);
+    await flush();
+    channel.send(envelope("1", "1", { type: "snapshot", snapshot: onlyC2() }));
+    channel.send(envelope("1", "2", { type: "snapshot", snapshot: two() }));
+    expect(commands.frozenPrompt("c1")).toBe("hello");
+    expect(commands.submitPrompt("different")).toBe(false);
+    // Missing again later, but not twice in a row: still frozen.
+    channel.send(envelope("1", "3", { type: "snapshot", snapshot: onlyC2() }));
+    channel.send(envelope("1", "4", { type: "snapshot", snapshot: two() }));
+    expect(commands.frozenPrompt("c1")).toBe("hello");
+    expect(commands.submitPrompt("hello")).toBe(true);
+    expect(new Set(transport.commands("rf_prompt_submit").map(c => c.request.context.clientActionId)))
+      .toEqual(new Set(["ns.1"]));
+  });
+  it("m1-check L-1: two snapshots in a row without the conversation let go, across a resync too", async () => {
+    const { transport, commands, clock, client, channel } = await attached(two());
+    commands.submitPrompt("hello");
+    clock.advance(5000);
+    await flush();
+    channel.send(envelope("1", "1", { type: "snapshot", snapshot: onlyC2() }));
+    client.attach();
+    transport.attaches[1]!.reply.resolve(envelope("2", "0", { type: "snapshot", snapshot: onlyC2() }));
+    await flush();
+    expect(commands.frozenPrompt("c1")).toBeNull();
+    expect(client.getState().controls["prompt.submit.c1"]).toEqual({ status: "timeout" });
+  });
+  it("m1-check L-1: a new prompt never inherits an earlier record's first miss", async () => {
+    const { transport, commands, channel } = await attached(two());
+    commands.submitPrompt("hello");
+    channel.send(envelope("1", "1", { type: "snapshot", snapshot: snapshot({ conversations: [two().conversations[1]!] }) }));
+    transport.last("rf_prompt_submit").reply.resolve({ accepted: false, code: "busy" });
+    await flush();
+    expect(commands.submitPrompt("again")).toBe(true);
+    channel.send(envelope("1", "2", { type: "snapshot", snapshot: snapshot({ conversations: [two().conversations[1]!] }) }));
+    expect(commands.frozenPrompt("c1")).toBe("again");
   });
   it("6-1: a prompt whose conversation is still listed stays frozen", async () => {
     const { commands, clock, channel } = await attached(two());

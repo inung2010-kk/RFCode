@@ -71,6 +71,8 @@ export class BridgeClient {
   private nextNumber = 0n;
   private safetyNumber = 0n;
   private records = new Map<string, ActionRecord>();
+  /** Prompt records whose conversation the last snapshot did not list (GUARD m1-check L-1). */
+  private missingOnce = new Set<string>();
   private acks = new Map<string, { token: string; state: AckState }>();
   private ackFlushQueued = false;
   private disposed = false;
@@ -165,12 +167,20 @@ export class BridgeClient {
     }
     // GUARD recheck M-1: a prompt whose conversation is gone can never be retried, and Rust may
     // never report it. Its record is let go; the control keeps "no answer" (never notExecuted).
+    // GUARD m1-check L-1: only after two snapshots in a row miss it, so one partial list never
+    // releases the frozen body.
+    const missing = new Set<string>();
     for (const [key, record] of this.records) {
       if (record.command !== "rf_prompt_submit"
         || snapshot.conversations.some(c => c.handle === record.targetHandle)) continue;
+      if (!this.missingOnce.has(key)) {
+        missing.add(key);
+        continue;
+      }
       this.records.delete(key);
       if (controls[key]?.status === "pending") controls[key] = { status: "unknown" };
     }
+    this.missingOnce = missing;
     for (const operation of snapshot.operations) {
       if (operation.terminal) this.queueAck(operation.terminal);
       for (const [key, control] of Object.entries(controls)) {
@@ -278,7 +288,10 @@ export class BridgeClient {
         this.nextNumber += 1n;
       }
       record = Object.freeze({ command, clientActionId, targetHandle, revision, fields: Object.freeze({ ...fields }) });
-      if (!safety) this.records.set(controlKey, record);
+      if (!safety) {
+        this.records.set(controlKey, record);
+        this.missingOnce.delete(controlKey);
+      }
     }
     const request = {
       context: {
