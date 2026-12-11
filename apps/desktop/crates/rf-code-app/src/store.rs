@@ -400,7 +400,8 @@ fn notice_kind(notice: &Notice) -> Option<&'static str> {
         | Notice::CodexUnknownSubtask { .. }
         | Notice::CodexAnswerFailed { .. }
         | Notice::CodexError { .. }
-        | Notice::CodexSubtaskWaiting => {
+        | Notice::CodexSubtaskWaiting
+        | Notice::CodexUnrouted => {
             return None;
         }
     })

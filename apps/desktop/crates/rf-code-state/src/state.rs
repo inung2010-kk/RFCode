@@ -335,6 +335,9 @@ pub enum Notice {
     },
     /// G4-C2: the engine stopped the turn after 20 minutes without activity (not saved).
     CodexSubtaskWaiting,
+    /// G4-C2: Codex output of a turn RF Code could not match to a conversation was not shown
+    /// (not saved).
+    CodexUnrouted,
 }
 
 /// The whole app state. Change it only through [`AppState::reduce`].
@@ -374,6 +377,8 @@ pub struct AppState {
     saving: Vec<ConvId>,
     /// G4-C2: the engine's Codex generations, their conversations and closed questions.
     codex: codex::CodexBook,
+    /// Contract v1.1 §6: the expected Codex schema digest ([`crate::SCHEMA_SHA256`], none yet).
+    codex_schema: Option<String>,
 }
 
 impl Default for AppState {
@@ -386,6 +391,15 @@ impl AppState {
     /// One blank conversation created at time 0 (tests).
     pub fn new() -> Self {
         Self::at(0)
+    }
+
+    /// A state that expects `schema` as the Codex schema digest of the consent tuple (contract
+    /// v1.1 §6). For the build that pins the CEO gate's digest, and for synthetic tests; the
+    /// default build has none, so no Codex consent is current.
+    pub fn with_codex_schema(schema: &str) -> Self {
+        let mut state = Self::new();
+        state.codex_schema = Some(schema.to_owned());
+        state
     }
 
     /// One blank conversation created now.
@@ -411,6 +425,7 @@ impl AppState {
             switch_aborted: false,
             saving: Vec::new(),
             codex: codex::CodexBook::default(),
+            codex_schema: crate::codex::SCHEMA_SHA256.map(str::to_owned),
         }
     }
 

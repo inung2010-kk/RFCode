@@ -1515,6 +1515,7 @@ fn notice_text(n: &Notice) -> String {
         Notice::CodexAnswerFailed { code } => codex_view::answer_failed_text(code.as_deref()),
         Notice::CodexError { code } => codex_view::error_text(code),
         Notice::CodexSubtaskWaiting => codex_view::SUBTASK_WAITING.into(),
+        Notice::CodexUnrouted => codex_view::UNROUTED.into(),
     }
 }
 

@@ -156,7 +156,8 @@ impl ConnectionInfo {
     /// The exact text and its tuple: shown only for a tuple this build accepts.
     pub fn consent_tuple(&self) -> Option<&ConsentTuple> {
         match &self.consent {
-            CodexConsent::Required(tuple) | CodexConsent::Accepted(tuple) if tuple.is_current() => Some(tuple),
+            // The reducer stores these only for the expected tuple.
+            CodexConsent::Required(tuple) | CodexConsent::Accepted(tuple) => Some(tuple),
             _ => None,
         }
     }

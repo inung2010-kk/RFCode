@@ -34,6 +34,7 @@ pub(crate) const CONSENT_SET: &str = "_rf/codex/consent/set";
 
 /// Longest string id, session id or method the engine sends (UTF-8 bytes).
 const ID_MAX: usize = 256;
+const INPUT: &str = "item/tool/requestUserInput";
 
 /// The pinned server requests (`server_request_definitions!`, 10). Five are supported; the
 /// engine closes the others itself (`unsupported`). An unlisted name is a protocol violation.
@@ -285,8 +286,16 @@ fn request_event(value: &Value) -> Option<CodexEvent> {
     let params = map.get("params")?;
     let known_thread = map.get("knownThread")?.as_bool()?;
     let form = map.get("form")?.as_bool()?;
-    let choices: Option<Vec<CodexChoice>> = map.get("choices")?.as_array()?.iter().map(choice).collect();
-    let choices = choices?;
+    let read: Option<Vec<(CodexChoice, bool)>> = map.get("choices")?.as_array()?.iter().map(choice).collect();
+    let read = read?;
+    // Contract v1.1 §3: `requestUserInput` is `choices:[]`, `form:true` (index 0 is the submit marker).
+    if method == INPUT && (!read.is_empty() || !form) {
+        return None;
+    }
+    // A label outside what the engine writes makes this one request unreadable (Close only;
+    // the engine declines it), never the whole connection.
+    let readable = read.iter().all(|(_, ok)| *ok);
+    let choices: Vec<CodexChoice> = read.into_iter().map(|(c, _)| c).collect();
     let bound_item = match map.get("boundItem")? {
         Value::Null => None,
         item => Some(item_of(item).unwrap_or_else(|| unreadable_item(Some(item)))),
@@ -307,22 +316,29 @@ fn request_event(value: &Value) -> Option<CodexEvent> {
         form,
         bound_item,
         deadline_ms,
-        ask: ask_of(method, params, form),
+        ask: if readable {
+            ask_of(method, params, form)
+        } else {
+            CodexAsk::Unsupported(format!("unreadable {method}"))
+        },
     };
     let generation = request.key.generation;
     Some(CodexEvent { generation, kind: CodexEventKind::Request(Box::new(request)) })
 }
 
-/// `{label, response}`: the label as the engine wrote it, the response kept as display text.
-fn choice(value: &Value) -> Option<CodexChoice> {
+/// `{label, response}`, and whether RF Code can show the label. The engine (f1795b3
+/// `approval.rs`) writes non-empty labels without CR/LF and with no byte limit of their own
+/// beyond the 1 MiB line: other control characters are shown as spaces and long labels are
+/// clipped for display only (the answer is the index). An empty label or one with a line break
+/// is not one the engine writes: the request is unreadable, the connection stays.
+fn choice(value: &Value) -> Option<(CodexChoice, bool)> {
     let map = exact(value, &["label", "response"])?;
     let label = map.get("label")?.as_str()?;
-    if label.is_empty() || label.len() > ID_MAX || label.chars().any(char::is_control) {
-        return None;
-    }
+    let readable = !label.is_empty() && !label.contains(['\r', '\n']);
+    let shown = clip(&label.replace(|c: char| c.is_control(), " "));
     let response = map.get("response")?;
     let action = response.get("action").and_then(Value::as_str).map(str::to_owned);
-    Some(CodexChoice { label: label.to_owned(), response: clip(&response.to_string()), action })
+    Some((CodexChoice { label: shown, response: clip(&response.to_string()), action }, readable))
 }
 
 // ── questions (display only) ────────────────────────────────────────────────────────────────
@@ -838,6 +854,7 @@ pub(crate) fn event_bytes(event: &CodexEvent) -> usize {
         CodexEventKind::AgentDelta { thread_id, item_id, delta } => thread_id.len() + item_id.len() + delta.len(),
         CodexEventKind::Item { thread_id, item: shown } => thread_id.len() + item(shown),
         CodexEventKind::Activity { thread_id } => opt(thread_id),
+        CodexEventKind::Bound { session_id } => session_id.len(),
         CodexEventKind::Unreadable { method, thread_id } => method.len() + opt(thread_id),
         CodexEventKind::Notice { message, .. } | CodexEventKind::AuthExpired { message } => message.len(),
         CodexEventKind::Error { code } => code.len(),
@@ -883,11 +900,17 @@ mod tests {
     use super::*;
 
     fn request(key: Value, method: &str, params: Value) -> Value {
+        // Contract v1.1 §3: user input is `choices:[]`, `form:true`.
+        let input = method == INPUT;
+        let choices = if input {
+            json!([])
+        } else {
+            json!([{"label": "Yes, proceed", "response": {"decision": "accept"}},
+                   {"label": "No, and tell Codex what to do differently", "response": {"decision": "decline"}}])
+        };
         json!({"type": "request", "sessionId": "s1", "rootThreadId": "thr_root", "key": key, "method": method,
-            "params": params, "knownThread": true,
-            "choices": [{"label": "Yes, proceed", "response": {"decision": "accept"}},
-                        {"label": "No, and tell Codex what to do differently", "response": {"decision": "decline"}}],
-            "form": false, "boundItem": null, "deadlineMs": 60000})
+            "params": params, "knownThread": true, "choices": choices,
+            "form": input, "boundItem": null, "deadlineMs": 60000})
     }
 
     fn cmd(extra: Value) -> Value {
@@ -1034,6 +1057,45 @@ mod tests {
         for method in ["item/tool/call", "applyPatchApproval", "execCommandApproval", "attestation/generate"] {
             assert!(matches!(ask(method, cmd(json!({})), false), CodexAsk::Unsupported(_)), "{method}");
         }
+    }
+
+    #[test]
+    fn c2_labels_follow_the_engine_and_never_drop_the_connection() {
+        let with_label = |label: Value| {
+            let mut value =
+                request(key_json(json!(1), json!(7)), "item/commandExecution/requestApproval", cmd(json!({})));
+            value["choices"][0]["label"] = label;
+            value
+        };
+        // Long (the engine renders whole command prefixes) and with a tab: shown, answerable.
+        let long = format!("Yes, and don't ask again for commands that start with `{}`", "x".repeat(300));
+        let r = req(&with_label(json!(long)));
+        assert!(matches!(r.ask, CodexAsk::Command(_)), "{:?}", r.ask);
+        assert!(r.choices[0].label.starts_with("Yes, and don't ask again"));
+        let r = req(&with_label(json!("Yes,\tproceed\u{1b}")));
+        assert_eq!(r.choices[0].label, "Yes, proceed ");
+        assert!(matches!(r.ask, CodexAsk::Command(_)));
+        // Labels the engine never writes: this request only is unreadable (Close only).
+        for odd in [json!(""), json!("a\nb"), json!("a\rb")] {
+            let r = req(&with_label(odd.clone()));
+            assert!(matches!(r.ask, CodexAsk::Unsupported(ref w) if w.starts_with("unreadable")), "{odd}");
+            assert_eq!(r.choices.len(), 2);
+        }
+        // Not a string is a wrong shape.
+        assert!(read(&with_label(json!(7))).is_none());
+        assert!(read(&with_label(json!(null))).is_none());
+    }
+
+    #[test]
+    fn c2_user_input_has_no_choices_and_is_a_form() {
+        let good = request(key_json(json!(1), json!(7)), INPUT, cmd(json!({"questions": []})));
+        assert!(read(&good).is_some());
+        let mut with_choices = good.clone();
+        with_choices["choices"] = json!([{"label": "Submit", "response": {"answers": {}}}]);
+        assert!(read(&with_choices).is_none());
+        let mut not_form = good.clone();
+        not_form["form"] = json!(false);
+        assert!(read(&not_form).is_none());
     }
 
     #[test]

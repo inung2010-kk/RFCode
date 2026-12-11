@@ -11,6 +11,8 @@ pub const STALL_TEXT: &str =
     "Codex has shown no activity for 5 minutes. RF Code will stop this turn after 20 minutes without activity.";
 /// Twenty silent minutes: the engine stopped the turn (`stallAbort`).
 pub const SUBTASK_WAITING: &str = "A Codex subtask may be waiting for an answer RF Code did not receive.";
+/// Output of a Codex turn RF Code could not match to a conversation (contract v1.1 §2).
+pub const UNROUTED: &str = "Codex output that RF Code could not match to a conversation was not shown.";
 /// Contract v1.1 §5: the card's fixed text, never a countdown.
 pub const ANSWER_HINT: &str = "Answer within 60 seconds";
 /// A form RF Code cannot fill in yet: its accept stays off.

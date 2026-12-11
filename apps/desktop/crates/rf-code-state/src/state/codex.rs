@@ -5,14 +5,18 @@
 //! - The engine owns every decision: the menu, the answer, the 60 seconds, the 5 and 20 minutes,
 //!   every decline. The reducer has no clock and never answers by itself. It sends only the
 //!   user's index (and form fields) or a dismiss, once per card, for the card's [`CodexKey`].
-//! - One C2 generation belongs to exactly one RF conversation. It is bound by its first request's
-//!   `sessionId` (or, before any request, to the one running Codex turn no live generation holds)
-//!   and never changes: a request naming another session is a protocol violation.
+//! - One C2 generation belongs to exactly one RF conversation (contract v1.1 §2). It is bound by
+//!   the adapter's registry ([`CodexEventKind::Bound`]) or by the `sessionId` of its first
+//!   request, never guessed, and never changes: another session is a protocol violation. Output
+//!   of an unbound generation goes to no conversation: a little of it is held until the binding
+//!   comes; the rest, and what a discard drops, is only a notice.
 //! - A card closes only on the engine's `closed`. The first reason and message stay; a later
 //!   `transport` close only updates the delivery. A closed card never comes back.
 //! - The Stop notice shows on `stall` and goes only on `stallCleared`. On `stallAbort` the engine
 //!   stops the turn itself; the reducer only says so.
-//! - A discarded generation's cards go, and nothing of it counts again.
+//! - A discarded generation's cards go, and nothing of it counts again. Only its own
+//!   conversation's Stop notice goes.
+//! - `authExpired` counts only for a bound generation whose conversation still runs its turn.
 
 use std::collections::{HashMap, HashSet};
 
@@ -39,6 +43,10 @@ impl CodexPending {
     /// What the user may send for `index` with `fields`. The view uses it to enable choices.
     pub fn allows(&self, index: usize, fields: Option<&CodexFields>) -> bool {
         let request = &self.request;
+        if let CodexAsk::Unsupported(_) = request.ask {
+            // Nothing to choose: Close only, and the engine declines.
+            return false;
+        }
         if let CodexAsk::UserInput(_) = request.ask {
             // Contract v1.1: Submit is index 0 with the answers; anything else is refused.
             return index == 0 && matches!(fields, Some(CodexFields::Answers(_)));
@@ -67,11 +75,41 @@ pub struct CodexTurn {
     streamed: HashSet<String>,
 }
 
+/// Events held per unbound generation, and unbound generations held at once.
+const HELD_EVENTS: usize = 64;
+const HELD_GENERATIONS: usize = 16;
+/// Bytes of text held for all unbound generations together.
+const HELD_BYTES: usize = 256 * 1024;
+
+/// About how much text a held event keeps.
+fn held_bytes(kind: &CodexEventKind) -> usize {
+    64 + match kind {
+        CodexEventKind::AgentDelta { thread_id, item_id, delta } => thread_id.len() + item_id.len() + delta.len(),
+        CodexEventKind::Item { thread_id, item } => {
+            let text = match &item.kind {
+                CodexItemKind::AgentMessage(text) => text.len(),
+                _ => 0,
+            };
+            thread_id.len() + item.id.len() + item.title.len() + item.body.len() + text
+        }
+        CodexEventKind::Unreadable { method, thread_id } => method.len() + thread_id.as_ref().map_or(0, String::len),
+        CodexEventKind::Notice { message, .. } | CodexEventKind::AuthExpired { message } => message.len(),
+        CodexEventKind::Error { code } => code.len(),
+        _ => 0,
+    }
+}
+
 /// What the reducer knows of the engine's C2 generations in this engine run.
 #[derive(Debug, Default)]
 pub(crate) struct CodexBook {
-    /// C2 generation → its RF conversation's session.
+    /// C2 generation → its RF conversation's session (contract v1.1 §2 registry).
     sessions: HashMap<u64, String>,
+    /// Output of generations not bound yet, oldest first; replayed when bound.
+    held: HashMap<u64, Vec<CodexEventKind>>,
+    /// Bytes in `held` ([`held_bytes`]).
+    held_bytes: usize,
+    /// Unbound generations that already lost output (one notice each).
+    spilled: HashSet<u64>,
     /// C2 generation → the turn's root thread.
     roots: HashMap<u64, String>,
     /// Discarded generations: nothing of them counts again.
@@ -82,6 +120,15 @@ pub(crate) struct CodexBook {
     closed: HashMap<CodexKey, Delivery>,
     /// Respond and dismiss requests in flight.
     pub(super) ops: HashMap<OpId, CodexKey>,
+}
+
+impl CodexBook {
+    /// The held output of `generation`, no longer counted.
+    fn take_held(&mut self, generation: u64) -> Vec<CodexEventKind> {
+        let held = self.held.remove(&generation).unwrap_or_default();
+        self.held_bytes -= held.iter().map(held_bytes).sum::<usize>();
+        held
+    }
 }
 
 /// r8.3: Codex sends only with `canChat`, policy `codex_passthrough` and the current v6 consent.
@@ -190,7 +237,7 @@ impl AppState {
             return;
         }
         let tuple = match (&self.conn.consent, accept) {
-            (CodexConsent::Required(tuple), true) if tuple.is_current() => tuple.clone(),
+            (CodexConsent::Required(tuple), true) if tuple.is_current(self.codex_schema.as_deref()) => tuple.clone(),
             (CodexConsent::Accepted(tuple), false) => tuple.clone(),
             _ => return,
         };
@@ -224,7 +271,21 @@ impl AppState {
             // A discarded generation: its deltas, closes and answers are dropped.
             return;
         }
+        let routed = matches!(
+            kind,
+            CodexEventKind::AgentDelta { .. }
+                | CodexEventKind::Item { .. }
+                | CodexEventKind::Unreadable { .. }
+                | CodexEventKind::Notice { .. }
+                | CodexEventKind::AuthExpired { .. }
+        ) || matches!(&kind, CodexEventKind::Error { code } if code != "codex_protocol_incompatible");
+        if routed && !self.codex.sessions.contains_key(&generation) {
+            // v1.1 §2: no registry entry, no conversation. Never guessed.
+            self.codex_hold(generation, kind);
+            return;
+        }
         match kind {
+            CodexEventKind::Bound { session_id } => self.codex_bind(generation, session_id, out),
             CodexEventKind::Request(request) => self.codex_request(generation, *request, out),
             CodexEventKind::Closed { key, reason, message, delivery } => {
                 self.codex_closed(key, reason, message, delivery);
@@ -280,17 +341,83 @@ impl AppState {
                     self.notice(id, Notice::CodexError { code });
                 }
             }
-            CodexEventKind::AuthExpired { message: _ } => self.codex_auth_expired(),
+            CodexEventKind::AuthExpired { message: _ } => {
+                // Contract §7: only the current generation, the one its conversation still runs.
+                if let Some(id) = self.codex_route(generation)
+                    && self.codex_turn_mut(id).is_some()
+                {
+                    self.codex_auth_expired();
+                }
+            }
             CodexEventKind::Discarded => {
+                let owner = self.codex_route(generation);
                 self.codex.dead.insert(generation);
+                self.codex.spilled.remove(&generation);
+                if !self.codex.take_held(generation).is_empty() {
+                    self.unrouted();
+                }
                 for c in &mut self.conversations {
                     if let Some(codex) = c.turn.as_mut().and_then(|t| t.codex.as_mut()) {
                         codex.queue.retain(|p| p.request.key.generation != generation);
-                        codex.stalled = false;
                     }
+                }
+                // Only this generation's conversation loses its Stop notice.
+                if let Some(id) = owner
+                    && let Some(codex) = self.codex_turn_mut(id)
+                {
+                    codex.stalled = false;
                 }
             }
         }
+    }
+
+    /// v1.1 §2: the registry binds `generation` to `session_id` for good; held output follows.
+    fn codex_bind(&mut self, generation: u64, session_id: String, out: &mut Vec<Command>) {
+        match self.codex.sessions.get(&generation) {
+            Some(bound) if *bound != session_id => self.connection_incompatible(out),
+            Some(_) => {}
+            None => {
+                self.codex.sessions.insert(generation, session_id);
+                self.codex_replay(generation, out);
+            }
+        }
+    }
+
+    /// Output of a generation bound just now, in its order.
+    fn codex_replay(&mut self, generation: u64, out: &mut Vec<Command>) {
+        self.codex.spilled.remove(&generation);
+        let held = self.codex.take_held(generation);
+        for kind in held {
+            self.codex_event(CodexEvent { generation, kind }, out);
+        }
+    }
+
+    /// Keep a little of an unbound generation's output; the rest is only a notice.
+    fn codex_hold(&mut self, generation: u64, kind: CodexEventKind) {
+        let book = &mut self.codex;
+        let bytes = held_bytes(&kind);
+        // Once some output is lost, the rest is not held either: no gaps on replay.
+        let room = !book.spilled.contains(&generation)
+            && (book.held.contains_key(&generation) || book.held.len() < HELD_GENERATIONS)
+            && book.held_bytes + bytes <= HELD_BYTES;
+        let held = room.then(|| book.held.entry(generation).or_default());
+        match held {
+            Some(held) if held.len() < HELD_EVENTS => {
+                held.push(kind);
+                book.held_bytes += bytes;
+            }
+            _ => {
+                if book.spilled.insert(generation) {
+                    self.unrouted();
+                }
+            }
+        }
+    }
+
+    /// Codex output went to no conversation: the active one says so (not saved).
+    fn unrouted(&mut self) {
+        let active = self.active;
+        self.notice(active, Notice::CodexUnrouted);
     }
 
     fn codex_request(&mut self, generation: u64, request: CodexRequest, out: &mut Vec<Command>) {
@@ -308,7 +435,9 @@ impl AppState {
             }
             Some(_) => {}
             None => {
+                // The engine's own sessionId for its generation, not a guess.
                 self.codex.sessions.insert(generation, request.session_id.clone());
+                self.codex_replay(generation, out);
             }
         }
         self.codex.asked.insert(key, request.ask.kind_name());
@@ -337,8 +466,11 @@ impl AppState {
         let Some(kind) = self.codex.asked.get(&key).cloned() else { return };
         let owner = self.codex_route(key.generation);
         if let Some(previous) = self.codex.closed.get_mut(&key) {
-            // Already closed: the first reason and message stay; only the delivery moves on.
-            if reason == CloseReason::Transport && *previous != delivery {
+            // Already closed: the first reason and message stay; only the delivery moves on, and
+            // only forward (queued → written | undelivered).
+            let forward =
+                matches!((*previous, delivery), (Delivery::Queued, Delivery::Written | Delivery::Undelivered));
+            if reason == CloseReason::Transport && forward {
                 *previous = delivery;
                 if delivery == Delivery::Undelivered
                     && let Some(id) = owner
@@ -346,6 +478,11 @@ impl AppState {
                     self.notice(id, Notice::CodexUndelivered { kind });
                 }
             }
+            return;
+        }
+        if reason == CloseReason::Transport {
+            // Transport is only progress of an earlier close (contract §4); the engine never sends
+            // it first. The card stays until a real close.
             return;
         }
         self.codex.closed.insert(key.clone(), delivery);
@@ -380,11 +517,14 @@ impl AppState {
                     ReplyError::Connection { data, .. } => data,
                     _ => None,
                 };
+                // Stale or busy: the engine will not take another answer for it; the card stays
+                // off until it closes.
+                let again = !matches!(code.as_deref(), Some("codex_stale" | "connection_busy"));
                 let owner = self.conversations.iter().find_map(|c| {
                     let codex = c.turn.as_ref()?.codex.as_ref()?;
                     codex.queue.iter().any(|p| p.request.key == key).then_some(c.id)
                 });
-                if let Some(pending) = self.codex_card_mut(&key) {
+                if again && let Some(pending) = self.codex_card_mut(&key) {
                     pending.answering = false;
                 }
                 if let Some(id) = owner.or_else(|| self.codex_route(key.generation)) {
@@ -396,28 +536,9 @@ impl AppState {
 
     // ── helpers ─────────────────────────────────────────────────────────────────────────────
 
-    /// The conversation of a C2 generation. Bound by its first request; before that, the one
-    /// running Codex turn no live generation holds (then it is bound to it for good).
-    fn codex_route(&mut self, generation: u64) -> Option<ConvId> {
-        let session = match self.codex.sessions.get(&generation) {
-            Some(session) => session.clone(),
-            None => {
-                let book = &self.codex;
-                let held: HashSet<&String> =
-                    book.sessions.iter().filter(|(g, _)| !book.dead.contains(g)).map(|(_, s)| s).collect();
-                let mut running = self.conversations.iter().filter(|c| {
-                    c.turn.as_ref().is_some_and(|t| t.codex.is_some() && !t.cancelling)
-                        && c.session_id().is_some_and(|s| !held.contains(&s.to_owned()))
-                });
-                let only = running.next()?;
-                if running.next().is_some() {
-                    return None;
-                }
-                let session = only.session_id()?.to_owned();
-                self.codex.sessions.insert(generation, session.clone());
-                session
-            }
-        };
+    /// The conversation of a C2 generation: only through the registry (contract v1.1 §2).
+    fn codex_route(&self, generation: u64) -> Option<ConvId> {
+        let session = self.codex.sessions.get(&generation)?;
         self.conversations.iter().find(|c| c.session_id() == Some(session.as_str())).map(|c| c.id)
     }
 

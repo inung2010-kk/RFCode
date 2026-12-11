@@ -28,22 +28,27 @@ pub struct ConsentTuple {
     pub consent_version: String,
     pub consent_sha256: String,
     pub exact_cli_version: String,
-    /// Not pinned by the design yet ("implementation artifact verification required"): only its
-    /// shape is checked and the screen calls it unverified.
+    /// Must equal the canonical digest the CEO gate fixes ([`SCHEMA_SHA256`]); a value that only
+    /// has the shape of a SHA-256 is not a match.
     pub schema_sha256: String,
     pub contract_sha256: String,
 }
 
+/// Contract v1.1 §6: the canonical Codex schema digest. `None` until the CEO gate fixes it, and
+/// until then no tuple is current (the engine answers `codex_version_unsupported`).
+pub const SCHEMA_SHA256: Option<&str> = None;
+
 impl ConsentTuple {
-    /// The tuple this build accepts: the v6 text, its SHA, the pinned CLI, the r8.3 contract, and
-    /// a schema digest that is 64 lowercase hex digits. A v5 or r8.2 tuple is not current, so an
-    /// earlier acceptance never carries over.
-    pub fn is_current(&self) -> bool {
+    /// Contract v1.1 §6: all five fields equal the expected tuple exactly: the v6 text, its SHA,
+    /// the pinned CLI, the r8.3 contract and `schema`, the expected schema digest. No expected
+    /// digest: nothing is current. A v5 or r8.2 tuple is not current, so an earlier acceptance
+    /// never carries over.
+    pub fn is_current(&self, schema: Option<&str>) -> bool {
         self.consent_version == CONSENT_VERSION
             && self.consent_sha256 == CONSENT_SHA256
             && self.exact_cli_version == EXACT_CLI_VERSION
             && self.contract_sha256 == CONTRACT_SHA256
-            && is_sha256_hex(&self.schema_sha256)
+            && schema.is_some_and(|expected| self.schema_sha256 == expected)
     }
 }
 
@@ -72,7 +77,8 @@ pub enum CodexConsent {
 
 impl CodexConsent {
     pub fn accepted(&self) -> bool {
-        matches!(self, CodexConsent::Accepted(tuple) if tuple.is_current())
+        // Only the reducer stores `Accepted`, and only for the expected tuple.
+        matches!(self, CodexConsent::Accepted(_))
     }
 }
 
@@ -448,6 +454,12 @@ pub enum CodexEventKind {
     },
     /// The engine dropped this generation: its cards and answers go.
     Discarded,
+    /// Contract v1.1 §2: the adapter's registry binds this generation to the RF conversation of
+    /// `session_id` (before the engine is created). Not a wire notification: the wire parser
+    /// never makes it. Output of a generation is shown only once it is bound.
+    Bound {
+        session_id: String,
+    },
 }
 
 /// Cut `text` to at most [`NOTE_MAX_BYTES`] on a character boundary, with the marker.
@@ -507,23 +519,30 @@ mod tests {
     }
 
     #[test]
-    fn g4c2_only_the_r8_3_tuple_is_current() {
-        assert!(current().is_current());
+    fn g4c2_only_the_exact_tuple_is_current() {
+        let expected = "ab".repeat(32);
+        let pin = Some(expected.as_str());
+        assert!(current().is_current(pin));
+        // No canonical digest yet: nothing is current, not even a well-formed one.
+        assert_eq!(SCHEMA_SHA256, None);
+        assert!(!current().is_current(SCHEMA_SHA256));
         let v5 = ConsentTuple { consent_version: "codex-user-settings-passthrough-v5".into(), ..current() };
-        assert!(!v5.is_current());
+        assert!(!v5.is_current(pin));
         let r8_2 = ConsentTuple { contract_sha256: "0".repeat(64), ..current() };
-        assert!(!r8_2.is_current());
+        assert!(!r8_2.is_current(pin));
         let cli = ConsentTuple { exact_cli_version: "0.177.2".into(), ..current() };
-        assert!(!cli.is_current());
+        assert!(!cli.is_current(pin));
         let sha = ConsentTuple { consent_sha256: "f".repeat(64), ..current() };
-        assert!(!sha.is_current());
-        for schema in ["implementation artifact verification required", &"AB".repeat(32), &"a".repeat(63)] {
+        assert!(!sha.is_current(pin));
+        // Another well-formed digest is not a match.
+        for schema in
+            ["implementation artifact verification required", &"AB".repeat(32), &"a".repeat(63), &"0".repeat(64)]
+        {
             let bad = ConsentTuple { schema_sha256: schema.to_string(), ..current() };
-            assert!(!bad.is_current(), "{schema}");
+            assert!(!bad.is_current(pin), "{schema}");
         }
         assert!(!CodexConsent::Required(current()).accepted());
         assert!(CodexConsent::Accepted(current()).accepted());
-        assert!(!CodexConsent::Accepted(ConsentTuple { consent_version: "v5".into(), ..current() }).accepted());
     }
 
     #[test]

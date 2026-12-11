@@ -6,16 +6,18 @@
 use rf_code_state::{
     AppState, Capabilities, CloseReason, CodexAsk, CodexAuth, CodexChoice, CodexConsent, CodexEvent, CodexEventKind,
     CodexField, CodexFields, CodexItem, CodexItemKind, CodexKey, CodexQuestion, CodexRequest, CodexValue, Command,
-    CommandAsk, CommandKind, ConnectionBlock, ConnectionState, ConnectionStatus, ConsentTuple, Delivery, EngineEvent,
-    EnginePhase, ExecutionPolicy, Folder, FolderIdentity, Input, KindCapability, McpAsk, McpMode, Message, Notice,
-    OpId, ReplyBody, ReplyError, RequestId, StallCode, WorkspaceInfo,
+    CommandAsk, CommandKind, ConnectionBlock, ConnectionState, ConnectionStatus, ConsentTuple, ConvId, Delivery,
+    EngineEvent, EnginePhase, ExecutionPolicy, Folder, FolderIdentity, Input, KindCapability, McpAsk, McpMode, Message,
+    Notice, OpId, ReplyBody, ReplyError, RequestId, StallCode, WorkspaceInfo,
 };
 
 const CODEX: &str = "codex_app_server";
 const SESSION: &str = "s_fixture";
 const ROOT: &str = "thr_root";
 const SUB: &str = "thr_sub";
-const SCHEMA: &str = "0000000000000000000000000000000000000000000000000000000000000000";
+/// A synthetic expected schema digest, injected with [`AppState::with_codex_schema`] (the build
+/// has none yet, contract v1.1 §6).
+const SCHEMA: &str = "5ca1ab1e5ca1ab1e5ca1ab1e5ca1ab1e5ca1ab1e5ca1ab1e5ca1ab1e5ca1ab1e";
 /// The C2 generation of the fixture turn (the engine's, not the app's engine generation).
 const GEN: u64 = 3;
 
@@ -55,9 +57,13 @@ fn consent_get(commands: &[Command]) -> OpId {
     })
 }
 
-/// A bound engine with Codex active (`canChat`, `codex_passthrough`); returns the consent get.
+/// A bound engine with Codex active (`canChat`, `codex_passthrough`) that expects [`SCHEMA`];
+/// returns the consent get.
 fn boot() -> (AppState, OpId) {
-    let mut state = AppState::new();
+    boot_in(AppState::with_codex_schema(SCHEMA))
+}
+
+fn boot_in(mut state: AppState) -> (AppState, OpId) {
     state.reduce(Input::OpenFolder { folder: folder(), now_ms: 0 });
     let commands = state.reduce(Input::SavesFlushed { ok: true });
     let init = op(&commands, |c| match c {
@@ -105,15 +111,59 @@ fn boot() -> (AppState, OpId) {
     assert_eq!(state.phase(), &EnginePhase::Ready);
     (state, consent_get(&commands))
 }
-/// Booted, consented, with a running Codex turn.
-fn running() -> AppState {
+/// Booted, consented, with a running Codex turn whose generation is not bound yet.
+fn started() -> AppState {
     let (mut state, get) = boot();
     reply(&mut state, get, Ok(ReplyBody::CodexConsent { tuple: tuple(), accepted: true }));
+    submit(&mut state, 1);
+    state
+}
+
+fn submit(state: &mut AppState, now_ms: u64) {
     state.reduce(Input::SetDraft("synthetic question".into()));
     assert!(state.can_send());
-    let commands = state.reduce(Input::Submit { now_ms: 1 });
+    let commands = state.reduce(Input::Submit { now_ms });
     assert!(commands.iter().any(|c| matches!(c, Command::Prompt { .. })), "{commands:?}");
+}
+
+/// [`started`], with [`GEN`] bound to its conversation by the adapter's registry.
+fn running() -> AppState {
+    let mut state = started();
+    bind(&mut state, GEN, SESSION);
     state
+}
+
+fn bind(state: &mut AppState, generation: u64, session: &str) -> Vec<Command> {
+    codex_in(state, generation, CodexEventKind::Bound { session_id: session.into() })
+}
+
+/// A second conversation with its session `session` and a running Codex turn; it is active.
+fn second(state: &mut AppState, session: &str) -> ConvId {
+    let commands = state.reduce(Input::NewConversation { now_ms: 10 });
+    let new = op(&commands, |c| match c {
+        Command::NewSession { op, .. } => Some(*op),
+        _ => None,
+    });
+    reply(state, new, Ok(ReplyBody::SessionCreated { session_id: session.into() }));
+    submit(state, 11);
+    state.active_id()
+}
+
+fn agent_texts(state: &AppState, id: ConvId) -> Vec<String> {
+    state
+        .conversation(id)
+        .unwrap()
+        .messages()
+        .iter()
+        .filter_map(|m| match m {
+            Message::Agent { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn delta(text: &str) -> CodexEventKind {
+    CodexEventKind::AgentDelta { thread_id: ROOT.into(), item_id: format!("i_{text}"), delta: text.into() }
 }
 
 fn codex_in(state: &mut AppState, generation: u64, kind: CodexEventKind) -> Vec<Command> {
@@ -253,12 +303,14 @@ fn codex_send_waits_for_the_current_v6_consent() {
 #[test]
 fn v5_and_r8_2_acceptances_do_not_carry_over() {
     type Edit = (&'static str, fn(&mut ConsentTuple));
-    let older: [Edit; 5] = [
+    let older: [Edit; 6] = [
         ("v5", |t| t.consent_version = "codex-user-settings-passthrough-v5".into()),
         ("v5 sha", |t| t.consent_sha256 = "1".repeat(64)),
         ("r8.2 contract", |t| t.contract_sha256 = "2".repeat(64)),
         ("cli", |t| t.exact_cli_version = "0.177.0".into()),
         ("schema", |t| t.schema_sha256 = "unverified".into()),
+        // v1.1 §6: a well-formed digest that is not the expected one is not a match.
+        ("other 64-hex schema", |t| t.schema_sha256 = "1".repeat(64)),
     ];
     for (name, change) in older {
         let (mut state, get) = boot();
@@ -486,7 +538,7 @@ fn user_input_submits_index_zero_with_answers_only() {
         options: vec!["A".into(), "B".into()],
         secret: false,
     };
-    let mut request = request_of(int(1), CodexAsk::UserInput(vec![question]), vec![choice("Submit", "accept")], false);
+    let mut request = request_of(int(1), CodexAsk::UserInput(vec![question]), vec![], true);
     request.method = "item/tool/requestUserInput".into();
     codex(&mut state, CodexEventKind::Request(Box::new(request)));
     let answers = CodexFields::Answers(vec![("q1".into(), vec!["A".into()])]);
@@ -701,8 +753,198 @@ fn codex_auth_expired_status_drops_the_check_and_turns_send_off_without_a_sign_i
 
 #[test]
 fn codex_auth_expired_event_does_the_same() {
-    for mut s in [running(), checked()] {
-        let commands = codex(&mut s, CodexEventKind::AuthExpired { message: "engine text".into() });
-        assert_signed_out(&mut s, &commands);
+    let mut s = running();
+    let commands = codex(&mut s, CodexEventKind::AuthExpired { message: "engine text".into() });
+    assert_signed_out(&mut s, &commands);
+}
+
+// ── fixes after GUARD g4c2-wire-v1 review ────────────────────────────────────────────────
+
+#[test]
+fn m2_without_an_expected_schema_no_tuple_is_current() {
+    // The build pins no schema digest yet: even the full fixture tuple is incompatible.
+    let (mut state, get) = boot_in(AppState::new());
+    reply(&mut state, get, Ok(ReplyBody::CodexConsent { tuple: tuple(), accepted: true }));
+    assert_eq!(state.codex_consent(), &CodexConsent::Incompatible);
+    assert!(!state.codex_consent().accepted());
+    assert!(state.reduce(Input::CodexConsent(true)).is_empty());
+    state.reduce(Input::SetDraft("q".into()));
+    assert!(!state.can_send());
+    let (mut state, get) = boot_in(AppState::new());
+    reply(&mut state, get, Ok(ReplyBody::CodexConsent { tuple: tuple(), accepted: false }));
+    assert_eq!(state.codex_consent(), &CodexConsent::Incompatible);
+    assert!(state.reduce(Input::CodexConsent(true)).is_empty());
+}
+
+#[test]
+fn m1_late_output_of_a_stopped_turn_never_reaches_another_conversation() {
+    let mut state = started();
+    let a = state.active_id();
+    state.reduce(Input::StopTurn);
+    let b = second(&mut state, "s_b");
+    assert_ne!(a, b);
+    let before = state.conversation(b).unwrap().messages().to_vec();
+    // The stopped turn's generation was never bound: its late output goes nowhere.
+    codex(&mut state, CodexEventKind::RootThread { thread_id: ROOT.into() });
+    codex(&mut state, delta("late A"));
+    let done = CodexItemKind::AgentMessage("late A".into());
+    codex(&mut state, CodexEventKind::Item { thread_id: ROOT.into(), item: item("i_late A", done) });
+    codex(&mut state, notice(StallCode::Stall));
+    assert_eq!(state.conversation(b).unwrap().messages(), &before[..]);
+    assert!(!state.codex_stalled());
+    // Its request names A: it binds to A, B stays as it was, and nothing is incompatible.
+    ask(&mut state, int(1));
+    assert!(!incompatible(&state));
+    assert_eq!(state.active_id(), b);
+    assert!(state.codex_pending().is_none());
+    assert_eq!(state.conversation(b).unwrap().messages(), &before[..]);
+    assert!(agent_texts(&state, b).is_empty());
+}
+
+#[test]
+fn m1_two_turns_each_get_only_their_own_output() {
+    let mut state = started();
+    let a = state.active_id();
+    let b = second(&mut state, "s_b");
+    // Unbound: nothing is shown, in either.
+    codex_in(&mut state, GEN, CodexEventKind::RootThread { thread_id: ROOT.into() });
+    codex_in(&mut state, GEN + 1, CodexEventKind::RootThread { thread_id: ROOT.into() });
+    codex_in(&mut state, GEN, delta("for A"));
+    codex_in(&mut state, GEN + 1, delta("for B"));
+    assert!(agent_texts(&state, a).is_empty());
+    assert!(agent_texts(&state, b).is_empty());
+    // The registry binds them: the held output follows, each to its own.
+    bind(&mut state, GEN + 1, "s_b");
+    bind(&mut state, GEN, SESSION);
+    codex_in(&mut state, GEN, delta(" again"));
+    assert_eq!(agent_texts(&state, a), vec!["for A again".to_string()]);
+    assert_eq!(agent_texts(&state, b), vec!["for B".to_string()]);
+    assert!(!incompatible(&state));
+    // A binding never moves.
+    bind(&mut state, GEN, "s_b");
+    assert!(incompatible(&state));
+}
+
+#[test]
+fn m1_a_request_for_another_session_than_the_registry_is_a_protocol_violation() {
+    let mut state = running();
+    let mut other = request_of(int(1), command_ask(), vec![choice("Allow", "accept")], false);
+    other.session_id = "s_other".into();
+    codex(&mut state, CodexEventKind::Request(Box::new(other)));
+    assert!(incompatible(&state));
+}
+
+#[test]
+fn m1_unbound_output_past_the_limit_is_only_a_notice() {
+    let mut state = started();
+    codex(&mut state, CodexEventKind::RootThread { thread_id: ROOT.into() });
+    for i in 0..100 {
+        codex(&mut state, delta(&format!("{i},")));
+    }
+    let unrouted = |s: &AppState| notices(s).iter().filter(|n| **n == Notice::CodexUnrouted).count();
+    assert_eq!(unrouted(&state), 1);
+    // Bound: what was held comes, nothing after the first loss.
+    bind(&mut state, GEN, SESSION);
+    let a = state.active_id();
+    let text = agent_texts(&state, a).concat();
+    assert_eq!(text, (0..64).map(|i| format!("{i},")).collect::<String>());
+    // A discarded unbound generation with held output: a notice, no text.
+    codex_in(&mut state, GEN + 1, delta("lost"));
+    codex_in(&mut state, GEN + 1, CodexEventKind::Discarded);
+    assert_eq!(unrouted(&state), 2);
+    bind(&mut state, GEN + 1, SESSION);
+    assert_eq!(agent_texts(&state, a).concat(), text);
+    // Too many bytes: only a notice.
+    let big = "x".repeat(300 * 1024);
+    codex_in(&mut state, GEN + 2, delta(&big));
+    assert_eq!(unrouted(&state), 3);
+}
+
+#[test]
+fn m3_an_unreadable_request_shows_close_only() {
+    let mut state = running();
+    let unreadable = CodexAsk::Unsupported("unreadable item/commandExecution/requestApproval".into());
+    let choices = vec![choice("Allow once", "accept"), choice("Decline", "decline")];
+    codex(&mut state, CodexEventKind::Request(Box::new(request_of(int(1), unreadable, choices, false))));
+    assert!(!incompatible(&state));
+    let pending = state.codex_pending().expect("card");
+    assert!((0..3).all(|i| !pending.allows(i, None)));
+    assert!(resolve(&mut state, &int(1), 0, None).is_empty());
+    assert!(resolve(&mut state, &int(1), 1, None).is_empty());
+    let commands = state.reduce(Input::DismissCodex { key: int(1) });
+    assert!(commands.iter().any(|c| matches!(c, Command::CodexDismiss { .. })), "{commands:?}");
+}
+
+#[test]
+fn l1_a_discard_keeps_the_other_generations_stop_notice() {
+    let mut state = started();
+    bind(&mut state, GEN, SESSION);
+    second(&mut state, "s_b");
+    bind(&mut state, GEN + 1, "s_b");
+    codex_in(&mut state, GEN + 1, notice(StallCode::Stall));
+    assert!(state.codex_stalled());
+    codex_in(&mut state, GEN, CodexEventKind::Discarded);
+    assert!(state.codex_stalled());
+    codex_in(&mut state, GEN + 1, CodexEventKind::Discarded);
+    assert!(!state.codex_stalled());
+}
+
+#[test]
+fn l2_auth_expired_counts_only_for_the_running_bound_generation() {
+    // Unbound, or bound to a conversation without its turn: nothing changes.
+    let mut s = checked();
+    codex(&mut s, CodexEventKind::AuthExpired { message: "engine text".into() });
+    assert_eq!(s.codex_auth(), CodexAuth::SignedIn);
+    bind(&mut s, GEN, SESSION);
+    assert_eq!(s.codex_auth(), CodexAuth::SignedIn);
+    codex(&mut s, CodexEventKind::AuthExpired { message: "engine text".into() });
+    assert_eq!(s.codex_auth(), CodexAuth::SignedIn);
+    // A stopped turn's generation no longer counts.
+    let mut s = running();
+    s.reduce(Input::StopTurn);
+    let commands = codex(&mut s, CodexEventKind::AuthExpired { message: "engine text".into() });
+    assert!(commands.is_empty());
+    assert_ne!(s.connection().and_then(|c| c.code.as_deref()), Some("codex_auth_expired"));
+    // A discarded one neither.
+    let mut s = running();
+    codex(&mut s, CodexEventKind::Discarded);
+    codex(&mut s, CodexEventKind::AuthExpired { message: "engine text".into() });
+    assert_ne!(s.connection().and_then(|c| c.code.as_deref()), Some("codex_auth_expired"));
+}
+
+#[test]
+fn l3_delivery_only_moves_forward_and_transport_never_closes_first() {
+    let mut state = running();
+    ask(&mut state, int(1));
+    // A first close with reason transport is only progress: the card stays.
+    codex(&mut state, closed(int(1), CloseReason::Transport, Delivery::Undelivered));
+    assert_eq!(pending_keys(&state), 1);
+    assert!(notices(&state).is_empty());
+    codex(&mut state, closed(int(1), CloseReason::User, Delivery::Queued));
+    assert_eq!(pending_keys(&state), 0);
+    codex(&mut state, closed(int(1), CloseReason::Transport, Delivery::Written));
+    // Written never goes back to queued, nor on to undelivered.
+    codex(&mut state, closed(int(1), CloseReason::Transport, Delivery::Queued));
+    codex(&mut state, closed(int(1), CloseReason::Transport, Delivery::Undelivered));
+    assert!(notices(&state).is_empty(), "{:?}", notices(&state));
+}
+
+#[test]
+fn l6_a_stale_or_busy_answer_keeps_the_card_off_until_it_closes() {
+    for code in ["codex_stale", "connection_busy"] {
+        let mut state = running();
+        ask(&mut state, int(7));
+        let sent = responds(&resolve(&mut state, &int(7), 0, None));
+        let number = if code == "codex_stale" { -32004 } else { -32001 };
+        reply(&mut state, sent[0].0, Err(ReplyError::Connection { code: number, data: Some(code.into()) }));
+        assert!(state.codex_pending().unwrap().answering, "{code}");
+        assert!(
+            notices(&state).iter().any(|n| matches!(n, Notice::CodexAnswerFailed { code: Some(c) } if c == code)),
+            "{code}"
+        );
+        assert!(resolve(&mut state, &int(7), 1, None).is_empty(), "{code}");
+        assert!(state.reduce(Input::DismissCodex { key: int(7) }).is_empty(), "{code}");
+        codex(&mut state, closed(int(7), CloseReason::Timeout, Delivery::Queued));
+        assert!(state.codex_pending().is_none(), "{code}");
     }
 }

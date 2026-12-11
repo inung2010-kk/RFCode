@@ -491,7 +491,7 @@ impl AppState {
         }
         match result {
             Ok(ReplyBody::CodexConsent { tuple, accepted }) => {
-                self.conn.consent = match (tuple.is_current(), accepted) {
+                self.conn.consent = match (tuple.is_current(self.codex_schema.as_deref()), accepted) {
                     (false, _) => CodexConsent::Incompatible,
                     (true, true) => CodexConsent::Accepted(tuple),
                     (true, false) => CodexConsent::Required(tuple),
