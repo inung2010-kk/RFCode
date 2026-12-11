@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-rf-channel-ack"
+description = "Enables the rf_channel_ack command without any pre-configured scope."
+commands.allow = ["rf_channel_ack"]
+
+[[permission]]
+identifier = "deny-rf-channel-ack"
+description = "Denies the rf_channel_ack command without any pre-configured scope."
+commands.deny = ["rf_channel_ack"]

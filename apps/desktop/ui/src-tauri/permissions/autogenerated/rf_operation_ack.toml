@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-rf-operation-ack"
+description = "Enables the rf_operation_ack command without any pre-configured scope."
+commands.allow = ["rf_operation_ack"]
+
+[[permission]]
+identifier = "deny-rf-operation-ack"
+description = "Denies the rf_operation_ack command without any pre-configured scope."
+commands.deny = ["rf_operation_ack"]

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-rf-conversation-page"
+description = "Enables the rf_conversation_page command without any pre-configured scope."
+commands.allow = ["rf_conversation_page"]
+
+[[permission]]
+identifier = "deny-rf-conversation-page"
+description = "Denies the rf_conversation_page command without any pre-configured scope."
+commands.deny = ["rf_conversation_page"]

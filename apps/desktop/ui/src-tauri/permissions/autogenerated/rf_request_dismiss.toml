@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-rf-request-dismiss"
+description = "Enables the rf_request_dismiss command without any pre-configured scope."
+commands.allow = ["rf_request_dismiss"]
+
+[[permission]]
+identifier = "deny-rf-request-dismiss"
+description = "Denies the rf_request_dismiss command without any pre-configured scope."
+commands.deny = ["rf_request_dismiss"]

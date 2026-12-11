@@ -3,7 +3,7 @@
 # G2-A adds the first GPUI crate, the `rf-code-app` binary.
 [workspace]
 resolver = "3"
-members = ["crates/rf-code-state", "crates/rf-engine-client", "crates/rf-code-app", "crates/rf-display-options"]
+members = ["crates/rf-code-state", "crates/rf-engine-client", "crates/rf-code-app", "crates/rf-display-options", "crates/rf-ui-core", "crates/rf-native-review", "crates/rf-native-review-macos", "ui/src-tauri"]
 
 [workspace.package]
 version = "0.0.0"

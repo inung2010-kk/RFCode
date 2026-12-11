@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-rf-preferences-update"
+description = "Enables the rf_preferences_update command without any pre-configured scope."
+commands.allow = ["rf_preferences_update"]
+
+[[permission]]
+identifier = "deny-rf-preferences-update"
+description = "Denies the rf_preferences_update command without any pre-configured scope."
+commands.deny = ["rf_preferences_update"]

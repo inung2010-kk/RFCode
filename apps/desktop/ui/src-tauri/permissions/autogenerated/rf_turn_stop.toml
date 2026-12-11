@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-rf-turn-stop"
+description = "Enables the rf_turn_stop command without any pre-configured scope."
+commands.allow = ["rf_turn_stop"]
+
+[[permission]]
+identifier = "deny-rf-turn-stop"
+description = "Denies the rf_turn_stop command without any pre-configured scope."
+commands.deny = ["rf_turn_stop"]

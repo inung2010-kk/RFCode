@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-rf-conversation-select"
+description = "Enables the rf_conversation_select command without any pre-configured scope."
+commands.allow = ["rf_conversation_select"]
+
+[[permission]]
+identifier = "deny-rf-conversation-select"
+description = "Denies the rf_conversation_select command without any pre-configured scope."
+commands.deny = ["rf_conversation_select"]

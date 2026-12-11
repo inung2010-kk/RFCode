@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-rf-link-open"
+description = "Enables the rf_link_open command without any pre-configured scope."
+commands.allow = ["rf_link_open"]
+
+[[permission]]
+identifier = "deny-rf-link-open"
+description = "Denies the rf_link_open command without any pre-configured scope."
+commands.deny = ["rf_link_open"]

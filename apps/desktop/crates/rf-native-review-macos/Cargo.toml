@@ -1,0 +1,30 @@
+[package]
+name = "rf-native-review-macos"
+description = "RF Code audited AppKit review surface"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+path = "src/macos_panel.rs"
+
+[dependencies]
+rf-native-review = { path = "../rf-native-review" }
+rf-code-state = { path = "../rf-code-state" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = { version = "=0.6.5", default-features = false, features = ["std"] }
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSString", "NSObject", "NSArray", "NSGeometry"] }
+objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "NSApplication", "NSWindow", "NSPanel", "NSButton", "NSControl", "NSView", "NSTextField", "NSSecureTextField", "NSText", "NSScrollView", "NSResponder", "NSEvent", "NSAccessibility", "NSTextView", "NSGraphics"] }
+
+[lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+print_stdout = "deny"
+print_stderr = "deny"
+dbg_macro = "deny"

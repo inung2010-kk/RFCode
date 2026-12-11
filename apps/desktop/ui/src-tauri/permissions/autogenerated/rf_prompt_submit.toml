@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-rf-prompt-submit"
+description = "Enables the rf_prompt_submit command without any pre-configured scope."
+commands.allow = ["rf_prompt_submit"]
+
+[[permission]]
+identifier = "deny-rf-prompt-submit"
+description = "Denies the rf_prompt_submit command without any pre-configured scope."
+commands.deny = ["rf_prompt_submit"]

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-rf-ui-resync"
+description = "Enables the rf_ui_resync command without any pre-configured scope."
+commands.allow = ["rf_ui_resync"]
+
+[[permission]]
+identifier = "deny-rf-ui-resync"
+description = "Denies the rf_ui_resync command without any pre-configured scope."
+commands.deny = ["rf_ui_resync"]

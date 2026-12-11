@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-rf-approval-review"
+description = "Enables the rf_approval_review command without any pre-configured scope."
+commands.allow = ["rf_approval_review"]
+
+[[permission]]
+identifier = "deny-rf-approval-review"
+description = "Denies the rf_approval_review command without any pre-configured scope."
+commands.deny = ["rf_approval_review"]

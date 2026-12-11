@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-rf-conversation-rename"
+description = "Enables the rf_conversation_rename command without any pre-configured scope."
+commands.allow = ["rf_conversation_rename"]
+
+[[permission]]
+identifier = "deny-rf-conversation-rename"
+description = "Denies the rf_conversation_rename command without any pre-configured scope."
+commands.deny = ["rf_conversation_rename"]

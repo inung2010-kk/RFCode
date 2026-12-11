@@ -1,0 +1,40 @@
+[package]
+name = "rf-code-tauri"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "rf-code-tauri"
+path = "src/main.rs"
+required-features = ["app"]
+
+[features]
+default = []
+app = ["tauri/custom-protocol"]
+
+[dependencies]
+tauri = { version = "=2.13.0", default-features = false, features = ["wry", "compression", "isolation"] }
+serde.workspace = true
+serde_json.workspace = true
+rf-ui-core = { path = "../../crates/rf-ui-core" }
+rf-native-review = { path = "../../crates/rf-native-review" }
+rf-native-review-macos = { path = "../../crates/rf-native-review-macos" }
+rf-engine-client = { path = "../../crates/rf-engine-client" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+rfd = { version = "=0.18.0", default-features = false }
+
+[dev-dependencies]
+tauri = { version = "=2.13.0", default-features = false, features = ["test"] }
+
+[build-dependencies]
+tauri-build = { version = "=2.8.0", default-features = false, features = ["isolation"] }
+
+[lints]
+workspace = true

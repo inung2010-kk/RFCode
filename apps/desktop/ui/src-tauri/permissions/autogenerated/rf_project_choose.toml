@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-rf-project-choose"
+description = "Enables the rf_project_choose command without any pre-configured scope."
+commands.allow = ["rf_project_choose"]
+
+[[permission]]
+identifier = "deny-rf-project-choose"
+description = "Denies the rf_project_choose command without any pre-configured scope."
+commands.deny = ["rf_project_choose"]

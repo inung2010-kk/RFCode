@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-rf-consent-review"
+description = "Enables the rf_consent_review command without any pre-configured scope."
+commands.allow = ["rf_consent_review"]
+
+[[permission]]
+identifier = "deny-rf-consent-review"
+description = "Denies the rf_consent_review command without any pre-configured scope."
+commands.deny = ["rf_consent_review"]

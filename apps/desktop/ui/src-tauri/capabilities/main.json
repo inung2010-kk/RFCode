@@ -1,0 +1,34 @@
+{
+  "identifier": "main",
+  "description": "RF typed local main-window commands only",
+  "local": true,
+  "windows": [
+    "main",
+    "main-recovery"
+  ],
+  "webviews": [
+    "main",
+    "main-recovery"
+  ],
+  "permissions": [
+    "allow-rf-ui-attach",
+    "allow-rf-channel-ack",
+    "allow-rf-ui-resync",
+    "allow-rf-conversation-page",
+    "allow-rf-conversation-create",
+    "allow-rf-conversation-select",
+    "allow-rf-conversation-rename",
+    "allow-rf-conversation-delete",
+    "allow-rf-project-choose",
+    "allow-rf-connection-check",
+    "allow-rf-connection-disconnect",
+    "allow-rf-prompt-submit",
+    "allow-rf-turn-stop",
+    "allow-rf-consent-review",
+    "allow-rf-approval-review",
+    "allow-rf-request-dismiss",
+    "allow-rf-link-open",
+    "allow-rf-preferences-update",
+    "allow-rf-operation-ack"
+  ]
+}
