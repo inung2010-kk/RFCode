@@ -324,7 +324,12 @@ def _hidden_character(text):
             continue
         if ch == "\r" or ch == "\ufffd":
             return ch, line, column
-        if ch not in (" ", "\t") and (ch.isspace() or unicodedata.category(ch) == "Cc"):
+        if ch == "\ufeff" and line == 1 and column == 1:
+            column += 1
+            continue
+        if ch not in (" ", "\t") and (
+            ch.isspace() or unicodedata.category(ch) in ("Cc", "Cf")
+        ):
             return ch, line, column
         column += 1
     return None
@@ -343,6 +348,104 @@ def _yaml_meta_character(text):
             return ch, line, column
         column += 1
     return None
+
+
+def _yaml_key(raw):
+    """Return (key, key column) for a YAML mapping key line, else (None, None)."""
+    match = re.match(
+        r"^\s*(?:-\s+)?(?:\"([^\"]+)\"|'([^']+)'|([A-Za-z0-9_.-]+))\s*:",
+        raw,
+    )
+    if not match:
+        return None, None
+    for group in (1, 2, 3):
+        if match.group(group) is not None:
+            return match.group(group), match.start(group)
+    return None, None
+
+
+def _yaml_step_layout(lines):
+    """Return (line layout, step if flags) for a CI YAML file.
+
+    The layout marks direct keys of a ``steps:`` list item and nested lines.
+    Block scalar content is skipped with the same header rule used by the
+    scanner. This is not a general YAML parser; ambiguous lines are marked and
+    are never treated as direct step keys.
+    """
+    layout = [None] * len(lines)
+    step_if = {}
+    steps_indent = None
+    step_id = None
+    step_indent = None
+    step_key_indent = None
+    block_indent = None
+    counter = 0
+    for index, raw in enumerate(lines):
+        if block_indent is not None:
+            if raw.strip() == "" or _leading_indent(raw) > block_indent:
+                continue
+            block_indent = None
+        if not raw.strip():
+            continue
+        indent = _leading_indent(raw)
+        if steps_indent is not None and indent <= steps_indent:
+            steps_indent = None
+            step_id = None
+            step_indent = None
+            step_key_indent = None
+        if steps_indent is None:
+            steps_match = re.match(
+                r"^(\s*)(?:-\s+)?(?:\"steps\"|'steps'|steps)\s*:\s*(?:#.*)?$",
+                raw,
+            )
+            if steps_match:
+                steps_indent = len(steps_match.group(1))
+                continue
+        if steps_indent is not None:
+            is_dash = raw.lstrip().startswith("-") and indent > steps_indent
+            if is_dash and (step_id is None or indent == step_indent):
+                counter += 1
+                step_id = counter
+                step_indent = indent
+                key, key_indent = _yaml_key(raw)
+                step_key_indent = key_indent
+                step_if[step_id] = key == "if"
+                layout[index] = {"step": step_id, "direct": True, "key": key}
+            elif step_id is not None:
+                if step_key_indent is None:
+                    if raw.lstrip().startswith("#"):
+                        continue
+                    if indent > step_indent:
+                        step_key_indent = indent
+                key, key_indent = _yaml_key(raw)
+                if step_key_indent is not None and indent == step_key_indent:
+                    layout[index] = {"step": step_id, "direct": True, "key": key}
+                    if key == "if":
+                        step_if[step_id] = True
+                elif step_key_indent is not None and indent > step_key_indent:
+                    layout[index] = {"step": step_id, "direct": False, "key": key}
+                elif step_key_indent is not None and indent > step_indent:
+                    layout[index] = {"step": step_id, "direct": False, "key": key, "ambiguous": True}
+                else:
+                    layout[index] = {"step": step_id, "direct": False, "key": None, "ambiguous": True}
+            else:
+                layout[index] = None
+            if YAML_BLOCK_HEADER.match(raw):
+                _, key_indent = _yaml_key(raw)
+                block_indent = key_indent if key_indent is not None else indent
+            continue
+        if YAML_BLOCK_HEADER.match(raw):
+            _, key_indent = _yaml_key(raw)
+            block_indent = key_indent if key_indent is not None else indent
+    return layout, step_if
+
+
+def _has_shebang(path):
+    try:
+        with path.open("rb") as handle:
+            return handle.read(2) == b"#!"
+    except OSError:
+        return False
 
 
 def _finding(path, root, line, reason, command=None, character=None, script=None):
@@ -374,6 +477,7 @@ def _install_evidence(repo_root):
     """
     root = Path(repo_root)
     evidence, forbidden = [], []
+    shebang_paths = set()
 
     def yaml_mode_for(path):
         lower = path.name.lower()
@@ -386,24 +490,28 @@ def _install_evidence(repo_root):
         if yaml_mode:
             return ".github" in path.relative_to(root).parts
         parts = path.relative_to(root).parts
-        if ".husky" in parts:
+        if ".husky" in parts or path in shebang_paths:
             return True
         lower = path.name.lower()
         if lower.endswith((".sh", ".bash", ".zsh", ".mk")):
             return True
-        if path.name == "Makefile" or lower in ("justfile", ".justfile") or lower.startswith("taskfile."):
+        if lower in ("makefile", "gnumakefile") or lower.startswith("makefile."):
+            return True
+        if lower in ("justfile", ".justfile") or lower.startswith("taskfile."):
             return True
         if path.name == "package.json":
             return True
-        return lower in (".bashrc", ".bash_profile", ".zshrc", ".zprofile")
+        return lower in (".bashrc", ".bash_profile", ".zshrc", ".zprofile", ".envrc")
 
     def scan_lines(path, text, script=None, yaml_mode=False, evidence_allowed=True):
         lines = text.split("\n")
+        layout, step_if = _yaml_step_layout(lines) if yaml_mode else ([None] * len(lines), {})
         block_kind = None
         block_indent = 0
         with_indent = None
         for index, raw in enumerate(lines):
             line_number = index + 1
+            info = layout[index]
             if block_kind is not None:
                 if raw.strip() == "":
                     continue
@@ -465,39 +573,42 @@ def _install_evidence(repo_root):
                 if header:
                     key_match = re.search(r"(?<![\w-])run(?![\w-])", raw)
                     key_indent = key_match.start() if key_match else len(header.group(1))
+                    direct = bool(info and info.get("step") is not None and info.get("direct") and info.get("key") == "run")
+                    condition = bool(info and info.get("step") is not None and step_if.get(info.get("step")))
                     if with_indent is not None and len(header.group(1)) > with_indent:
-                        block_kind = "other"
-                        block_indent = key_indent
+                        reason = "run block under with: is not executable evidence"
+                    elif not direct:
+                        reason = "run block is not a direct step key"
+                    elif condition:
+                        reason = "step has an if: condition"
+                    else:
+                        reason = None
+                    if reason:
                         forbidden.append(
-                            _finding(
-                                path,
-                                root,
-                                line_number,
-                                "run block under with: is not executable evidence",
-                                raw,
-                                script=script,
-                            )
+                            _finding(path, root, line_number, reason, raw, script=script)
                         )
+                        block_kind = "other"
                     else:
                         block_kind = "run"
-                        block_indent = key_indent
+                    block_indent = key_indent
                     continue
                 block = YAML_BLOCK_HEADER.match(raw)
                 if block:
                     key = block.group(2) or block.group(3) or block.group(4) or ""
                     value = block.group(5)
-                    block_kind = "other"
-                    block_indent = len(block.group(1))
+                    _, key_indent = _yaml_key(raw)
+                    block_indent = key_indent if key_indent is not None else len(block.group(1))
+                    direct = bool(info and info.get("step") is not None and info.get("direct") and info.get("key") == "run")
+                    condition = bool(info and info.get("step") is not None and step_if.get(info.get("step")))
                     if key == "run":
+                        if not direct:
+                            reason = "run block is not a direct step key"
+                        elif condition:
+                            reason = "step has an if: condition"
+                        else:
+                            reason = "run block header must be exactly run: |"
                         forbidden.append(
-                            _finding(
-                                path,
-                                root,
-                                line_number,
-                                "run block header must be exactly run: |",
-                                raw,
-                                script=script,
-                            )
+                            _finding(path, root, line_number, reason, raw, script=script)
                         )
                     elif with_indent is not None and block_indent > with_indent and value.startswith(">"):
                         forbidden.append(
@@ -510,6 +621,22 @@ def _install_evidence(repo_root):
                                 script=script,
                             )
                         )
+                    block_kind = "other"
+                    continue
+
+            if yaml_mode and info and info.get("step") is not None and not info.get("direct"):
+                key, _key_indent = _yaml_key(raw)
+                if key == "run":
+                    forbidden.append(
+                        _finding(
+                            path,
+                            root,
+                            line_number,
+                            "run is not a direct step key",
+                            raw,
+                            script=script,
+                        )
+                    )
                     continue
 
             if yaml_mode and raw.strip() == YAML_CACHE_LINE:
@@ -520,8 +647,32 @@ def _install_evidence(repo_root):
                     continue
                 if yaml_mode:
                     if command == INLINE_INSTALL_LINE:
-                        key_match = re.search(r"(?<![\w-])run(?![\w-])", raw)
-                        key_indent = key_match.start() if key_match else _leading_indent(raw)
+                        direct = bool(info and info.get("step") is not None and info.get("direct") and info.get("key") == "run")
+                        condition = bool(info and info.get("step") is not None and step_if.get(info.get("step")))
+                        if not direct:
+                            forbidden.append(
+                                _finding(
+                                    path,
+                                    root,
+                                    line_number,
+                                    "inline run is not a direct step key",
+                                    raw,
+                                    script=script,
+                                )
+                            )
+                            continue
+                        if condition:
+                            forbidden.append(
+                                _finding(
+                                    path,
+                                    root,
+                                    line_number,
+                                    "step has an if: condition",
+                                    raw,
+                                    script=script,
+                                )
+                            )
+                            continue
                         if with_indent is not None and _leading_indent(raw) > with_indent:
                             forbidden.append(
                                 _finding(
@@ -534,9 +685,11 @@ def _install_evidence(repo_root):
                                 )
                             )
                             continue
+                        key_match = re.search(r"(?<![\w-])run(?![\w-])", raw)
+                        key_indent = key_match.start() if key_match else _leading_indent(raw)
                         next_indent = None
                         for following in lines[index + 1 :]:
-                            if following.strip() == "":
+                            if following.strip() == "" and "\t" not in following:
                                 continue
                             next_indent = _leading_indent(following)
                             break
@@ -604,27 +757,45 @@ def _install_evidence(repo_root):
 
     candidates = set()
     for dirpath, dirnames, filenames in os.walk(root):
+        current = Path(dirpath)
+        for name in list(dirnames):
+            path = current / name
+            if path.is_symlink():
+                forbidden.append(_finding(path, root, 1, "symbolic link is not allowed"))
+                dirnames.remove(name)
         dirnames[:] = [
             name
             for name in dirnames
             if name not in (".git", "node_modules", "target", "dist", "build", ".venv", "venv")
         ]
-        current = Path(dirpath)
         rel_parts = current.relative_to(root).parts
         in_ci_dir = any(part in CI_DIR_NAMES for part in rel_parts)
         for name in filenames:
             path = current / name
+            if path.is_symlink():
+                forbidden.append(_finding(path, root, 1, "symbolic link is not allowed"))
+                continue
             lower = name.lower()
             if in_ci_dir:
                 candidates.add(path)
-            elif name == "package.json" or name == "Makefile" or lower.endswith((".sh", ".bash", ".zsh", ".mk")):
+            elif (
+                name == "package.json"
+                or lower in ("makefile", "gnumakefile")
+                or lower.startswith("makefile.")
+                or lower.endswith((".sh", ".bash", ".zsh", ".mk"))
+            ):
                 candidates.add(path)
-            elif lower.startswith("dockerfile") or lower in ("justfile", ".justfile", "jenkinsfile"):
+            elif lower.startswith(("dockerfile", "containerfile")) or lower in ("justfile", ".justfile", "jenkinsfile"):
                 candidates.add(path)
             elif lower.startswith("taskfile.") or lower in CI_FILE_NAMES:
                 candidates.add(path)
-            elif lower in (".bashrc", ".bash_profile", ".zshrc", ".zprofile"):
+            elif lower in (".bashrc", ".bash_profile", ".zshrc", ".zprofile", ".envrc"):
                 candidates.add(path)
+            elif lower.startswith("lefthook") and lower.endswith((".yml", ".yaml")):
+                candidates.add(path)
+            elif not path.suffix and _has_shebang(path):
+                candidates.add(path)
+                shebang_paths.add(path)
     for path in sorted(candidates):
         try:
             with path.open("r", encoding="utf-8", errors="replace", newline="") as handle:
@@ -637,6 +808,8 @@ def _install_evidence(repo_root):
             ch, line, _column = hidden
             forbidden.append(_finding(path, root, line, "hidden or control character", character=ch))
             continue
+        if text.startswith("\ufeff"):
+            text = text[1:]
         if yaml_mode:
             meta = _yaml_meta_character(text)
             if meta:
@@ -1101,14 +1274,22 @@ def self_test():
             expect(found["status"] == status, label)
             return found
 
-        inline = "run: npm ci --ignore-scripts\n"
+        inline = (
+            "jobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n"
+            "      - run: npm ci --ignore-scripts\n"
+        )
         block = (
             "jobs:\n  build:\n    steps:\n      - name: Install\n"
             "        run: |\n          npm ci --ignore-scripts\n"
         )
         expect_evidence({".github/workflows/ci.yml": inline}, "PASS", "inline exact run line is evidence")
         expect_evidence(
-            {".github/workflows/ci.yml": "      - run: npm ci --ignore-scripts\n"},
+            {
+                ".github/workflows/ci.yml": (
+                    "jobs:\n  build:\n    steps:\n"
+                    "      - run: npm ci --ignore-scripts\n"
+                )
+            },
             "PASS",
             "list inline exact run line is evidence",
         )
@@ -1123,7 +1304,7 @@ def self_test():
             "inline run with a same-indent env key is evidence",
         )
         expect_evidence(
-            {".github/workflows/ci.yml": "run: npm ci --ignore-scripts\n# end\n"},
+            {".github/workflows/ci.yml": inline + "# end\n"},
             "PASS",
             "inline run followed by a less indented comment is evidence",
         )
@@ -1161,7 +1342,7 @@ def self_test():
         )
         expect_evidence({".github/workflows/ci.yml": "with:\n  cache: npm\n"}, "MISSING", "cache: npm alone is not evidence")
         found = evidence_fixture(
-            {".github/workflows/ci.yml": "with:\n  cache: npm\nrun: npm ci --ignore-scripts\n"}
+            {".github/workflows/ci.yml": inline + "with:\n  cache: npm\n"}
         )
         expect(found["status"] == "PASS" and len(found["evidence"]) == 1, "cache: npm beside inline evidence passes")
         expect_evidence(
@@ -1212,10 +1393,201 @@ def self_test():
             "extra inner whitespace is not the exact line",
         )
         expect_evidence(
-            {".github/workflows/ci.yml": "run: npm ci --ignore-scripts\nrun: --no-ignore-scripts\n"},
+            {".github/workflows/ci.yml": inline + "run: --no-ignore-scripts\n"},
             "FAIL",
             "a standalone ignore-scripts line is a finding",
         )
+
+        # L-1: evidence must come from a direct run key of a steps list item.
+        step_layout_fail = (
+            (
+                "env nested run block",
+                "jobs:\n  b:\n    steps:\n      - env:\n          FOO: bar\n          run: |\n            npm ci --ignore-scripts\n",
+            ),
+            (
+                "env nested inline run",
+                "jobs:\n  b:\n    steps:\n      - env:\n          run: npm ci --ignore-scripts\n",
+            ),
+            (
+                "if false before run",
+                "jobs:\n  b:\n    steps:\n      - if: false\n        run: |\n          npm ci --ignore-scripts\n",
+            ),
+            (
+                "if false after run",
+                "jobs:\n  b:\n    steps:\n      - run: |\n          npm ci --ignore-scripts\n        if: false\n",
+            ),
+            (
+                "if expression with run",
+                "jobs:\n  b:\n    steps:\n      - if: ${{ github.ref == 'refs/heads/main' }}\n        run: npm ci --ignore-scripts\n",
+            ),
+            (
+                "nested run under arbitrary key",
+                "jobs:\n  b:\n    steps:\n      - custom:\n          run: |\n            npm ci --ignore-scripts\n",
+            ),
+            (
+                "nested benign run",
+                "jobs:\n  b:\n    steps:\n      - env:\n          run: echo hi\n",
+            ),
+        )
+        for label, content in step_layout_fail:
+            found = evidence_fixture({".github/workflows/ci.yml": content})
+            expect(found["status"] == "FAIL" and not found["evidence"], "step layout fails with no evidence: " + label)
+
+        step_layout_pass = (
+            (
+                "direct run with env sibling",
+                "jobs:\n  b:\n    steps:\n      - env:\n          FOO: bar\n        run: |\n          npm ci --ignore-scripts\n",
+            ),
+            (
+                "bare dash then run",
+                "jobs:\n  b:\n    steps:\n      -\n        run: npm ci --ignore-scripts\n",
+            ),
+            (
+                "deeper bare dash mapping",
+                "jobs:\n  b:\n    steps:\n      -\n          run: npm ci --ignore-scripts\n",
+            ),
+            (
+                "composite action",
+                "runs:\n  using: composite\n  steps:\n    - run: npm ci --ignore-scripts\n",
+            ),
+        )
+        for label, content in step_layout_pass:
+            found = evidence_fixture({".github/workflows/ci.yml": content})
+            expect(found["status"] == "PASS" and len(found["evidence"]) == 1, "step layout passes: " + label)
+
+        expect_evidence(
+            {
+                ".github/workflows/ci.yml": (
+                    "jobs:\n  b:\n    steps:\n"
+                    "      - \"run\": \"npm ci --ignore-scripts\"\n"
+                )
+            },
+            "FAIL",
+            "quoted key and value inside a step are not the exact line",
+        )
+        expect_evidence(
+            {
+                ".github/workflows/ci.yml": (
+                    "jobs:\n  b:\n    steps:\n"
+                    "      - run: \"npm ci --ignore-scripts\"\n"
+                )
+            },
+            "FAIL",
+            "quoted value inside a step is not the exact line",
+        )
+        expect_evidence(
+            {
+                ".github/workflows/ci.yml": (
+                    "jobs:\n  b:\n    steps:\n"
+                    "      - run:  npm ci --ignore-scripts\n"
+                )
+            },
+            "FAIL",
+            "extra inner white space inside a step is not the exact line",
+        )
+
+        # L-1 boundaries: blank, spaces and tab lines between an inline run
+        # and a deeper line.
+        boundary_cases = (
+            (
+                "blank line then deeper",
+                "jobs:\n  b:\n    steps:\n      - run: npm ci --ignore-scripts\n\n          --no-ign\n",
+                "FAIL",
+            ),
+            (
+                "spaces line then deeper",
+                "jobs:\n  b:\n    steps:\n      - run: npm ci --ignore-scripts\n   \n          --no-ign\n",
+                "FAIL",
+            ),
+            (
+                "tab line then deeper",
+                "jobs:\n  b:\n    steps:\n      - run: npm ci --ignore-scripts\n\t\n          --no-ign\n",
+                "FAIL",
+            ),
+            (
+                "deeper comment then deeper",
+                "jobs:\n  b:\n    steps:\n      - run: npm ci --ignore-scripts\n          # comment\n          --no-ign\n",
+                "FAIL",
+            ),
+            (
+                "inline then tab only",
+                "jobs:\n  b:\n    steps:\n      - run: npm ci --ignore-scripts\n\t\n",
+                "FAIL",
+            ),
+            (
+                "inline then spaces only",
+                "jobs:\n  b:\n    steps:\n      - run: npm ci --ignore-scripts\n   \n",
+                "PASS",
+            ),
+            (
+                "less indented comment then deeper",
+                "jobs:\n  b:\n    steps:\n      - run: npm ci --ignore-scripts\n# comment\n          --no-ign\n",
+                "PASS",
+            ),
+        )
+        for label, content, status in boundary_cases:
+            expect_evidence({".github/workflows/ci.yml": content}, status, "inline boundary: " + label)
+
+        # L-2: expanded names, shebang scripts and symlinks.
+        scope_more_fail = (
+            ("Containerfile", {"Containerfile": "FROM node:24\nRUN npm install\n"}),
+            ("lowercase containerfile", {"containerfile": "RUN npm install\n"}),
+            ("lowercase makefile", {"makefile": "install:\n\tnpm install\n"}),
+            ("GNUmakefile", {"GNUmakefile": "install:\n\tnpm install\n"}),
+            ("Makefile.local", {"Makefile.local": "install:\n\tnpm install\n"}),
+            (".envrc", {".envrc": "npm install\n"}),
+            ("lefthook.yml", {"lefthook.yml": "pre-commit:\n  commands:\n    install:\n      run: npm install\n"}),
+            ("lefthook-pre-commit.yml", {"lefthook-pre-commit.yml": "run: npm install\n"}),
+            ("extensionless shebang", {"script/bootstrap": "#!/bin/sh\nnpm install\n"}),
+        )
+        for label, files in scope_more_fail:
+            expect_evidence(files, "FAIL", "expanded scope fails: " + label)
+        expect_evidence({"Containerfile": "FROM node:24\nRUN cargo build\n"}, "MISSING", "Containerfile without npm is fine")
+        expect_evidence({"makefile": "install:\n\tcargo build\n"}, "MISSING", "lowercase makefile without npm is fine")
+        expect_evidence({"script/bootstrap": "#!/bin/sh\ncargo build\n"}, "MISSING", "shebang script without npm is fine")
+
+        link_dir_root = root / "link-dir-tree"
+        (link_dir_root / ".github").mkdir(parents=True)
+        real_dir = link_dir_root / "real"
+        real_dir.mkdir()
+        (real_dir / "ci.yml").write_text(inline, encoding="utf-8")
+        os.symlink(real_dir, link_dir_root / ".github" / "workflows")
+        found = _install_evidence(link_dir_root)
+        expect(
+            found["status"] == "FAIL" and any("symbolic link" in item["reason"] for item in found["forbidden"]),
+            "symlink directory fails",
+        )
+        link_file_root = root / "link-file-tree"
+        (link_file_root / ".github" / "workflows").mkdir(parents=True)
+        link_target = link_file_root / "target.yml"
+        link_target.write_text(inline, encoding="utf-8")
+        os.symlink(link_target, link_file_root / ".github" / "workflows" / "ci.yml")
+        found = _install_evidence(link_file_root)
+        expect(
+            found["status"] == "FAIL" and any("symbolic link" in item["reason"] for item in found["forbidden"]),
+            "symlink file fails",
+        )
+
+        # L-4: Cf format characters and a BOM at the file start.
+        expect_evidence({".github/workflows/ci.yml": "\ufeff" + inline}, "PASS", "BOM at file start is allowed")
+        expect_evidence({".github/workflows/ci.yml": inline + "\ufeff\n"}, "FAIL", "BOM not at file start fails")
+        expect_evidence({"script/ci.sh": "n\u200bpm install\n"}, "FAIL", "ZWSP inside npm fails the file")
+        expect_evidence({"script/ci.sh": "echo \u202e\nnpm ci --ignore-scripts\n"}, "FAIL", "RLO fails the file")
+        expect_evidence({"script/ci.sh": "echo \u200d\nnpm ci --ignore-scripts\n"}, "FAIL", "ZWJ fails the file")
+        expect_evidence({"script/ci.sh": "npm ci --ignore-scripts\u00ad\n"}, "FAIL", "soft hyphen fails the file")
+
+        # L-3: package.json and file-wide hidden characters match the README.
+        expect_evidence(
+            {"package.json": json.dumps({"description": "bad\u00a0text", "scripts": {"build": "cargo build"}}, ensure_ascii=False)},
+            "FAIL",
+            "package.json hidden character outside scripts fails",
+        )
+        expect_evidence(
+            {"script/ci.sh": "# 한글\u3000주석\nnpm ci --ignore-scripts\n"},
+            "FAIL",
+            "U+3000 in a comment fails the file",
+        )
+        expect_evidence({"script/ci.sh": "echo \ufffd\n"}, "FAIL", "replacement character fails without npm")
 
         # M-1: YAML joining and non-run blocks must not create evidence.
         m1_cases = (
@@ -1292,22 +1664,22 @@ def self_test():
             expect_evidence({".github/workflows/ci.yml": content}, "FAIL", "M-1 fails: " + label)
 
         expect_evidence(
-            {".github/workflows/ci.yml": "x: &a value\nrun: npm ci --ignore-scripts\n"},
+            {".github/workflows/ci.yml": inline + "x: &a value\n"},
             "FAIL",
             "anchor anywhere fails the file",
         )
         expect_evidence(
-            {".github/workflows/ci.yml": "x: *a\nrun: npm ci --ignore-scripts\n"},
+            {".github/workflows/ci.yml": inline + "x: *a\n"},
             "FAIL",
             "alias anywhere fails the file",
         )
         expect_evidence(
-            {".github/workflows/ci.yml": "x: !tag value\nrun: npm ci --ignore-scripts\n"},
+            {".github/workflows/ci.yml": inline + "x: !tag value\n"},
             "FAIL",
             "tag anywhere fails the file",
         )
         expect_evidence(
-            {".github/workflows/ci.yml": "if: ${{ !cancelled() }}\nrun: npm ci --ignore-scripts\n"},
+            {".github/workflows/ci.yml": inline + "if: ${{ !cancelled() }}\n"},
             "FAIL",
             "negation in an if expression fails the file",
         )

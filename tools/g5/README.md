@@ -41,18 +41,27 @@ comment lines are ignored, the last assignment wins, and `ignore-scripts=false`
 fails. The `key: value` colon form is not an npm assignment.
 
 `--install-command` is a declaration, not an executed command. The gate never
-runs npm or a shell, and it uses no general YAML parser. Install evidence is an
-exact-line allowlist with a narrow `run: |` block check:
+runs npm or a shell. It uses a narrow `steps:` and block-scalar tracker, not a
+general YAML parser. Install evidence is an exact-line allowlist:
 
 - In `.github/**/*.yml` and `.github/**/*.yaml`, evidence is one of:
   - an exact inline `run: npm ci --ignore-scripts` (with an optional `- ` list
-    marker) where the next non-empty line is not more indented than the `run`
-    key; or
+    marker) on a direct `run` key of a `steps:` list item, where the next
+    non-empty line is not more indented than the `run` key. Blank and
+    spaces-only lines are skipped; a tab-only line or a deeper comment counts
+    as a continuation and fails; or
   - an exact bare `npm ci --ignore-scripts` line inside a block whose header is
-    exactly `run: |` (no `|-`, `|2`, `>`, comment, tag or anchor).
-- In a scanned shell file (`*.sh`, `*.bash`, `*.zsh`, `.husky/**`), `Makefile`,
-  `*.mk`, `justfile` or a `package.json` `scripts` value, only the exact bare
-  line `npm ci --ignore-scripts` is evidence.
+    exactly `run: |` (no `|-`, `|2`, `>`, comment, tag or anchor) and whose
+    `run` key is a direct key of a `steps:` list item.
+- A `run` key nested inside a step but not direct is `FAIL`, including `run`
+  under `env:`, `with:`, `inputs:` or any other mapping, even when the value is
+  a benign command. A `run` outside any `steps:` list is never evidence; a
+  `run: |` block or an npm line there is `FAIL`. A step with a direct `if:` key
+  is also `FAIL`, even when the condition is expected to be true.
+- In a scanned shell file (`*.sh`, `*.bash`, `*.zsh`, `.husky/**`, a shebang
+  script with no extension, `.envrc`), `Makefile`, lowercase `makefile`,
+  `GNUmakefile`, `Makefile.*`, `*.mk`, `justfile` or a `package.json` `scripts`
+  value, only the exact bare line `npm ci --ignore-scripts` is evidence.
 - Every other line containing the word `npm` (case-insensitive, so `NPM` and
   `Npm` count) or the token `ignore-scripts` is `FAIL`, with path and line.
   Comments, step names, echo text, quoted scalars, flow syntax, connectors,
@@ -69,44 +78,57 @@ exact-line allowlist with a narrow `run: |` block check:
   and `!cancelled()`; remove or rewrite those lines.
 - CR, NBSP, NEL, line separator, paragraph separator, vertical tab, form feed,
   other non-ASCII whitespace, NUL, ESC, DEL and other control characters
-  (except space, tab and LF) fail the whole file. CRLF files therefore fail;
-  save workflows and scripts as LF. The text is never normalized or stripped
-  of these characters before the check.
+  (except space, tab and LF) fail the whole file. Unicode format characters
+  (Cf) such as ZWSP, ZWNJ, ZWJ, RLO/LRO, bidi isolates and soft hyphen also
+  fail the whole file. A UTF-8 BOM is allowed only at the very start of a
+  file; a BOM anywhere else fails. CRLF files fail; save workflows and scripts
+  as LF. The text is never normalized or stripped of these characters before
+  the check.
+- The hidden-character rule applies to the whole text of every scanned file,
+  including the whole `package.json`, not only its `scripts` values. A
+  package.json `description` with an NBSP or U+3000, or a Latin-1 comment read
+  as U+FFFD, fails even when the file has no `npm` line. The npm line rules
+  themselves still apply only to `scripts` values in package.json.
 - There is no nopt normalization and no shell parsing. `--ignore-scripts` must
   be that exact lowercase token. `--ignore-scripts=true`,
   `--ignore-scripts=false`, `--ignore-scripts false`, `--no-ignore-scripts`
   and every abbreviation are `FAIL`.
 - False positives are intentional and must be fixed in the workflow, not by
   teaching the gate shell or YAML semantics. A step name `Install npm deps`,
-  an echo containing `npm`, a YAML anchor, a CRLF file or `!cancelled()` all
-  block the gate by design.
+  an echo containing `npm`, a YAML anchor, a CRLF file, `!cancelled()`, an
+  emoji ZWJ sequence or a `description` with a non-breaking space all block the
+  gate by design.
 
 Scanned inputs are every regular file under `.github/**`, `.circleci/**`,
 `.buildkite/**`, `.husky/**` and `.devcontainer/**`; the CI files
 `.gitlab-ci.yml`, `.travis.yml`, `appveyor.yml`, `azure-pipelines.yml`,
 `bitbucket-pipelines.yml`, `.drone.yml`, `.woodpecker.yml`, `.cirrus.yml`,
 `cloudbuild.yaml` and `Jenkinsfile`; `Taskfile*`; every `package.json` outside
-generated directories (`scripts` values only); every `*.sh`, `*.bash`,
-`*.zsh`, `*.mk`, `Makefile`, `justfile`, `.bashrc`, `.bash_profile`, `.zshrc`,
-`.zprofile` and `Dockerfile*`. Generated directories (`.git`, `node_modules`,
-`target`, `dist`, `build`, `.venv`, `venv`) are not scanned. Only the
+generated directories; every `*.sh`, `*.bash`, `*.zsh`, `*.mk`, `makefile`,
+`GNUmakefile`, `Makefile.*`, `Makefile`, `justfile`, `.bashrc`,
+`.bash_profile`, `.zshrc`, `.zprofile`, `.envrc`, `Dockerfile*`,
+`Containerfile*` and `lefthook*.yml`; and extensionless files whose first two
+bytes are `#!`. Generated directories (`.git`, `node_modules`, `target`,
+`dist`, `build`, `.venv`, `venv`) are not scanned. Symbolic links, whether
+files or directories, are not followed and make the gate `FAIL`. Only the
 `.github` YAML, shell, Makefile/justfile and package.json forms above can
 provide positive evidence; other CI files are scan-only and cannot satisfy
 `--require-install-evidence`.
 
-Documented limits: an extensionless script such as `script/bootstrap` is not
-scanned; `package.json` under `build/` or `dist/` is not scanned; package.json
-fields other than `scripts` are ignored; indirect execution (writing an npm
+Documented limits: extensionless files without a `#!` line, and `.sh` or
+package.json files under `build/` or `dist/`, are not scanned; package.json
+fields other than `scripts` are not judged for npm lines (but the whole file
+still gets the hidden-character check); indirect execution (writing an npm
 command to a file and running that file later) is not detected; spelling
 variants (`n''pm`, `n\pm`, `${N}pm`, a YAML double-quoted `"n\x70m"`), a
 backslash continuation on the line before a command, heredoc bodies, `pnpm`,
 `yarn`, `npx` and `node` child processes are not detected. Files are read as
-UTF-8 with replacement, so an unreadable blob that contains the word `npm`
-fails closed. Add `--require-install-evidence` when the release checklist needs
-a matching CI or script line; without it, a missing line is recorded as
-`MISSING`, not silently treated as proof. A lifecycle allowlist outside this
-protected `tools/g5/` directory is always `INCOMPLETE`; so is a missing or
-mismatched `trust.json`.
+UTF-8 with replacement, so any U+FFFD in a scanned file fails even without the
+word `npm`. Add `--require-install-evidence` when the release checklist needs a
+matching CI or script line; without it, a missing line is recorded as `MISSING`,
+not silently treated as proof. A lifecycle allowlist outside this protected
+`tools/g5/` directory is always `INCOMPLETE`; so is a missing or mismatched
+`trust.json`.
 
 ## desktop Cargo.lock gate
 

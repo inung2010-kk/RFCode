@@ -264,13 +264,22 @@ MUTATIONS = [
     (
         "shell and mk files not scanned",
         HERE / "g5_npm_lock_check.py",
-        '''            elif name == "package.json" or name == "Makefile" or lower.endswith((".sh", ".bash", ".zsh", ".mk")):''',
-        '''            elif name == "package.json" or name == "Makefile":''',
+        '''            elif (
+                name == "package.json"
+                or lower in ("makefile", "gnumakefile")
+                or lower.startswith("makefile.")
+                or lower.endswith((".sh", ".bash", ".zsh", ".mk"))
+            ):''',
+        '''            elif (
+                name == "package.json"
+                or lower in ("makefile", "gnumakefile")
+                or lower.startswith("makefile.")
+            ):''',
     ),
     (
         "Dockerfile and justfile not scanned",
         HERE / "g5_npm_lock_check.py",
-        '''            elif lower.startswith("dockerfile") or lower in ("justfile", ".justfile", "jenkinsfile"):
+        '''            elif lower.startswith(("dockerfile", "containerfile")) or lower in ("justfile", ".justfile", "jenkinsfile"):
                 candidates.add(path)''',
         '''            elif False:
                 candidates.add(path)''',
@@ -311,9 +320,19 @@ MUTATIONS = [
         "standalone ignore-scripts lines ignored",
         HERE / "g5_npm_lock_check.py",
         '''            if NPM_WORD.search(raw) or IGNORE_SCRIPTS_WORD.search(raw):
-                forbidden.append(''',
+                forbidden.append(
+                    _finding(
+                        path,
+                        root,
+                        line_number,
+                        "line is not an exact allowed install line",''',
         '''            if NPM_WORD.search(raw):
-                forbidden.append(''',
+                forbidden.append(
+                    _finding(
+                        path,
+                        root,
+                        line_number,
+                        "line is not an exact allowed install line",''',
     ),
     (
         "run block header check widened",
@@ -334,10 +353,42 @@ MUTATIONS = [
         '''                    elif False:''',
     ),
     (
-        "run block under with accepted",
+        "nested run block treated as direct",
         HERE / "g5_npm_lock_check.py",
-        '''                    if with_indent is not None and len(header.group(1)) > with_indent:''',
-        '''                    if False:''',
+        '''                    elif not direct:
+                        reason = "run block is not a direct step key"''',
+        '''                    elif False:
+                        reason = "run block is not a direct step key"''',
+    ),
+    (
+        "if step run block allowed",
+        HERE / "g5_npm_lock_check.py",
+        '''                    elif condition:
+                        reason = "step has an if: condition"
+                    else:
+                        reason = None''',
+        '''                    elif False:
+                        reason = "step has an if: condition"
+                    else:
+                        reason = None''',
+    ),
+    (
+        "if step inline run allowed",
+        HERE / "g5_npm_lock_check.py",
+        '''                        if condition:
+                            forbidden.append(
+                                _finding(
+                                    path,
+                                    root,
+                                    line_number,
+                                    "step has an if: condition",''',
+        '''                        if False:
+                            forbidden.append(
+                                _finding(
+                                    path,
+                                    root,
+                                    line_number,
+                                    "step has an if: condition",''',
     ),
     (
         "non-run block content accepted",
@@ -384,16 +435,130 @@ MUTATIONS = [
         HERE / "g5_npm_lock_check.py",
         r'''        if ch == "\r" or ch == "\ufffd":
             return ch, line, column
-        if ch not in (" ", "\t") and (ch.isspace() or unicodedata.category(ch) == "Cc"):''',
+        if ch == "\ufeff" and line == 1 and column == 1:
+            column += 1
+            continue
+        if ch not in (" ", "\t") and (
+            ch.isspace() or unicodedata.category(ch) in ("Cc", "Cf")
+        ):''',
         r'''        if ch == "\ufffd":
             return ch, line, column
-        if ch not in (" ", "\t", "\r") and (ch.isspace() or unicodedata.category(ch) == "Cc"):''',
+        if ch == "\ufeff" and line == 1 and column == 1:
+            column += 1
+            continue
+        if ch not in (" ", "\t", "\r") and (
+            ch.isspace() or unicodedata.category(ch) in ("Cc", "Cf")
+        ):''',
     ),
     (
         "case-insensitive npm word removed",
         HERE / "g5_npm_lock_check.py",
         '''NPM_WORD = re.compile(r"(?<![\w-])npm(?![\w-])", re.IGNORECASE)''',
         '''NPM_WORD = re.compile(r"(?<![\w-])npm(?![\w-])")''',
+    ),
+    (
+        "Containerfile not scanned",
+        HERE / "g5_npm_lock_check.py",
+        '''            elif lower.startswith(("dockerfile", "containerfile")) or lower in ("justfile", ".justfile", "jenkinsfile"):''',
+        '''            elif lower.startswith("dockerfile") or lower in ("justfile", ".justfile", "jenkinsfile"):''',
+    ),
+    (
+        "lowercase makefile not scanned",
+        HERE / "g5_npm_lock_check.py",
+        '''                or lower in ("makefile", "gnumakefile")''',
+        '''                or lower in ("gnumakefile",)''',
+    ),
+    (
+        "shebang script not scanned",
+        HERE / "g5_npm_lock_check.py",
+        '''            elif not path.suffix and _has_shebang(path):''',
+        '''            elif False:''',
+    ),
+    (
+        "symlink directory accepted",
+        HERE / "g5_npm_lock_check.py",
+        '''        for name in list(dirnames):
+            path = current / name
+            if path.is_symlink():
+                forbidden.append(_finding(path, root, 1, "symbolic link is not allowed"))
+                dirnames.remove(name)''',
+        '''        for name in list(dirnames):
+            path = current / name
+            if False:
+                forbidden.append(_finding(path, root, 1, "symbolic link is not allowed"))
+                dirnames.remove(name)''',
+    ),
+    (
+        "symlink file accepted",
+        HERE / "g5_npm_lock_check.py",
+        '''        for name in filenames:
+            path = current / name
+            if path.is_symlink():
+                forbidden.append(_finding(path, root, 1, "symbolic link is not allowed"))
+                continue''',
+        '''        for name in filenames:
+            path = current / name
+            if False:
+                forbidden.append(_finding(path, root, 1, "symbolic link is not allowed"))
+                continue''',
+    ),
+    (
+        "Cf characters accepted",
+        HERE / "g5_npm_lock_check.py",
+        '''unicodedata.category(ch) in ("Cc", "Cf")''',
+        '''unicodedata.category(ch) == "Cc"''',
+    ),
+    (
+        "BOM at file start rejected",
+        HERE / "g5_npm_lock_check.py",
+        r'''        if ch == "\ufeff" and line == 1 and column == 1:''',
+        '''        if False:''',
+    ),
+    (
+        "BOM away from start allowed",
+        HERE / "g5_npm_lock_check.py",
+        r'''        if ch == "\ufeff" and line == 1 and column == 1:''',
+        r'''        if ch == "\ufeff":''',
+    ),
+    (
+        "package.json whole-text hidden check skipped",
+        HERE / "g5_npm_lock_check.py",
+        '''        hidden = _hidden_character(text)
+        if hidden:
+            ch, line, _column = hidden
+            forbidden.append(_finding(path, root, line, "hidden or control character", character=ch))
+            continue''',
+        '''        hidden = None if path.name == "package.json" else _hidden_character(text)
+        if hidden:
+            ch, line, _column = hidden
+            forbidden.append(_finding(path, root, line, "hidden or control character", character=ch))
+            continue''',
+    ),
+    (
+        "blank line stops inline lookahead",
+        HERE / "g5_npm_lock_check.py",
+        r'''                            if following.strip() == "" and "\t" not in following:
+                                continue''',
+        r'''                            if following.strip() == "":
+                                break''',
+    ),
+    (
+        "tab-only line skipped in lookahead",
+        HERE / "g5_npm_lock_check.py",
+        r'''                            if following.strip() == "" and "\t" not in following:
+                                continue''',
+        r'''                            if following.strip() == "":
+                                continue''',
+    ),
+    (
+        "nested benign run accepted",
+        HERE / "g5_npm_lock_check.py",
+        '''            if yaml_mode and info and info.get("step") is not None and not info.get("direct"):
+                key, _key_indent = _yaml_key(raw)
+                if key == "run":''',
+        '''            if False:
+                key, _key_indent = _yaml_key(raw)
+                if key == "run":''',
     ),
 ]
 
