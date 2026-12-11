@@ -22,14 +22,29 @@ MUTATIONS = [
     (
         "npm lifecycle script check removed",
         HERE / "g5_npm_lock_check.py",
-        '''        for key in SCRIPT_KEYS:
-            if scripts.get(key):
-                reasons.append("lifecycle script")
-                break''',
-        '''        for key in SCRIPT_KEYS:
-            if False:
-                reasons.append("lifecycle script")
-                break''',
+        '''    if lifecycle and not lifecycle_ok:
+        reasons.append("lifecycle script")''',
+        '''    if False:
+        reasons.append("lifecycle script")''',
+    ),
+    (
+        "npm lifecycle allowlist always accepts",
+        HERE / "g5_npm_lock_check.py",
+        '''def _lifecycle_allowed(entry, policy, repo_root, install_command):
+    if not policy:
+        return False, "lifecycle allowlist missing"''',
+        '''def _lifecycle_allowed(entry, policy, repo_root, install_command):
+    return True, None
+    if not policy:
+        return False, "lifecycle allowlist missing"''',
+    ),
+    (
+        "inBundle parent checks skipped",
+        HERE / "g5_npm_lock_check.py",
+        '''            bundle_parent, bundle_reasons = _bundle_parent(entry, after, cache_dir, fetch)
+            bundle_ok = not bundle_reasons''',
+        '''            bundle_parent, bundle_reasons = None, []
+            bundle_ok = True''',
     ),
     (
         "cargo advisory check removed",
@@ -72,6 +87,24 @@ MUTATIONS = [
             return None, "trust mismatch: " + key''',
         '''        if False:
             return None, "trust mismatch: " + key''',
+    ),
+    (
+        "source map embedded scan removed",
+        HERE / "g5_pro_public_zero.py",
+        '''    if not _nested and (rel.endswith(".map") or rel.endswith(".json")):''',
+        '''    if False and (rel.endswith(".map") or rel.endswith(".json")):''',
+    ),
+    (
+        "candidate bottom-k restored",
+        HERE / "g5_pro_public_zero.py",
+        '''    cand = set(sig.get("allShingles") or sig.get("shingles") or [])''',
+        '''    cand = set(sig.get("shingles") or [])''',
+    ),
+    (
+        "history limit finding removed",
+        HERE / "g5_pro_public_zero.py",
+        '''            findings.append({"kind": "history_limit", "max": max_objects})''',
+        '''            pass''',
     ),
 ]
 

@@ -16,7 +16,7 @@ Usage examples:
   python3 tools/g5_npm_lock_check.py --self-test
 """
 import argparse
-import calendar
+from datetime import datetime
 import hashlib
 import json
 import os
@@ -50,46 +50,46 @@ def _registry_meta(name, version, cache_dir, fetch):
     if cache_dir:
         path = _cache_path(cache_dir, name, version)
         if path.is_file():
-            return _load(path), "cache"
+            return _load(path), "cache", hashlib.sha256(path.read_bytes()).hexdigest()
     if not fetch:
-        return None, "missing"
+        return None, "missing", None
     url = REGISTRY + urllib.parse.quote(name, safe="")
     request = urllib.request.Request(url, method="GET", headers={"Accept": "application/json"})
     with urllib.request.urlopen(request, timeout=20) as response:  # GET only
         packument = json.loads(response.read().decode("utf-8"))
     data = dict((packument.get("versions") or {}).get(version) or {})
     if not data:
-        return None, "missing"
+        return None, "missing", None
     data.setdefault("published", (packument.get("time") or {}).get(version))
     data["license"] = data.get("license") or packument.get("license")
     if cache_dir:
         path = _cache_path(cache_dir, name, version)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(data, sort_keys=True), encoding="utf-8")
-    return data, "network"
+    cache_sha = None
+    if cache_dir:
+        cache_sha = hashlib.sha256(path.read_bytes()).hexdigest()
+    return data, "network", cache_sha
 
 
 def _published_seconds(meta, now):
-    published = meta.get("time") if isinstance(meta.get("time"), dict) else None
-    if isinstance(published, str):
-        published = published
-    elif isinstance(published, dict):
-        published = published.get(meta.get("version", ""))
-    if not published:
-        # npm packument exposes time[version]; a direct version document may use "time" as string.
-        published = meta.get("published")
-    if not isinstance(published, str):
+    value = meta.get("published")
+    if not value and isinstance(meta.get("time"), str):
+        value = meta["time"]
+    if not value and isinstance(meta.get("time"), dict):
+        value = meta["time"].get(meta.get("version", ""))
+    if not isinstance(value, str):
         return None
+    text = value.strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
     try:
-        # ISO-8601 Z or +00:00; timegm handles the common registry format.
-        text = published.replace("Z", "+00:00")
-        if text.endswith("+00:00"):
-            seconds = calendar.timegm(time.strptime(text[:-6], "%Y-%m-%dT%H:%M:%S"))
-        else:
-            seconds = calendar.timegm(time.strptime(text[:19], "%Y-%m-%dT%H:%M:%S"))
-        return int(seconds)
-    except (ValueError, OverflowError):
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
         return None
+    if parsed.tzinfo is None:
+        return None
+    return int(parsed.timestamp())
 
 
 def _entry_name(path_key, payload):
@@ -132,6 +132,9 @@ def _entries(lock):
             "integrity": payload.get("integrity"),
             "direct": name in direct,
             "optional": bool(payload.get("optional")) or "optionalDependencies" in payload,
+            "inBundle": bool(payload.get("inBundle")),
+            "bundleDependencies": payload.get("bundleDependencies") or payload.get("bundledDependencies") or [],
+            "os": payload.get("os") or [],
         }
     return result
 
@@ -154,7 +157,7 @@ def _diff(before, after):
     return added, changed, unchanged
 
 
-def _check_entry(entry, meta, now, campaign_advisory=None):
+def _check_entry(entry, meta, now, campaign_advisory=None, bundle_ok=False, lifecycle_ok=False):
     reasons = []
     if not meta:
         return ["registry metadata missing"], None
@@ -178,30 +181,77 @@ def _check_entry(entry, meta, now, campaign_advisory=None):
     elif campaign_advisory or (isinstance(advisories, list) and advisories) or (isinstance(advisories, dict) and advisories):
         reasons.append("advisory")
     scripts = meta.get("scripts")
-    if meta.get("hasInstallScript"):
-        reasons.append("lifecycle script")
+    lifecycle = bool(meta.get("hasInstallScript"))
     if isinstance(scripts, dict):
-        for key in SCRIPT_KEYS:
-            if scripts.get(key):
-                reasons.append("lifecycle script")
-                break
+        lifecycle = lifecycle or any(scripts.get(key) for key in SCRIPT_KEYS)
+    if lifecycle and not lifecycle_ok:
+        reasons.append("lifecycle script")
     if not meta.get("license"):
         reasons.append("license missing")
-    dist = meta.get("dist") if isinstance(meta.get("dist"), dict) else {}
-    expected = dist.get("integrity")
-    if expected and entry.get("integrity") != expected:
-        reasons.append("integrity mismatch")
-    if not entry.get("integrity"):
-        reasons.append("lock integrity missing")
-    if not expected:
-        reasons.append("registry integrity missing")
-    resolved = entry.get("resolved")
-    if not isinstance(resolved, str) or not resolved.startswith(REGISTRY):
-        reasons.append("non-registry resolved")
+    if not bundle_ok:
+        dist = meta.get("dist") if isinstance(meta.get("dist"), dict) else {}
+        expected = dist.get("integrity")
+        if expected and entry.get("integrity") != expected:
+            reasons.append("integrity mismatch")
+        if not entry.get("integrity"):
+            reasons.append("lock integrity missing")
+        if not expected:
+            reasons.append("registry integrity missing")
+        resolved = entry.get("resolved")
+        if not isinstance(resolved, str) or not resolved.startswith(REGISTRY):
+            reasons.append("non-registry resolved")
     return reasons, age_hours
 
 
-def run(lock_path, baseline_path, cache_dir, fetch, now, initial, advisories=None):
+def _bundle_parent(entry, after, cache_dir, fetch):
+    if not entry.get("inBundle"):
+        return None, ["inBundle missing"]
+    marker = "/node_modules/"
+    pos = entry["path"].rfind(marker)
+    if pos <= 0:
+        return None, ["inBundle path is not nested"]
+    parent = after.get(entry["path"][:pos])
+    if not parent:
+        return None, ["inBundle parent missing"]
+    if not parent.get("integrity") or not isinstance(parent.get("resolved"), str) or not parent["resolved"].startswith(REGISTRY):
+        return None, ["inBundle parent integrity missing"]
+    meta, _source, _cache = _registry_meta(parent["name"], parent["version"], cache_dir, fetch)
+    if not meta:
+        return None, ["inBundle parent metadata missing"]
+    expected = (meta.get("dist") or {}).get("integrity")
+    if not expected or expected != parent.get("integrity"):
+        return None, ["inBundle parent integrity mismatch"]
+    if "bundleDependencies" in meta:
+        declared = meta.get("bundleDependencies") or []
+    elif "bundledDependencies" in meta:
+        declared = meta.get("bundledDependencies") or []
+    else:
+        declared = parent.get("bundleDependencies") or []
+    if entry["name"] not in declared:
+        return None, ["inBundle child not declared by parent"]
+    return parent, []
+
+
+def _lifecycle_allowed(entry, policy, repo_root, install_command):
+    if not policy:
+        return False, "lifecycle allowlist missing"
+    for item in policy.get("allow", []):
+        if item.get("name") != entry["name"] or item.get("version") != entry["version"]:
+            continue
+        if entry.get("integrity") != item.get("integrity"):
+            return False, "lifecycle allowlist integrity mismatch"
+        if not entry.get("optional") or "darwin" not in (entry.get("os") or []):
+            return False, "lifecycle allowlist shape mismatch"
+        if install_command != "npm ci --ignore-scripts":
+            return False, "install command is not npm ci --ignore-scripts"
+        npmrc = Path(repo_root) / "apps/desktop/ui/.npmrc"
+        if not npmrc.is_file() or "ignore-scripts=true" not in npmrc.read_text(encoding="utf-8", errors="replace"):
+            return False, "ignore-scripts=true is missing"
+        return True, None
+    return False, "lifecycle script"
+
+
+def run(lock_path, baseline_path, cache_dir, fetch, now, initial, advisories=None, lifecycle_policy=None, repo_root=".", install_command=None):
     result = {
         "schema": "g5-npm-lock-gate/v1",
         "lock": str(lock_path) if lock_path else None,
@@ -241,9 +291,25 @@ def run(lock_path, baseline_path, cache_dir, fetch, now, initial, advisories=Non
     failures = 0
     incomplete = False
     for entry in sorted(added + changed, key=lambda item: (item["name"], item["version"], item["path"])):
-        meta, source = _registry_meta(entry["name"], entry["version"], cache_dir, fetch)
+        meta, source, cache_sha = _registry_meta(entry["name"], entry["version"], cache_dir, fetch)
         advisory = advisories.get(entry["name"] + "@" + entry["version"], []) if advisories is not None else None
-        reasons, age_hours = _check_entry(entry, meta, now, advisory)
+        bundle_parent = None
+        bundle_reasons = []
+        bundle_ok = False
+        if entry.get("inBundle") and not entry.get("resolved") and not entry.get("integrity"):
+            bundle_parent, bundle_reasons = _bundle_parent(entry, after, cache_dir, fetch)
+            bundle_ok = not bundle_reasons
+        lifecycle_ok = False
+        if meta:
+            lifecycle = bool(meta.get("hasInstallScript")) or any(
+                (meta.get("scripts") or {}).get(key) for key in SCRIPT_KEYS
+            )
+            if lifecycle:
+                lifecycle_ok, policy_reason = _lifecycle_allowed(entry, lifecycle_policy, repo_root, install_command)
+                if not lifecycle_ok and policy_reason != "lifecycle script":
+                    bundle_reasons.append(policy_reason)
+        reasons, age_hours = _check_entry(entry, meta, now, advisory, bundle_ok=bundle_ok, lifecycle_ok=lifecycle_ok)
+        reasons = bundle_reasons + reasons
         if meta is None or "advisory source missing" in reasons:
             incomplete = True
         if reasons and "advisory source missing" not in reasons:
@@ -257,9 +323,13 @@ def run(lock_path, baseline_path, cache_dir, fetch, now, initial, advisories=Non
                 "optional": entry["optional"],
                 "ageHours": age_hours,
                 "metadataSource": source,
+                "cacheSha256": cache_sha,
                 "integritySha256": hashlib.sha256((entry.get("integrity") or "").encode()).hexdigest()
                 if entry.get("integrity")
                 else None,
+                "inBundle": entry.get("inBundle"),
+                "bundleParent": bundle_parent.get("path") if bundle_parent else None,
+                "bundleReasons": bundle_reasons,
                 "verdict": "FAIL" if reasons else "PASS",
                 "reasons": reasons,
             }
@@ -340,6 +410,7 @@ def self_test():
         result, rc = run(good, base, cache, False, now, False, {})
         expect(rc == 0 and result["status"] == "PASS", "old transitive + optional passes")
         expect(result["summary"]["added"] == 1, "baseline diff counts only the new optional entry")
+        expect(len(result["entries"][0].get("cacheSha256") or "") == 64, "cache integrity hash is recorded")
 
         write_meta("b", "2.0.0", _meta("2.0.0", young, integrity="sha512-BBBB"))
         result, rc = run(good, base, cache, False, now, False, {})
@@ -384,6 +455,105 @@ def self_test():
         result, rc = run(changed, base, cache, False, now, False, {})
         expect(rc == 0 and result["summary"]["changed"] == 1, "changed resolution is checked")
 
+        # ISO-8601 fractional seconds and offsets.
+        for value in (
+            "2026-11-26T13:28:58.438Z",
+            "2026-11-26T13:28:58Z",
+            "2026-11-26T13:28:58+00:00",
+            "2026-11-26T13:28:58.438123+09:00",
+        ):
+            expect(_published_seconds({"published": value}, now) is not None, "fractional/offset timestamp: " + value)
+        for value in ("2026-11-26T13:28:58", "2026-11-26T13:28:58.438", "", "not-a-date"):
+            expect(_published_seconds({"published": value}, now) is None, "naive/invalid timestamp rejected: " + value)
+        expect(_published_seconds({"time": {"1.0.0": "2026-11-26T13:28:58.438Z"}, "version": "1.0.0"}, now) is not None, "time map timestamp")
+
+        # inBundle: only a declared child of a registry parent with a verified tarball.
+        parent_meta = _meta("1.0.0", old, integrity="sha512-PARENT", bundleDependencies=["c"])
+        child_meta = _meta("1.0.0", old, integrity="sha512-CHILD")
+        write_meta("p", "1.0.0", parent_meta)
+        write_meta("c", "1.0.0", child_meta)
+        bundle_lock = write_lock(
+            "bundle.json",
+            _lock(
+                {"p": "1.0.0"},
+                {
+                    "node_modules/p": {
+                        "version": "1.0.0",
+                        "resolved": REGISTRY + "p/-/p-1.0.0.tgz",
+                        "integrity": "sha512-PARENT",
+                        "bundleDependencies": ["c"],
+                    },
+                    "node_modules/p/node_modules/c": {
+                        "version": "1.0.0",
+                        "inBundle": True,
+                        "optional": True,
+                    },
+                },
+            ),
+        )
+        result, rc = run(bundle_lock, None, cache, False, now, True, {}, lifecycle_policy={})
+        expect(rc == 0 and result["status"] == "PASS", "declared inBundle child passes")
+        child_entry = next(item for item in result["entries"] if item["name"] == "c")
+        expect(child_entry["bundleParent"] == "node_modules/p", "bundle parent is recorded")
+        parent_bad_meta = _meta("1.0.0", old, integrity="sha512-WRONG", bundleDependencies=["c"])
+        write_meta("p", "1.0.0", parent_bad_meta)
+        expect(run(bundle_lock, None, cache, False, now, True, {}, lifecycle_policy={})[1] == 1, "bundle parent integrity mismatch fails")
+        write_meta("p", "1.0.0", parent_meta)
+        outside_lock = write_lock(
+            "bundle-outside.json",
+            _lock({}, {"node_modules/c": {"version": "1.0.0", "inBundle": True}}),
+        )
+        expect(run(outside_lock, None, cache, False, now, True, {}, lifecycle_policy={})[1] == 1, "inBundle outside a nested parent fails")
+        undeclared_meta = _meta("1.0.0", old, integrity="sha512-PARENT", bundleDependencies=[])
+        write_meta("p", "1.0.0", undeclared_meta)
+        expect(run(bundle_lock, None, cache, False, now, True, {}, lifecycle_policy={})[1] == 1, "undeclared inBundle child fails")
+        write_meta("p", "1.0.0", parent_meta)
+
+        # Conditional fsevents lifecycle exception.
+        fs_integrity = "sha512-5xoDfX+fL7faATnagmWPpbFtwh/R77WmMMqqHGS65C3vvB0YHrgF+B1YmZ3441tMj5n63k0212XNoJwzlhffQw=="
+        write_meta("fsevents", "2.3.3", _meta("2.3.3", old, integrity=fs_integrity, scripts={"install": "node-gyp rebuild"}, hasInstallScript=True))
+        fs_lock = write_lock(
+            "fsevents.json",
+            _lock(
+                {"fsevents": "2.3.3"},
+                {
+                    "node_modules/fsevents": {
+                        "version": "2.3.3",
+                        "resolved": REGISTRY + "fsevents/-/fsevents-2.3.3.tgz",
+                        "integrity": fs_integrity,
+                        "optional": True,
+                        "os": ["darwin"],
+                        "hasInstallScript": True,
+                    }
+                },
+            ),
+        )
+        policy = {
+            "allow": [
+                {
+                    "name": "fsevents",
+                    "version": "2.3.3",
+                    "integrity": fs_integrity,
+                    "optional": True,
+                    "os": ["darwin"],
+                }
+            ]
+        }
+        npmrc = root / "apps" / "desktop" / "ui" / ".npmrc"
+        npmrc.parent.mkdir(parents=True)
+        npmrc.write_text("ignore-scripts=true\n", encoding="utf-8")
+        expect(run(fs_lock, None, cache, False, now, True, {}, lifecycle_policy=policy, repo_root=root, install_command="npm ci --ignore-scripts")[1] == 0, "exact fsevents exception passes with ignore-scripts proof")
+        expect(run(fs_lock, None, cache, False, now, True, {}, lifecycle_policy=policy, repo_root=root, install_command=None)[1] == 1, "fsevents exception without install proof fails")
+        expect(run(fs_lock, None, cache, False, now, True, {}, lifecycle_policy=policy, repo_root=root / "missing-npmrc", install_command="npm ci --ignore-scripts")[1] == 1, "fsevents exception without .npmrc fails")
+        bad_policy = {"allow": [dict(policy["allow"][0], integrity="sha512-WRONG")]}
+        expect(run(fs_lock, None, cache, False, now, True, {}, lifecycle_policy=bad_policy, repo_root=root, install_command="npm ci --ignore-scripts")[1] == 1, "fsevents integrity mismatch fails")
+        bad_version = write_lock(
+            "fsevents-bad.json",
+            _lock({}, {"node_modules/fsevents": {"version": "2.3.4", "resolved": REGISTRY + "fsevents/-/fsevents-2.3.4.tgz", "integrity": fs_integrity, "optional": True, "os": ["darwin"], "hasInstallScript": True}}),
+        )
+        write_meta("fsevents", "2.3.4", _meta("2.3.4", old, integrity=fs_integrity, scripts={"install": "node-gyp rebuild"}, hasInstallScript=True))
+        expect(run(bad_version, None, cache, False, now, True, {}, lifecycle_policy=policy, repo_root=root, install_command="npm ci --ignore-scripts")[1] == 1, "fsevents other version fails")
+
     return {"checks": len(checks), "passed": len(checks), "self_test": "PASS"}
 
 
@@ -395,6 +565,9 @@ def main(argv=None):
     parser.add_argument("--fetch", action="store_true", help="GET registry metadata and cache it")
     parser.add_argument("--initial", action="store_true", help="first lock; treat every entry as new")
     parser.add_argument("--advisories", type=Path, help="JSON map name@version -> advisory list")
+    parser.add_argument("--lifecycle-allowlist", type=Path, default=Path(__file__).resolve().parent / "g5" / "npm-lifecycle-allowlist.json")
+    parser.add_argument("--repo-root", type=Path, default=Path("."))
+    parser.add_argument("--install-command", help="must be exactly: npm ci --ignore-scripts")
     parser.add_argument("--now", type=int, help="unix time override for deterministic checks")
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args(argv)
@@ -411,7 +584,35 @@ def main(argv=None):
         except (OSError, json.JSONDecodeError):
             print(json.dumps({"status": "INCOMPLETE", "reason": "advisories parse failed"}, indent=2))
             return 2
-    result, rc = run(args.lock, args.baseline, args.cache_dir, args.fetch, now, args.initial, advisories)
+    policy = None
+    if args.lifecycle_allowlist and args.lifecycle_allowlist.is_file():
+        trust_path = args.lifecycle_allowlist.parent / "trust.json"
+        if trust_path.is_file():
+            try:
+                trust = _load(trust_path)
+            except (OSError, json.JSONDecodeError):
+                print(json.dumps({"status": "INCOMPLETE", "reason": "lifecycle trust parse failed"}, indent=2))
+                return 2
+            if trust.get("lifecycleSha256") != hashlib.sha256(args.lifecycle_allowlist.read_bytes()).hexdigest():
+                print(json.dumps({"status": "INCOMPLETE", "reason": "lifecycle allowlist trust mismatch"}, indent=2))
+                return 2
+        try:
+            policy = _load(args.lifecycle_allowlist)
+        except (OSError, json.JSONDecodeError):
+            print(json.dumps({"status": "INCOMPLETE", "reason": "lifecycle allowlist parse failed"}, indent=2))
+            return 2
+    result, rc = run(
+        args.lock,
+        args.baseline,
+        args.cache_dir,
+        args.fetch,
+        now,
+        args.initial,
+        advisories,
+        lifecycle_policy=policy,
+        repo_root=args.repo_root,
+        install_command=args.install_command,
+    )
     print(json.dumps(result, indent=2, sort_keys=True))
     return rc
 

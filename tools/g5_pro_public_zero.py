@@ -24,6 +24,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import random
 import re
 import stat
 import subprocess
@@ -38,6 +39,7 @@ G5_DIR = TOOL_DIR / "g5"
 DEFAULT_INVENTORY = G5_DIR / "deny_inventory.json"
 DEFAULT_ALLOWLIST = G5_DIR / "export_allowlist.json"
 DEFAULT_TRUST = G5_DIR / "trust.json"
+DEFAULT_LIFECYCLE = G5_DIR / "npm-lifecycle-allowlist.json"
 PUBLIC_URLS = {
     "https://github.com/inung2010-kk/RFCode",
     "https://github.com/inung2010-kk/RFCode.git",
@@ -103,6 +105,12 @@ KEYWORDS = {
     "void",
     "while",
     "yield",
+}
+SYNTHETIC_SECRETS = {
+    "ghp_FAKE0123456789abcdefFAKE",
+    "github_pat_11FAKE0000000000",
+    "sk-ant-api03-FAKEfakeFAKEfake0123",
+    "sk-proj-0000fake0000fake0000",
 }
 SECRET_PATTERNS = [
     ("github_token", re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}\b")),
@@ -204,25 +212,25 @@ def _structure_tokens(tokens):
     return out
 
 
-def _minhash(tokens, k=5, limit=256):
+def _minhash(tokens, k=5, limit=256, full=False):
     if not tokens:
-        return [], 0, ""
+        return [], 0, "", ([] if full else None)
     grams = []
     if len(tokens) < k:
         grams = [" ".join(tokens)]
     else:
         grams = [" ".join(tokens[i : i + k]) for i in range(len(tokens) - k + 1)]
     unique = sorted({sha256_bytes(g.encode("utf-8")) for g in grams})
-    return unique[:limit], len(grams), sha256_bytes(" ".join(tokens).encode("utf-8"))
+    return unique[:limit], len(grams), sha256_bytes(" ".join(tokens).encode("utf-8")), (unique if full else None)
 
 
-def file_signature(data):
+def file_signature(data, full=False):
     text = data.decode("utf-8", "replace")
     normalized = " ".join(_strip_comments(text).split())
     tokens = _tokens(_strip_comments(text))
     structure = _structure_tokens(tokens)
-    shingles, gram_count, structure_sha = _minhash(structure)
-    return {
+    shingles, gram_count, structure_sha, all_shingles = _minhash(structure, full=full)
+    result = {
         "sha256": sha256_bytes(data),
         "normalizedSha256": sha256_bytes(normalized.encode("utf-8")),
         "structureSha256": structure_sha,
@@ -230,6 +238,9 @@ def file_signature(data):
         "gramCount": gram_count,
         "shingles": shingles,
     }
+    if all_shingles is not None:
+        result["allShingles"] = all_shingles
+    return result
 
 
 def _iter_files(root, excluded=(".git", "target", "node_modules")):
@@ -274,8 +285,12 @@ def build_inventory(origins, never_public=None, threshold=None):
         "maxLineRatio": 2.0,
     }
     items = {}
+    total_files = 0
     for label, root in origins:
         root = Path(root)
+        if not root.is_dir():
+            raise ValueError("origin missing: " + label)
+        before = sum(len(entry.get("files", [])) for entry in items.values())
         for path in _iter_files(root):
             try:
                 data = path.read_bytes()
@@ -289,6 +304,12 @@ def build_inventory(origins, never_public=None, threshold=None):
             meta = file_signature(data)
             meta["path"] = rel
             entry["files"].append(meta)
+        after = sum(len(entry.get("files", [])) for entry in items.values())
+        if after == before:
+            raise ValueError("origin has no files: " + label)
+        total_files += after - before
+    if not items or total_files == 0:
+        raise ValueError("inventory has no items")
     return {
         "policy": POLICY,
         "version": 2,
@@ -311,11 +332,18 @@ def _write_json(path, body):
 
 
 def _trust_hashes(scanner, inventory, allowlist):
-    return {
+    body = _load_json(inventory)
+    files = sum(len(item.get("files", [])) for item in body.get("items", []))
+    result = {
         "scannerSha256": sha256_file(scanner),
         "inventorySha256": sha256_file(inventory),
         "allowlistSha256": sha256_file(allowlist),
+        "items": len(body.get("items", [])),
+        "files": files,
     }
+    if DEFAULT_LIFECYCLE.is_file():
+        result["lifecycleSha256"] = sha256_file(DEFAULT_LIFECYCLE)
+    return result
 
 
 def verify_trust(scanner, inventory, allowlist, trust_path):
@@ -326,6 +354,8 @@ def verify_trust(scanner, inventory, allowlist, trust_path):
     for key, value in expected.items():
         if trust.get(key) != value:
             return None, "trust mismatch: " + key
+    if trust.get("items") != expected["items"] or trust.get("files") != expected["files"]:
+        return None, "trust inventory count mismatch"
     return expected, None
 
 
@@ -344,10 +374,10 @@ def _inventory_index(inventory):
 
 
 def _fingerprint(record, sig, threshold):
-    if not record.get("shingles") or not sig.get("shingles"):
+    if not record.get("shingles"):
         return 0.0
     base = record["shingles"]
-    cand = set(sig["shingles"])
+    cand = set(sig.get("allShingles") or sig.get("shingles") or [])
     inter = sum(1 for value in base if value in cand)
     return inter / float(max(1, len(base)))
 
@@ -357,17 +387,41 @@ def _secret_findings(path, text):
     for name, pattern in SECRET_PATTERNS:
         for match in pattern.finditer(text):
             token = match.group(0)
-            if "FAKE" in token or "fake" in token:
+            if token in SYNTHETIC_SECRETS:
                 continue
             line = text.count("\n", 0, match.start()) + 1
             found.append({"kind": "secret", "path": path, "line": line, "rule": name})
     return found
 
 
-def scan_bytes(rel, data, inventory, never_roots=None, threshold=None):
+def _embedded_strings(rel, data):
+    try:
+        body = json.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return None if rel.endswith(".map") else []
+    found = []
+    total = 0
+    def walk(node, label):
+        nonlocal total
+        if len(found) >= 64 or total >= 4 * 1024 * 1024:
+            return
+        if isinstance(node, dict):
+            for key in sorted(node):
+                walk(node[key], label + "." + str(key))
+        elif isinstance(node, list):
+            for index, item in enumerate(node):
+                walk(item, label + "[%d]" % index)
+        elif isinstance(node, str) and len(node.encode("utf-8")) >= 128:
+            found.append((label, node))
+            total += len(node.encode("utf-8"))
+    walk(body, rel + "#sourcesContent")
+    return found
+
+
+def scan_bytes(rel, data, inventory, never_roots=None, threshold=None, _nested=False):
     threshold = threshold or inventory.get("threshold", {})
     index = _inventory_index(inventory)
-    sig = file_signature(data)
+    sig = file_signature(data, full=True)
     findings, near = [], []
     for record in index["sha"].get(sig["sha256"], []):
         findings.append({"kind": "exact_hash", "path": rel, "item": record["item"], "sha256": sig["sha256"]})
@@ -380,8 +434,6 @@ def scan_bytes(rel, data, inventory, never_roots=None, threshold=None):
     if not any(f["path"] == rel for f in findings):
         for record in index["files"]:
             ratio = sig["lineCount"] / float(max(1, record.get("lineCount", 1)))
-            if ratio < threshold.get("minLineRatio", 0.5) or ratio > threshold.get("maxLineRatio", 2.0):
-                continue
             score = _fingerprint(record, sig, threshold)
             if score >= threshold.get("minContainment", 0.55):
                 findings.append(
@@ -391,6 +443,7 @@ def scan_bytes(rel, data, inventory, never_roots=None, threshold=None):
                         "item": record["item"],
                         "sha256": sig["sha256"],
                         "score": round(score, 3),
+                        "lineRatio": round(ratio, 3),
                     }
                 )
                 break
@@ -401,6 +454,7 @@ def scan_bytes(rel, data, inventory, never_roots=None, threshold=None):
                         "path": rel,
                         "item": record["item"],
                         "score": round(score, 3),
+                        "lineRatio": round(ratio, 3),
                     }
                 )
     if never_roots and _logical_never_public(rel, never_roots):
@@ -414,13 +468,28 @@ def scan_bytes(rel, data, inventory, never_roots=None, threshold=None):
         text = data.decode("utf-8")
     except UnicodeDecodeError:
         text = ""
-    if text:
+    if rel.endswith("fsevents.node") or ("fsevents.node" in text and ("dist/" in rel or "bundle" in rel.lower())):
+        findings.append({"kind": "forbidden_native_artifact", "path": rel, "sha256": sig["sha256"]})
+    if text and rel not in TRUSTED_PATHS:
         findings.extend(_secret_findings(rel, text))
+    if not _nested and (rel.endswith(".map") or rel.endswith(".json")):
+        embedded = _embedded_strings(rel, data)
+        if embedded is None:
+            findings.append({"kind": "invalid_source_map", "path": rel, "sha256": sig["sha256"]})
+        else:
+            for label, value in embedded[:64]:
+                sub_findings, sub_near, _sub_sig = scan_bytes(
+                    label, value.encode("utf-8"), inventory, never_roots, threshold, _nested=True
+                )
+                findings.extend(sub_findings)
+                near.extend(sub_near)
     return findings, near, sig
 
 
 def scan_tree(root, inventory, never_roots=None, expected_hashes=None, max_files=20000, max_bytes=4 * 1024 * 1024, max_total=512 * 1024 * 1024):
     root = Path(root)
+    if never_roots is None:
+        never_roots = inventory.get("neverPublic", [])
     if not root.is_dir():
         raise ValueError("candidate root is not a directory")
     findings, near, hashes, categories = [], [], [], {}
@@ -434,8 +503,7 @@ def scan_tree(root, inventory, never_roots=None, expected_hashes=None, max_files
             continue
         rel = _rel(path, root)
         if stat.S_ISLNK(meta.st_mode):
-            if not _is_within(path, root):
-                findings.append({"kind": "symlink_escape", "path": rel})
+            findings.append({"kind": "symlink", "path": rel, "escape": not _is_within(path, root)})
             continue
         if not stat.S_ISREG(meta.st_mode):
             if stat.S_ISDIR(meta.st_mode):
@@ -564,6 +632,8 @@ def _patterns_ok(patterns, never_roots):
 
 
 def _allowed(rel, allowlist):
+    if rel.lower().endswith(".map"):
+        return False
     include = allowlist.get("include", [])
     exclude = allowlist.get("exclude", [])
     if any(fnmatch.fnmatch(rel, pattern) for pattern in exclude):
@@ -631,7 +701,7 @@ def verify_certificate(cert_path, tree_dir, inventory, expected_hashes=None):
         for key in ("scannerSha256", "inventorySha256", "allowlistSha256"):
             if cert.get(key) != expected_hashes.get(key):
                 return {"status": "FAIL", "reason": "certificate trust hash mismatch: " + key}
-    result = scan_tree(tree_dir, inventory, expected_hashes=expected_hashes)
+    result = scan_tree(tree_dir, inventory, inventory.get("neverPublic", []), expected_hashes=expected_hashes)
     if cert.get("treeSha256") != result["treeSha256"]:
         return {"status": "FAIL", "reason": "tree hash mismatch"}
     if cert.get("verdict") != "PASS" or cert.get("findings"):
@@ -644,20 +714,24 @@ def history_scan(repo, inventory, max_objects=20000):
     findings = []
     seen = set()
     count = 0
+    limited = False
     for sha, rel in _git_objects(repo, "--all"):
         if sha in seen:
             continue
         seen.add(sha)
         count += 1
         if count > max_objects:
+            limited = True
+            findings.append({"kind": "history_limit", "max": max_objects})
             break
         try:
             data = _read_blob(repo, sha)
         except RuntimeError:
             continue
-        file_findings, _near, _sig = scan_bytes(rel, data, inventory)
+        file_findings, _near, _sig = scan_bytes(rel, data, inventory, inventory.get("neverPublic", []))
         findings.extend(file_findings)
-    return {"schema": "g5-history-scan/v1", "status": "FAIL" if findings else "PASS", "objects": count, "findings": findings}
+    status = "FAIL" if findings else "PASS"
+    return {"schema": "g5-history-scan/v1", "status": status, "objects": count, "limited": limited, "findings": findings}
 
 
 def event_check(kind, fork=False, trusted_ref=False):
@@ -716,6 +790,12 @@ def self_test():
         hashes = _trust_hashes(Path(__file__).resolve(), inv_path, allow_path)
         _write_json(trust_path, hashes)
         load = inventory
+        try:
+            build_inventory([("missing", root / "does-not-exist")])
+            missing_origin_ok = False
+        except ValueError:
+            missing_origin_ok = True
+        check(13, "missing origin cannot produce an empty PASS inventory", missing_origin_ok, "allow empty inventory")
 
         # 1 pre-push: public URL and denied blob.
         repo = root / "repo"
@@ -756,7 +836,7 @@ def self_test():
         outside.write_text("outside\n", encoding="utf-8")
         os.symlink(outside, malicious / "escape.txt")
         malicious_scan = scan_tree(malicious, load)
-        check(4, "candidate scripts are not executed and symlink escape is rejected", not marker.exists() and any(f["kind"] == "symlink_escape" for f in malicious_scan["findings"]), "execute target scripts")
+        check(4, "candidate scripts are not executed and symlink is rejected", not marker.exists() and any(f["kind"] == "symlink" for f in malicious_scan["findings"]), "execute target scripts")
 
         # 5-8 static categories.
         ui = root / "ui"
@@ -777,6 +857,38 @@ def self_test():
         check(6, "style element category is detected", "style_element" in hits)
         check(7, "global keydown category is detected", "global_keydown" in hits)
         check(5, "clean file has no category hit", not any("clean.tsx" in v for v in scan_categories(ui).values()))
+
+        # H-1a/H-1b: source map and bundled Pro code.
+        map_tree = root / "map-tree"
+        map_tree.mkdir()
+        source_map = {"version": 3, "sources": ["x.tsx"], "sourcesContent": [secret_text]}
+        (map_tree / "bundle.js.map").write_text(json.dumps(source_map), encoding="utf-8")
+        map_scan = scan_tree(map_tree, load)
+        check(14, "sourcesContent is scanned as its own item", any(f["kind"] in ("exact_hash", "normalized_hash", "structure_hash", "fingerprint") for f in map_scan["findings"]), "skip map sourcesContent")
+        bad_map = root / "bad-map"
+        bad_map.mkdir()
+        (bad_map / "broken.map").write_text("{not-json", encoding="utf-8")
+        bad_map_scan = scan_tree(bad_map, load)
+        check(14, "invalid source map is a finding", any(f["kind"] == "invalid_source_map" for f in bad_map_scan["findings"]), "ignore malformed map")
+        token_pool = ["+", "-", "*", "/", "%", "&&", "||", "==", "!=", "<", ">", "<=", ">=", "(", ")", "[", "]", "{", "}", "!", ":", ",", "."]
+        rng = random.Random(1)
+        for multiplier in (2, 5, 10):
+            bundle = root / ("bundle-%d" % multiplier)
+            bundle.mkdir()
+            noise = "".join(
+                "noise " + " ".join(rng.choice(token_pool) for _ in range(7)) + ";\n"
+                for _ in range(100 * multiplier)
+            )
+            (bundle / "bundle.js").write_text(noise + secret_text + noise, encoding="utf-8")
+            bundle_scan = scan_tree(bundle, load)
+            check(14, "bundled %dx code is still fingerprinted" % multiplier, any(f["kind"] == "fingerprint" for f in bundle_scan["findings"]), "bottom-k only")
+        map_export_src = root / "map-export-src"
+        map_export_src.mkdir()
+        (map_export_src / "public").mkdir()
+        (map_export_src / "public" / "bundle.js.map").write_text(json.dumps(source_map), encoding="utf-8")
+        map_export_allow = {"include": ["public/**"], "exclude": []}
+        map_export = export_tree(map_export_src, root / "map-export-out", load, map_export_allow, hashes)
+        check(14, "export excludes .map everywhere", map_export["status"] == "PASS" and not (root / "map-export-out" / "public" / "bundle.js.map").exists(), "allow map export")
 
         # 9 certificate binding.
         clean = root / "clean-tree"
@@ -838,6 +950,10 @@ def self_test():
         bad_trust["inventorySha256"] = "0" * 64
         _write_json(root / "bad-trust.json", bad_trust)
         check(13, "trust mismatch is rejected", verify_trust(Path(__file__).resolve(), inv_path, allow_path, root / "bad-trust.json")[1] is not None, "ignore trust")
+        bad_counts = dict(hashes)
+        bad_counts["items"] = 999
+        _write_json(root / "bad-counts.json", bad_counts)
+        check(13, "trust item count mismatch is rejected", verify_trust(Path(__file__).resolve(), inv_path, allow_path, root / "bad-counts.json")[1] is not None, "ignore item count")
 
         # 14 never-public path and edited copy within the fingerprint threshold.
         never = root / "never" / "ATLAS-g5-0"
@@ -850,10 +966,22 @@ def self_test():
         (never / "copy.tsx").write_text(edited, encoding="utf-8")
         edited_scan = scan_tree(root / "never", load, [])
         check(14, "whitespace/comment/name edit inside the fingerprint threshold is rejected", any(f["kind"] in ("normalized_hash", "structure_hash", "fingerprint") for f in edited_scan["findings"]), "drop fingerprint check")
-        big = "// unrelated\n" + ("const x%d = 1;\n" % 1) * 200
-        (never / "copy.tsx").write_text(big, encoding="utf-8")
-        big_scan = scan_tree(root / "never", load, [])
-        check(14, "large rewrite is reported as the documented limitation, not a false pass of the threshold", not big_scan["findings"] or all(f["kind"] != "fingerprint" for f in big_scan["findings"]), "claim big edits are detected")
+        lines = secret_text.splitlines()
+        near_text = "\n".join("const noise%d = %d;" % (i, i) if i > 0 and i % 3 == 0 else line for i, line in enumerate(lines)) + "\n"
+        (never / "copy.tsx").write_text(near_text, encoding="utf-8")
+        near_scan = scan_tree(root / "never", load, [])
+        check(14, "fixed near-miss fixture is recorded but not a finding", not near_scan["findings"] and len(near_scan["nearMisses"]) >= 1, "treat near miss as fail")
+        fake_token = root / "fake-token"
+        fake_token.mkdir()
+        (fake_token / "a.txt").write_text("ghp_FAKE0123456789abcdefFAKE\n", encoding="utf-8")
+        (fake_token / "b.txt").write_text("ghp_realFAKEfake0123456789\n", encoding="utf-8")
+        fake_scan = scan_tree(fake_token, load)
+        check(14, "exact synthetic token is skipped but a real-shaped token is found", not any(f["kind"] == "secret" and f["path"] == "a.txt" for f in fake_scan["findings"]) and any(f["kind"] == "secret" and f["path"] == "b.txt" for f in fake_scan["findings"]), "substring fake filter")
+        native = root / "dist"
+        native.mkdir()
+        (native / "fsevents.node").write_bytes(b"synthetic native placeholder")
+        native_scan = scan_tree(root / "dist", load)
+        check(14, "fsevents.node is rejected from a dist bundle", any(f["kind"] == "forbidden_native_artifact" for f in native_scan["findings"]), "allow native artifact")
 
         # 15 release key only in export/push plan, certificate mismatch rejected.
         key = root / "release-key"
@@ -893,14 +1021,27 @@ def self_test():
         _git(old_repo, "tag", "old-tag")
         hist = history_scan(old_repo, load)
         check(17, "local history/tag scan reports denied blob", hist["status"] == "FAIL" and hist["findings"], "scan only HEAD")
+        limited = history_scan(old_repo, load, max_objects=1)
+        check(17, "history object limit is an explicit failure", limited["status"] == "FAIL" and any(f["kind"] == "history_limit" for f in limited["findings"]), "silent break")
         tests.append({"id": 17, "check": "public history/fork first-run scan", "status": "UNRUN_SERVER", "reason": "public repository/fork access not performed"})
 
     # Server-only tests remain explicitly unrun.
     tests.append({"id": 11, "check": "patch/idle/data/models/boundary/budget UI behavior", "status": "DELEGATED_UI", "reason": "SWIFT3/TEST runtime scope; static categories are covered by tests 5-8"})
     tests.sort(key=lambda item: item["id"])
+    passed = sum(1 for t in tests if t["status"] == "PASS")
+    unrun = sum(1 for t in tests if t["status"] == "UNRUN_SERVER")
+    delegated = sum(1 for t in tests if t["status"] == "DELEGATED_UI")
+    failed = sum(1 for t in tests if t["status"] == "FAIL")
+    if failed:
+        status = "FAIL"
+    elif unrun or delegated:
+        status = "PASS_WITH_UNRUN"
+    else:
+        status = "PASS"
     return {
         "schema": "g5-pro-public-zero-self-test/v1",
-        "status": "PASS" if all(t["status"] in ("PASS", "UNRUN_SERVER", "DELEGATED_UI") for t in tests) else "FAIL",
+        "status": status,
+        "counts": {"passed": passed, "unrun": unrun, "delegated": delegated, "failed": failed},
         "tests": tests,
         "mutations": mutations,
         "mutation_note": "paired positive/negative fixtures; external mutation runner is in g5_gate_mutations.py",
@@ -915,6 +1056,9 @@ def publish_check(root, manifest, inventory, allowlist):
     findings = []
     for rel in manifest:
         path = root / rel
+        if rel.lower().endswith(".map"):
+            findings.append({"kind": "source_map", "path": rel})
+            continue
         if not path.is_file():
             findings.append({"kind": "missing_artifact", "path": rel})
             continue
@@ -982,7 +1126,7 @@ def main(argv=None):
     if args.self_test:
         body = self_test()
         print(json.dumps(body, indent=2, sort_keys=True))
-        return 0 if body.get("status") == "PASS" else 1
+        return 0 if body.get("status") in ("PASS", "PASS_WITH_UNRUN") else 1
     if args.print_hashes:
         print(json.dumps(_trust_hashes(Path(__file__).resolve(), args.inventory, args.allowlist), indent=2, sort_keys=True))
         return 0
@@ -995,7 +1139,11 @@ def main(argv=None):
             origins.append((name, path))
         if not origins:
             parser.error("--build-inventory needs --origin")
-        inventory = build_inventory(origins)
+        try:
+            inventory = build_inventory(origins)
+        except ValueError as exc:
+            print(json.dumps({"status": "INCOMPLETE", "reason": str(exc)}, indent=2))
+            return 2
         _write_json(args.out or args.inventory, inventory)
         print(json.dumps({"status": "PASS", "items": len(inventory["items"]), "files": sum(len(i["files"]) for i in inventory["items"]), "out": str(args.out or args.inventory)}))
         return 0
@@ -1014,10 +1162,6 @@ def main(argv=None):
         return 0 if cert["verdict"] == "PASS" else 1
     if args.command == "pre-push":
         result = pre_push(args.repo, args.base, args.head, args.remote, inventory)
-        if inventory.get("neverPublic"):
-            for finding in result["findings"]:
-                if _logical_never_public(finding.get("path", ""), inventory["neverPublic"]):
-                    finding["kind"] = "never_public_path"
         print(json.dumps(result, indent=2, sort_keys=True))
         return 0 if result["status"] == "PASS" else 1
     if args.command == "export":

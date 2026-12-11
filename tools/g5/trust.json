@@ -1,5 +1,8 @@
 {
-  "allowlistSha256": "e5d10a8d987d22a7f1e3c337e91d68a4b3bf12cbf61a1d9dab1b17a55c681f7c",
+  "allowlistSha256": "16da310dc45624728b77d86f346b4496fcab729ae6b3e6a3ff4c96f126bf3865",
+  "files": 14,
   "inventorySha256": "654890542bca5fa94e29843f148cf90c2a812b801484d11960aaf25c681f8231",
-  "scannerSha256": "32debfb9aae4a4be02fa099ccd2faaffacce4ddf54518d1897f2a0414836ade7"
+  "items": 11,
+  "lifecycleSha256": "a3756b5b6679678c45d24df6498b702d1d4b0ed9054c48f15fca4fbf854e1f18",
+  "scannerSha256": "e3b0f6d27e9be19c18751750ab29dfcf25b2515379a9de823810c320f8a2f539"
 }

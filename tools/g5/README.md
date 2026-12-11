@@ -25,6 +25,17 @@ never an empty PASS. Registry reads are GET-only and can be cached with
 non-empty diff; without it the gate is `INCOMPLETE`. The lock generator must
 use `npm ci --ignore-scripts`.
 
+ISO-8601 registry times must be timezone-aware; fractional seconds, `Z`,
+`+00:00` and other offsets are accepted, while a naive timestamp or malformed
+value fails closed. A nested lock entry marked `inBundle: true` without its own
+resolved/integrity is accepted only when its registry parent has a verified
+integrity and the parent manifest declares the child in
+`bundleDependencies`/`bundledDependencies`; all age, license, advisory and
+lifecycle checks still apply. The only lifecycle exception is the exact
+`fsevents@2.3.3` record in `npm-lifecycle-allowlist.json`; it requires
+`--install-command "npm ci --ignore-scripts"` and
+`apps/desktop/ui/.npmrc` containing `ignore-scripts=true`.
+
 ## desktop Cargo.lock gate
 
 `tools/g5_cargo_lock_diff.py` compares before/after `apps/desktop/Cargo.lock`
@@ -48,11 +59,16 @@ them without updating trust makes the gate incomplete.
 - Normalized SHA-256 after comment and whitespace removal: fail.
 - Structure SHA-256 after replacing identifiers/strings/numbers with
   placeholders: fail (detects rename-only edits).
-- Token 5-gram shingle containment at least 0.55 with a line-count ratio
-  between 0.5 and 2.0: fail (detects partial edits inside the fixed limits).
+- Token 5-gram shingle containment at least 0.55: fail (detects partial edits
+  and code bundled with unrelated code; the candidate uses all shingles, not a
+  bottom-k sample, and the line-count ratio is recorded but not used to skip).
 - Shingle containment between 0.35 and 0.55: reported as a near miss, not a
   failure. Larger rewrites are the documented limitation; positive provenance
   review must cover them.
+- `.map` and `.json`: `sourcesContent` and other large string values are parsed
+  and scanned as separate items. A malformed `.map` is a finding. `.map` files
+  are always excluded from export and rejected by publish-check.
+- `fsevents.node` under `dist/` or a bundle is a finding.
 - Paths under `ATLAS-g5-0`, `ATLAS-g5-0/chatcn-snapshot/pro`,
   `ATLAS-g5-1-ext19`, and `ATLAS-g5-1-ext19/src/pro`: fail.
 - A candidate tree carrying a same-name scanner/inventory/allowlist/trust file
@@ -61,7 +77,10 @@ them without updating trust makes the gate incomplete.
   fail.
 
 The inventory stores only paths, SHA-256 values and normalized token hashes.
-It never stores a Pro source body, quote or line content.
+It never stores a Pro source body, quote or line content. `trust.json` fixes
+the scanner, inventory, allowlist and item/file counts; an inventory or count
+change without a trust update is INCOMPLETE. A missing or empty inventory
+origin is INCOMPLETE, never PASS.
 
 ### Export and certificates
 
@@ -82,4 +101,12 @@ Test 11 (patch/idle/data/models/boundary/budget runtime behaviour) belongs to
 SWIFT3/TEST; this tool covers the static category scan only.
 
 `--self-test` uses synthetic fixtures only. It creates a synthetic deny
-inventory and never reads a real Pro file.
+inventory and never reads a real Pro file. Its top-level status is
+`PASS_WITH_UNRUN` when any server test is unrun, and the output reports
+separate PASS, UNRUN and DELEGATED counts. `history` reports a `history_limit`
+failure instead of silently stopping at the object cap.
+
+The npm lifecycle allowlist contains only the exact `fsevents@2.3.3` exception
+approved by ATLAS. It is valid only with `--install-command "npm ci
+--ignore-scripts"` and `.npmrc` containing `ignore-scripts=true`; other
+versions, integrity changes, or missing proof fail.

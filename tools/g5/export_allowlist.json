@@ -23,6 +23,6 @@
     "**/target/**",
     "**/node_modules/**",
     "**/pro/**",
-    "**/dist/**/*.map"
+    "**/*.map"
   ]
 }
