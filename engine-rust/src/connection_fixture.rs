@@ -1,23 +1,29 @@
 //! G4-C1 synthetic installed-CLI coordinator (debug `test-provider` only).
 //!
 //! The fake replaces the user's `codex` process: no HOME store, Keychain, browser or network. It
-//! exposes only the v2 C1 wire: `_rf/codex/status`, `_rf/login` + `_rf/codex/login/ended`, and
-//! `_rf/codex/login/cancel`. `canChat` stays false and `_rf/setConnection` never returns Ready.
+//! exposes only the v2 C1 wire: `_rf/codex/status`, `_rf/login` for Claude Code, and
+//! `_rf/claude/login/cancel|ended`. Codex has no login path at all. `canChat` stays false and
+//! `_rf/setConnection` never returns Ready.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Map, Value};
 use tokio::sync::watch;
 
 use crate::connection::{control_error, exact_object, Connections, Kind};
 use crate::io::{Ctx, Engine, HandlerError, SessionControl};
-use crate::provider::codex_cli::{AuthMethod, Error as CliError, Status};
+use crate::provider::codex_cli::{
+    run_status_check, AuthMethod, CliTransport, Error as CliError, RunOutput, Status, Step, STATUS_TOTAL_TIMEOUT,
+};
 use crate::session::Sessions;
 
 const LOGIN_DELAY: Duration = Duration::from_millis(120);
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+const STATUS_DELAY: Duration = Duration::from_secs(1);
+const STATUS_BUDGET: Duration = Duration::from_millis(100);
+const FAKE_PACKAGE_VERSION: crate::provider::codex_cli::Version = crate::provider::codex_cli::Version(0, 177, 1);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scenario {
@@ -26,8 +32,12 @@ pub enum Scenario {
     ApiKey,
     BrokenStatus,
     BrokenVersion,
-    LoginFails,
-    Slow,
+    VersionMismatch,
+    TrustFails,
+    SlowStatus,
+    StatusFails,
+    ClaudeLoginFails,
+    ClaudeSlow,
 }
 
 impl Scenario {
@@ -38,24 +48,41 @@ impl Scenario {
             "api-key" => Self::ApiKey,
             "broken-status" => Self::BrokenStatus,
             "broken-version" => Self::BrokenVersion,
-            "login-fails" => Self::LoginFails,
-            "slow" => Self::Slow,
+            "version-mismatch" => Self::VersionMismatch,
+            "trust-fails" => Self::TrustFails,
+            "slow-status" => Self::SlowStatus,
+            "status-fails" => Self::StatusFails,
+            "login-fails" | "claude-login-fails" => Self::ClaudeLoginFails,
+            "slow" | "claude-slow" => Self::ClaudeSlow,
             _ => return None,
         })
     }
 
-    fn status(self) -> Result<Status, CliError> {
+    fn trusted(self) -> bool {
+        self != Self::TrustFails
+    }
+
+    fn version(self) -> &'static [u8] {
         match self {
-            Self::Chatgpt => Ok(Status::chatgpt()),
-            Self::SignedOut | Self::LoginFails | Self::Slow => Ok(Status { signed_in: false, method: None }),
-            Self::ApiKey => Ok(Status { signed_in: false, method: Some(AuthMethod::ApiKey) }),
-            Self::BrokenStatus => Err(CliError::Unavailable),
-            Self::BrokenVersion => Err(CliError::VersionUnsupported),
+            Self::BrokenVersion => b"codex-cli 0.177\n",
+            Self::VersionMismatch => b"codex-cli 0.177.2\n",
+            _ => b"codex-cli 0.177.1\n",
         }
     }
 
+    fn status(self) -> Result<(i32, &'static [u8]), CliError> {
+        Ok(match self {
+            Self::Chatgpt | Self::SlowStatus => (0, b"Logged in using ChatGPT\n"),
+            Self::SignedOut | Self::ClaudeLoginFails | Self::ClaudeSlow => (1, b"Not logged in\n"),
+            Self::ApiKey => (0, b"API key configured - sk-***\nAPI key authentication is enabled\n"),
+            Self::BrokenStatus => (1, b"Error checking login status: synthetic\n"),
+            Self::StatusFails => return Err(CliError::Unavailable),
+            Self::BrokenVersion | Self::VersionMismatch | Self::TrustFails => (1, b"Not logged in\n"),
+        })
+    }
+
     fn login(self) -> Result<(), CliError> {
-        if self == Self::LoginFails {
+        if self == Self::ClaudeLoginFails {
             Err(CliError::Unavailable)
         } else {
             Ok(())
@@ -65,16 +92,53 @@ impl Scenario {
 
 struct Attempt {
     id: String,
-    kind: Kind,
     generation: u64,
     cancel: watch::Sender<bool>,
 }
 
 struct State {
     attempt: Option<Attempt>,
+    status_active: bool,
     generation: u64,
     signed_in: bool,
     method: Option<AuthMethod>,
+}
+
+#[derive(Debug)]
+#[allow(dead_code)] // The debug test binary records argv/status for the C1 tests.
+pub(crate) struct RunRecord {
+    pub step: Step,
+    pub argv: Vec<String>,
+    pub exit: Option<i32>,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+}
+
+#[derive(Default)]
+pub(crate) struct Recorder {
+    runs: RefCell<Vec<RunRecord>>,
+}
+
+impl Recorder {
+    #[allow(dead_code)] // Read by the C1 unit and integration tests.
+    #[allow(dead_code)] // Read by the C1 unit and integration tests.
+    pub(crate) fn records(&self) -> Vec<RunRecord> {
+        self.runs
+            .borrow()
+            .iter()
+            .map(|record| RunRecord {
+                step: record.step,
+                argv: record.argv.clone(),
+                exit: record.exit,
+                stdout: record.stdout.clone(),
+                stderr: record.stderr.clone(),
+            })
+            .collect()
+    }
+
+    fn push(&self, record: RunRecord) {
+        self.runs.borrow_mut().push(record);
+    }
 }
 
 pub struct Fixture {
@@ -84,6 +148,19 @@ pub struct Fixture {
     scenario: Cell<Scenario>,
     login_delay: Cell<Duration>,
     login_timeout: Cell<Duration>,
+    status_delay: Cell<Duration>,
+    status_budget: Cell<Duration>,
+    recorder: Rc<Recorder>,
+}
+
+struct StatusGuard {
+    fixture: Rc<Fixture>,
+}
+
+impl Drop for StatusGuard {
+    fn drop(&mut self) {
+        self.fixture.state.borrow_mut().status_active = false;
+    }
 }
 
 impl Fixture {
@@ -95,15 +172,39 @@ impl Fixture {
         Rc::new(Self {
             inner,
             sessions,
-            state: RefCell::new(State { attempt: None, generation: 0, signed_in: false, method: None }),
+            state: RefCell::new(State {
+                attempt: None,
+                status_active: false,
+                generation: 0,
+                signed_in: false,
+                method: None,
+            }),
             scenario: Cell::new(scenario),
-            login_delay: Cell::new(if scenario == Scenario::Slow { Duration::from_secs(5) } else { LOGIN_DELAY }),
-            login_timeout: Cell::new(if scenario == Scenario::Slow {
+            login_delay: Cell::new(if scenario == Scenario::ClaudeSlow { Duration::from_secs(5) } else { LOGIN_DELAY }),
+            login_timeout: Cell::new(if scenario == Scenario::ClaudeSlow {
                 Duration::from_millis(300)
             } else {
                 LOGIN_TIMEOUT
             }),
+            status_delay: Cell::new(if scenario == Scenario::SlowStatus { STATUS_DELAY } else { Duration::ZERO }),
+            status_budget: Cell::new(if scenario == Scenario::SlowStatus {
+                STATUS_BUDGET
+            } else {
+                STATUS_TOTAL_TIMEOUT
+            }),
+            recorder: Rc::new(Recorder::default()),
         })
+    }
+
+    #[allow(dead_code)] // Timer override for the slow-status tests.
+    pub(crate) fn set_status_timing(&self, delay: Duration, budget: Duration) {
+        self.status_delay.set(delay);
+        self.status_budget.set(budget);
+    }
+
+    #[allow(dead_code)] // Read by the C1 unit and integration tests.
+    pub(crate) fn records(&self) -> Vec<RunRecord> {
+        self.recorder.records()
     }
 
     fn capabilities(&self, p: Option<Value>) -> Result<Value, HandlerError> {
@@ -120,7 +221,7 @@ impl Fixture {
             row(Kind::Byok, false, true),
             row(Kind::Preset, false, true),
             row(Kind::ClaudeCode, true, false),
-            row(Kind::CodexAppServer, true, false),
+            row(Kind::CodexAppServer, false, false),
         ]}))
     }
 
@@ -143,27 +244,61 @@ impl Fixture {
         Ok(value)
     }
 
-    fn status_value(&self) -> Result<Value, HandlerError> {
-        if self.state.borrow().signed_in {
-            return Ok(status_json(Status::chatgpt()));
+    async fn status(self: &Rc<Self>, p: Option<Value>, ctx: &Ctx) -> Result<Value, HandlerError> {
+        empty_params(p)?;
+        let (generation, delay) = {
+            let mut state = self.state.borrow_mut();
+            if state.attempt.is_some() || state.status_active {
+                return Err(HandlerError::ConnectionBusy);
+            }
+            state.status_active = true;
+            (state.generation, self.status_delay.get())
+        };
+        let guard = StatusGuard { fixture: self.clone() };
+        let started = Instant::now();
+        if !delay.is_zero() {
+            tokio::select! {
+                _ = tokio::time::sleep(delay) => {}
+                _ = ctx.cancelled() => return Err(HandlerError::Connection("codex_unavailable")),
+            }
         }
-        let status = match self.scenario.get().status() {
-            Ok(s) => s,
-            Err(e) => {
+        let budget = self.status_budget.get().saturating_sub(started.elapsed());
+        let transport = FakeTransport { scenario: self.scenario.get(), recorder: self.recorder.clone() };
+        let result = run_status_check(&transport, FAKE_PACKAGE_VERSION, budget);
+        drop(guard);
+        if self.state.borrow().generation != generation {
+            return Err(HandlerError::Connection("codex_unavailable"));
+        }
+        match result {
+            Ok(status) if status.signed_in && status.method == Some(AuthMethod::Chatgpt) => {
+                let mut state = self.state.borrow_mut();
+                state.signed_in = true;
+                state.method = Some(AuthMethod::Chatgpt);
+                Ok(status_json(status))
+            }
+            Ok(status) if status.method.is_some() => {
+                let mut state = self.state.borrow_mut();
+                state.signed_in = false;
+                state.method = status.method;
+                Err(HandlerError::Connection("codex_auth_method_unsupported"))
+            }
+            Ok(status) if !status.signed_in && status.method.is_none() => {
+                let mut state = self.state.borrow_mut();
+                state.signed_in = false;
+                state.method = None;
+                Ok(status_json(status))
+            }
+            Ok(_) => {
                 self.state.borrow_mut().signed_in = false;
                 self.state.borrow_mut().method = None;
-                return Err(HandlerError::Connection(e.code()));
+                Err(HandlerError::Connection("codex_unavailable"))
             }
-        };
-        if status.method.is_some_and(|m| m != AuthMethod::Chatgpt) {
-            self.state.borrow_mut().signed_in = false;
-            self.state.borrow_mut().method = status.method;
-            return Err(HandlerError::Connection("codex_auth_method_unsupported"));
+            Err(error) => {
+                self.state.borrow_mut().signed_in = false;
+                self.state.borrow_mut().method = None;
+                Err(HandlerError::Connection(error.code()))
+            }
         }
-        let mut state = self.state.borrow_mut();
-        state.signed_in = status.signed_in;
-        state.method = status.method;
-        Ok(status_json(status))
     }
 
     async fn set(self: &Rc<Self>, p: Option<Value>, ctx: &Ctx) -> Result<Value, HandlerError> {
@@ -184,8 +319,7 @@ impl Fixture {
             Kind::ClaudeCode => Err(HandlerError::Connection("unsupported")),
             Kind::CodexAppServer => {
                 check_codex_params(&params)?;
-                let status = self.status_value()?;
-                if status["signedIn"] != Value::Bool(true) {
+                if !self.state.borrow().signed_in {
                     return Err(HandlerError::Connection("codex_signin_required"));
                 }
                 // C1 never returns Ready; C2 is locked in this build.
@@ -231,97 +365,45 @@ impl Fixture {
     }
 
     fn start_login(self: &Rc<Self>, p: Option<Value>, ctx: &Ctx) -> Result<Value, HandlerError> {
-        let kind = parse_login(p).ok_or(HandlerError::InvalidParamsCode("invalid_params"))?;
+        parse_login(p).ok_or(HandlerError::InvalidParamsCode("invalid_params"))?;
         let id = format!("a_{}", random_hex(16));
         let (generation, cancel_rx) = {
             let mut state = self.state.borrow_mut();
-            if state.attempt.is_some() {
+            if state.attempt.is_some() || state.status_active {
                 return Err(HandlerError::ConnectionBusy);
             }
             state.generation = state.generation.saturating_add(1);
             let generation = state.generation;
             let (cancel, cancel_rx) = watch::channel(false);
-            state.attempt = Some(Attempt { id: id.clone(), kind, generation, cancel });
+            state.attempt = Some(Attempt { id: id.clone(), generation, cancel });
             (generation, cancel_rx)
         };
-        match kind {
-            Kind::CodexAppServer => match self.scenario.get().status() {
-                Ok(status) if status.signed_in => {
-                    // ChatGPT is already signed in: login is not started.
-                    let _ = self.state.borrow_mut().attempt.take();
-                    {
-                        let mut state = self.state.borrow_mut();
-                        state.signed_in = true;
-                        state.method = status.method;
-                    }
-                    ctx.reply_then("_rf/codex/login/ended", &json!({"attemptId": id, "ok": true}));
-                }
-                Ok(status) if status.method.is_some() => {
-                    let _ = self.state.borrow_mut().attempt.take();
-                    ctx.reply_then(
-                        "_rf/codex/login/ended",
-                        &json!({"attemptId": id, "ok": false, "code": "codex_auth_method_unsupported"}),
-                    );
-                }
-                Err(e) => {
-                    let _ = self.state.borrow_mut().attempt.take();
-                    ctx.reply_then("_rf/codex/login/ended", &json!({"attemptId": id, "ok": false, "code": e.code()}));
-                }
-                Ok(_) => {
-                    let fixture = self.clone();
-                    let notifier = ctx.notifier();
-                    let task_id = id.clone();
-                    let delay = self.login_delay.get();
-                    let timeout = self.login_timeout.get();
-                    tokio::task::spawn_local(async move {
-                        let mut cancel_rx = cancel_rx;
-                        let timed_out = tokio::select! {
-                            biased;
-                            _ = tokio::time::sleep(timeout) => true,
-                            _ = tokio::time::sleep(delay) => false,
-                            _ = cancel_rx.wait_for(|cancelled| *cancelled) => return,
-                        };
-                        let event = if timed_out {
-                            fixture.timeout(Kind::CodexAppServer, &task_id, generation)
-                        } else {
-                            fixture.complete(&task_id, generation)
-                        };
-                        if let Some((method, params)) = event {
-                            let _ = notifier.notify(method, &params).await;
-                        }
-                    });
-                }
-            },
-            Kind::ClaudeCode => {
-                let fixture = self.clone();
-                let notifier = ctx.notifier();
-                let task_id = id.clone();
-                let delay = self.login_delay.get();
-                let timeout = self.login_timeout.get();
-                tokio::task::spawn_local(async move {
-                    let mut cancel_rx = cancel_rx;
-                    let timed_out = tokio::select! {
-                        biased;
-                        _ = tokio::time::sleep(timeout) => true,
-                        _ = tokio::time::sleep(delay) => false,
-                        _ = cancel_rx.wait_for(|cancelled| *cancelled) => return,
-                    };
-                    let event = if timed_out {
-                        fixture.timeout(Kind::ClaudeCode, &task_id, generation)
-                    } else {
-                        fixture.complete_claude(&task_id, generation)
-                    };
-                    if let Some((method, params)) = event {
-                        let _ = notifier.notify(method, &params).await;
-                    }
-                });
+        let fixture = self.clone();
+        let notifier = ctx.notifier();
+        let task_id = id.clone();
+        let delay = self.login_delay.get();
+        let timeout = self.login_timeout.get();
+        tokio::task::spawn_local(async move {
+            let mut cancel_rx = cancel_rx;
+            let timed_out = tokio::select! {
+                biased;
+                _ = tokio::time::sleep(timeout) => true,
+                _ = tokio::time::sleep(delay) => false,
+                _ = cancel_rx.wait_for(|cancelled| *cancelled) => return,
+            };
+            let event = if timed_out {
+                fixture.timeout(&task_id, generation)
+            } else {
+                fixture.complete_claude(&task_id, generation)
+            };
+            if let Some((method, params)) = event {
+                let _ = notifier.notify(method, &params).await;
             }
-            Kind::Byok | Kind::Preset => return Err(HandlerError::InvalidParamsCode("invalid_params")),
-        }
+        });
         Ok(json!({"attemptId": id}))
     }
 
-    fn cancel(&self, kind: Kind, p: Option<Value>, ctx: &Ctx) -> Result<Value, HandlerError> {
+    fn cancel(&self, p: Option<Value>, ctx: &Ctx) -> Result<Value, HandlerError> {
         let object = exact_object(p, &["attemptId"]).ok_or(HandlerError::InvalidParamsCode("invalid_params"))?;
         if object.len() != 1 {
             return Err(HandlerError::InvalidParamsCode("invalid_params"));
@@ -331,10 +413,10 @@ impl Fixture {
         let ended = {
             let mut state = self.state.borrow_mut();
             match state.attempt.take() {
-                Some(attempt) if attempt.id == id && attempt.kind == kind => {
+                Some(attempt) if attempt.id == id => {
                     let _ = attempt.cancel.send(true);
                     state.generation = state.generation.saturating_add(1);
-                    Some(ended_notification(kind, &attempt.id, false, code_cancelled(kind)))
+                    Some(ended_notification(&attempt.id, false, "claude_code_login_cancelled"))
                 }
                 other => {
                     state.attempt = other;
@@ -348,24 +430,6 @@ impl Fixture {
         Ok(json!({}))
     }
 
-    fn complete(&self, id: &str, generation: u64) -> Option<(&'static str, Value)> {
-        let mut state = self.state.borrow_mut();
-        let attempt = state.attempt.take()?;
-        if attempt.id != id || attempt.generation != generation {
-            state.attempt = Some(attempt);
-            return None;
-        }
-        let result = match self.scenario.get().login() {
-            Ok(()) => {
-                state.signed_in = true;
-                state.method = Some(AuthMethod::Chatgpt);
-                ended_notification(Kind::CodexAppServer, &attempt.id, true, "")
-            }
-            Err(e) => ended_notification(Kind::CodexAppServer, &attempt.id, false, e.code()),
-        };
-        Some(result)
-    }
-
     fn complete_claude(&self, id: &str, generation: u64) -> Option<(&'static str, Value)> {
         let mut state = self.state.borrow_mut();
         let attempt = state.attempt.take()?;
@@ -373,10 +437,14 @@ impl Fixture {
             state.attempt = Some(attempt);
             return None;
         }
-        Some(("_rf/claude/login/ended", json!({"attemptId": attempt.id, "ok": true})))
+        let result = match self.scenario.get().login() {
+            Ok(()) => ended_notification(&attempt.id, true, ""),
+            Err(e) => ended_notification(&attempt.id, false, e.code()),
+        };
+        Some(result)
     }
 
-    fn timeout(&self, kind: Kind, id: &str, generation: u64) -> Option<(&'static str, Value)> {
+    fn timeout(&self, id: &str, generation: u64) -> Option<(&'static str, Value)> {
         let mut state = self.state.borrow_mut();
         let attempt = state.attempt.take()?;
         if attempt.id != id || attempt.generation != generation {
@@ -384,8 +452,7 @@ impl Fixture {
             return None;
         }
         state.generation = state.generation.saturating_add(1);
-        let code = if kind == Kind::CodexAppServer { "codex_login_timeout" } else { "claude_code_login_timeout" };
-        Some(ended_notification(kind, &attempt.id, false, code))
+        Some(ended_notification(&attempt.id, false, "claude_code_login_timeout"))
     }
 
     fn cancel_turns(&self, ctx: &Ctx) {
@@ -394,11 +461,59 @@ impl Fixture {
     }
 }
 
+struct FakeTransport {
+    scenario: Scenario,
+    recorder: Rc<Recorder>,
+}
+
+impl CliTransport for FakeTransport {
+    fn run(&self, step: Step, deadline: Instant) -> Result<RunOutput, CliError> {
+        if Instant::now() >= deadline {
+            return Err(CliError::Unavailable);
+        }
+        let argv: Vec<String> = step.argv().iter().map(|arg| (*arg).to_owned()).collect();
+        if step == Step::Version && !self.scenario.trusted() {
+            return Err(CliError::Unsafe);
+        }
+        match step {
+            Step::Version => {
+                self.recorder.push(RunRecord {
+                    step,
+                    argv: argv.clone(),
+                    exit: Some(0),
+                    stdout: self.scenario.version().to_vec(),
+                    stderr: Vec::new(),
+                });
+                Ok(RunOutput { argv, exit: Some(0), stdout: self.scenario.version().to_vec(), stderr: Vec::new() })
+            }
+            Step::Status => match self.scenario.status() {
+                Ok((exit, stderr)) => {
+                    self.recorder.push(RunRecord {
+                        step,
+                        argv: argv.clone(),
+                        exit: Some(exit),
+                        stdout: Vec::new(),
+                        stderr: stderr.to_vec(),
+                    });
+                    Ok(RunOutput { argv, exit: Some(exit), stdout: Vec::new(), stderr: stderr.to_vec() })
+                }
+                Err(error) => {
+                    self.recorder.push(RunRecord {
+                        step,
+                        argv: argv.clone(),
+                        exit: None,
+                        stdout: Vec::new(),
+                        stderr: Vec::new(),
+                    });
+                    Err(error)
+                }
+            },
+        }
+    }
+}
+
 fn status_json(status: Status) -> Value {
-    let method = match status.method {
-        Some(AuthMethod::Chatgpt) => "chatgpt",
-        _ => "none",
-    };
+    let method = if status.signed_in && status.method == Some(AuthMethod::Chatgpt) { "chatgpt" } else { "none" };
     json!({"signedIn": status.signed_in, "authMethod": method})
 }
 
@@ -436,7 +551,7 @@ fn check_codex_params(params: &Map<String, Value>) -> Result<(), HandlerError> {
 fn parse_login(p: Option<Value>) -> Option<Kind> {
     let object = exact_object(p, &["kind"])?;
     let kind = Kind::parse(object.get("kind")?.as_str()?)?;
-    matches!(kind, Kind::CodexAppServer | Kind::ClaudeCode).then_some(kind)
+    (kind == Kind::ClaudeCode).then_some(kind)
 }
 
 fn attempt_id(value: &Value) -> Option<&str> {
@@ -445,25 +560,11 @@ fn attempt_id(value: &Value) -> Option<&str> {
     (hex.len() == 32 && hex.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())).then_some(id)
 }
 
-fn ended_notification(kind: Kind, attempt_id: &str, ok: bool, code: &str) -> (&'static str, Value) {
-    if kind == Kind::CodexAppServer {
-        if ok {
-            return ("_rf/codex/login/ended", json!({"attemptId": attempt_id, "ok": true}));
-        }
-        return ("_rf/codex/login/ended", json!({"attemptId": attempt_id, "ok": false, "code": code}));
-    }
+fn ended_notification(attempt_id: &str, ok: bool, code: &str) -> (&'static str, Value) {
     if ok {
         ("_rf/claude/login/ended", json!({"attemptId": attempt_id, "ok": true}))
     } else {
         ("_rf/claude/login/ended", json!({"attemptId": attempt_id, "ok": false, "code": code}))
-    }
-}
-
-fn code_cancelled(kind: Kind) -> &'static str {
-    if kind == Kind::CodexAppServer {
-        "codex_login_cancelled"
-    } else {
-        "claude_code_login_cancelled"
     }
 }
 
@@ -529,27 +630,20 @@ pub fn register(engine: &mut Engine, fixture: Rc<Fixture>) {
     let f = fixture.clone();
     engine.register(
         "_rf/codex/status",
-        Rc::new(move |p, _ctx| {
+        Rc::new(move |p, ctx| {
             let f = f.clone();
-            Box::pin(async move {
-                empty_params(p)?;
-                f.status_value()
-            })
+            Box::pin(async move { f.status(p, &ctx).await })
         }),
     );
 
-    for (method, kind) in
-        [("_rf/codex/login/cancel", Kind::CodexAppServer), ("_rf/claude/login/cancel", Kind::ClaudeCode)]
-    {
-        let f = fixture.clone();
-        engine.register(
-            method,
-            Rc::new(move |p, ctx| {
-                let f = f.clone();
-                Box::pin(async move { f.cancel(kind, p, &ctx) })
-            }),
-        );
-    }
+    let f = fixture.clone();
+    engine.register(
+        "_rf/claude/login/cancel",
+        Rc::new(move |p, ctx| {
+            let f = f.clone();
+            Box::pin(async move { f.cancel(p, &ctx) })
+        }),
+    );
 }
 
 #[cfg(test)]

@@ -1,5 +1,6 @@
 //! G4-C1 v2 wire over the real `rf-engine-c1-test` child. The fake CLI owns all state in memory;
-//! no HOME store, Keychain, browser, network or real `codex` is used.
+//! no HOME store, Keychain, browser, network or real `codex` is used. C1 is Check-only: the wire
+//! has `_rf/codex/status`, Claude Code login, and no Codex login method.
 
 #![cfg(feature = "test-provider")]
 #![cfg(unix)]
@@ -77,16 +78,25 @@ impl Proc {
         serde_json::from_str(&line).unwrap_or_else(|_| panic!("not JSON: {line:?}"))
     }
 
-    fn request(&mut self, method: &str, params: Value) -> Value {
+    fn send_request(&mut self, method: &str, params: Value) -> u64 {
         let id = self.next;
         self.next += 1;
         self.send(json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}));
+        id
+    }
+
+    fn read_id(&mut self, id: u64) -> Value {
         loop {
             let value = self.read();
             if value["id"] == json!(id) {
                 return value;
             }
         }
+    }
+
+    fn request(&mut self, method: &str, params: Value) -> Value {
+        let id = self.send_request(method, params);
+        self.read_id(id)
     }
 
     fn init(&mut self) {
@@ -138,7 +148,7 @@ fn capability_row(caps: &Value, kind: &str) -> Value {
 }
 
 #[test]
-fn capabilities_are_v2_and_old_oauth_methods_are_gone() {
+fn capabilities_are_check_only_and_old_login_methods_are_gone() {
     let fx = Fixture::new("cap");
     let mut p = Proc::new(&fx, "signed-out");
     p.init();
@@ -147,9 +157,11 @@ fn capabilities_are_v2_and_old_oauth_methods_are_gone() {
     assert!(caps["result"]["kinds"][0].get("tools").is_none());
     for kind in ["codex_app_server", "claude_code"] {
         let row = capability_row(&caps["result"], kind);
-        assert_eq!((row["canLogin"].as_bool(), row["canChat"].as_bool()), (Some(true), Some(false)));
+        assert_eq!(row["canChat"], false);
         assert_eq!(row["executionPolicy"], "fixture");
     }
+    assert_eq!(capability_row(&caps["result"], "codex_app_server")["canLogin"], false);
+    assert_eq!(capability_row(&caps["result"], "claude_code")["canLogin"], true);
 
     let list = p.request("_rf/listConnections", json!({}));
     assert_eq!(kind_row(&list["result"], "codex_app_server")["signedIn"], false);
@@ -164,10 +176,15 @@ fn capabilities_are_v2_and_old_oauth_methods_are_gone() {
         "_rf/chatgpt/accounts/setActive",
         "_rf/chatgpt/accounts/rename",
         "_rf/chatgpt/accounts/signOut",
+        "_rf/codex/login/start",
+        "_rf/codex/login/cancel",
+        "_rf/codex/login/ended",
     ] {
         let gone = p.request(method, json!({}));
         assert_eq!(gone["error"]["code"], -32601, "{method}: {gone}");
     }
+    let codex_login = p.request("_rf/login", json!({"kind":"codex_app_server"}));
+    assert_eq!(error_code(&codex_login), (-32602, Some("invalid_params")));
     let bad = p.request("_rf/connection/capabilities", json!({"x":1}));
     assert_eq!(error_code(&bad), (-32602, Some("invalid_params")));
     let bad = p.request("_rf/codex/status", json!({"x":1}));
@@ -175,103 +192,100 @@ fn capabilities_are_v2_and_old_oauth_methods_are_gone() {
 }
 
 #[test]
-fn status_is_signed_out_then_login_ends_ok_and_updates_the_cache() {
-    let fx = Fixture::new("signed-out");
-    let mut p = Proc::new(&fx, "signed-out");
-    p.init();
-    let status = p.request("_rf/codex/status", json!({}));
-    assert_eq!(status["result"], json!({"signedIn":false,"authMethod":"none"}));
-
-    let attempt = p.login("codex_app_server");
-    let ended = p.read_method("_rf/codex/login/ended");
-    assert_eq!(ended, json!({"attemptId": attempt, "ok": true}));
-    let status = p.request("_rf/codex/status", json!({}));
-    assert_eq!(status["result"], json!({"signedIn":true,"authMethod":"chatgpt"}));
-    let list = p.request("_rf/listConnections", json!({}));
-    assert_eq!(kind_row(&list["result"], "codex_app_server")["signedIn"], true);
-}
-
-#[test]
-fn chatgpt_login_does_not_start_a_login_child() {
-    let fx = Fixture::new("chatgpt");
-    let mut p = Proc::new(&fx, "chatgpt");
-    p.init();
-    let attempt = p.login("codex_app_server");
-    let ended = p.read_method("_rf/codex/login/ended");
-    assert_eq!(ended, json!({"attemptId": attempt, "ok": true}));
-    let status = p.request("_rf/codex/status", json!({}));
-    assert_eq!(status["result"], json!({"signedIn":true,"authMethod":"chatgpt"}));
-}
-
-#[test]
-fn api_key_broken_and_old_version_are_fixed_login_errors() {
-    for (scenario, code) in [
-        ("api-key", "codex_auth_method_unsupported"),
-        ("broken-status", "codex_unavailable"),
-        ("broken-version", "codex_version_unsupported"),
-        ("login-fails", "codex_unavailable"),
+fn status_scenarios_are_fixed_and_never_start_login() {
+    for (scenario, expected) in [
+        ("signed-out", json!({"signedIn":false,"authMethod":"none"})),
+        ("chatgpt", json!({"signedIn":true,"authMethod":"chatgpt"})),
     ] {
         let fx = Fixture::new(scenario);
         let mut p = Proc::new(&fx, scenario);
         p.init();
-        let attempt = p.login("codex_app_server");
-        let ended = p.read_method("_rf/codex/login/ended");
-        assert_eq!(ended["attemptId"], attempt, "{scenario}");
-        assert_eq!(ended["ok"], false, "{scenario}");
-        assert_eq!(ended["code"], code, "{scenario}");
-        assert!(ended.get("localId").is_none(), "{scenario}");
         let status = p.request("_rf/codex/status", json!({}));
-        if scenario == "login-fails" {
-            assert_eq!(status["result"], json!({"signedIn":false,"authMethod":"none"}), "{scenario}");
-        } else {
-            assert_eq!(error_code(&status), (-32004, Some(code)), "{scenario}");
-        }
+        assert_eq!(status["result"], expected, "{scenario}");
+    }
+
+    for (scenario, code) in [
+        ("api-key", "codex_auth_method_unsupported"),
+        ("broken-status", "codex_unavailable"),
+        ("broken-version", "codex_version_unsupported"),
+        ("version-mismatch", "codex_version_unsupported"),
+        ("trust-fails", "codex_unsafe"),
+        ("status-fails", "codex_unavailable"),
+        ("slow-status", "codex_unavailable"),
+    ] {
+        let fx = Fixture::new(scenario);
+        let mut p = Proc::new(&fx, scenario);
+        p.init();
+        let status = p.request("_rf/codex/status", json!({}));
+        assert_eq!(error_code(&status), (-32004, Some(code)), "{scenario}: {status}");
     }
 }
 
 #[test]
-fn slow_login_times_out_with_one_terminal_event() {
-    let fx = Fixture::new("slow");
-    let mut p = Proc::new(&fx, "slow");
-    p.init();
-    let attempt = p.login("codex_app_server");
-    let ended = p.read_method("_rf/codex/login/ended");
-    assert_eq!(ended, json!({"attemptId": attempt, "ok": false, "code": "codex_login_timeout"}));
-}
-
-#[test]
-fn cancel_matches_only_the_named_attempt_and_ends_once() {
-    let fx = Fixture::new("cancel");
-    let mut p = Proc::new(&fx, "slow");
-    p.init();
-    let attempt = p.login("codex_app_server");
-    let foreign = format!("a_{}", "0".repeat(32));
-    let no_op = p.request("_rf/codex/login/cancel", json!({"attemptId": foreign}));
-    assert_eq!(no_op["result"], json!({}));
-    let cancelled = p.request("_rf/codex/login/cancel", json!({"attemptId": attempt}));
-    assert_eq!(cancelled["result"], json!({}));
-    let ended = p.read_method("_rf/codex/login/ended");
-    assert_eq!(ended, json!({"attemptId": attempt, "ok": false, "code": "codex_login_cancelled"}));
-    // A second cancel of the same (now ended) id is an idempotent no-op and emits no event.
-    let again = p.request("_rf/codex/login/cancel", json!({"attemptId": attempt}));
-    assert_eq!(again["result"], json!({}));
-    let bad = p.request("_rf/codex/login/cancel", json!({"attemptId": "nope"}));
-    assert_eq!(error_code(&bad), (-32602, Some("invalid_params")));
-}
-
-#[test]
-fn set_connection_requires_sign_in_and_never_returns_ready_in_c1() {
-    let fx = Fixture::new("set");
+fn set_connection_uses_the_cache_and_never_returns_ready_in_c1() {
+    let fx = Fixture::new("set-signed-out");
     let mut p = Proc::new(&fx, "signed-out");
     p.init();
     let signed_out = p.request("_rf/setConnection", json!({"kind":"codex_app_server","params":{}}));
     assert_eq!(error_code(&signed_out), (-32004, Some("codex_signin_required")));
 
-    let attempt = p.login("codex_app_server");
-    let _ = p.read_method("_rf/codex/login/ended");
-    assert_attempt_id(&attempt);
+    let fx = Fixture::new("set-chatgpt");
+    let mut p = Proc::new(&fx, "chatgpt");
+    p.init();
+    let status = p.request("_rf/codex/status", json!({}));
+    assert_eq!(status["result"], json!({"signedIn":true,"authMethod":"chatgpt"}));
     let signed_in = p.request("_rf/setConnection", json!({"kind":"codex_app_server","params":{}}));
     assert_eq!(error_code(&signed_in), (-32004, Some("unsupported")));
+}
+
+#[test]
+fn claude_login_is_the_only_login_and_cancel_is_its_own_namespace() {
+    let fx = Fixture::new("claude");
+    let mut p = Proc::new(&fx, "signed-out");
+    p.init();
+    let attempt = p.login("claude_code");
+    let ended = p.read_method("_rf/claude/login/ended");
+    assert_eq!(ended, json!({"attemptId": attempt, "ok": true}));
+    // A Codex cancel is no longer a method at all.
+    let gone = p.request("_rf/codex/login/cancel", json!({"attemptId": attempt}));
+    assert_eq!(gone["error"]["code"], -32601);
+    let foreign = format!("a_{}", "0".repeat(32));
+    assert_eq!(p.request("_rf/claude/login/cancel", json!({"attemptId": foreign}))["result"], json!({}));
+    assert_eq!(p.request("_rf/claude/login/cancel", json!({"attemptId": attempt}))["result"], json!({}));
+}
+
+#[test]
+fn slow_status_is_single_flight_and_busy_is_fixed() {
+    let fx = Fixture::new("slow-status");
+    let mut p = Proc::new(&fx, "slow-status");
+    p.init();
+    let first = p.send_request("_rf/codex/status", json!({}));
+    let second = p.send_request("_rf/codex/status", json!({}));
+    let mut seen = std::collections::HashMap::new();
+    while seen.len() < 2 {
+        let value = p.read();
+        let id = value["id"].as_u64().unwrap();
+        seen.insert(id, value);
+    }
+    let a = seen.remove(&first).unwrap();
+    let b = seen.remove(&second).unwrap();
+    let mut codes = vec![error_code(&a), error_code(&b)];
+    codes.sort();
+    assert_eq!(codes, vec![(-32004, Some("codex_unavailable")), (-32001, Some("connection_busy")),]);
+}
+
+#[test]
+fn claude_login_and_codex_status_share_one_slot() {
+    let fx = Fixture::new("slot");
+    let mut p = Proc::new(&fx, "claude-slow");
+    p.init();
+    let attempt = p.login("claude_code");
+    let busy = p.request("_rf/codex/status", json!({}));
+    assert_eq!(error_code(&busy), (-32001, Some("connection_busy")));
+    let cancelled = p.request("_rf/claude/login/cancel", json!({"attemptId": attempt}));
+    assert_eq!(cancelled["result"], json!({}));
+    let ended = p.read_method("_rf/claude/login/ended");
+    assert_eq!(ended, json!({"attemptId": attempt, "ok": false, "code": "claude_code_login_cancelled"}));
 }
 
 #[test]
@@ -279,24 +293,12 @@ fn strict_login_params_and_status_shape() {
     let fx = Fixture::new("strict");
     let mut p = Proc::new(&fx, "signed-out");
     p.init();
-    let local = p.request("_rf/login", json!({"kind":"codex_app_server","localId":"x"}));
+    let codex = p.request("_rf/login", json!({"kind":"codex_app_server"}));
+    assert_eq!(error_code(&codex), (-32602, Some("invalid_params")));
+    let local = p.request("_rf/login", json!({"kind":"claude_code","localId":"x"}));
     assert_eq!(error_code(&local), (-32602, Some("invalid_params")));
-    let extra = p.request("_rf/login", json!({"kind":"codex_app_server","x":1}));
+    let extra = p.request("_rf/login", json!({"kind":"claude_code","x":1}));
     assert_eq!(error_code(&extra), (-32602, Some("invalid_params")));
     let bad_status = p.request("_rf/codex/status", json!({"x":1}));
     assert_eq!(error_code(&bad_status), (-32602, Some("invalid_params")));
-}
-
-#[test]
-fn cross_namespace_cancel_is_a_no_op_and_the_original_attempt_continues() {
-    let fx = Fixture::new("cross");
-    let mut p = Proc::new(&fx, "signed-out");
-    p.init();
-    let claude = p.login("claude_code");
-    let foreign = p.request("_rf/codex/login/cancel", json!({"attemptId": claude}));
-    assert_eq!(foreign["result"], json!({}));
-    let cancelled = p.request("_rf/claude/login/cancel", json!({"attemptId": claude}));
-    assert_eq!(cancelled["result"], json!({}));
-    let ended = p.read_method("_rf/claude/login/ended");
-    assert_eq!(ended, json!({"attemptId": claude, "ok": false, "code": "claude_code_login_cancelled"}));
 }

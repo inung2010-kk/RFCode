@@ -493,7 +493,7 @@ fn check_params(kind: Kind, params: Map<String, Value>) -> Option<Map<String, Va
 
 /// Fixed connection-control codes (G4-C ARCH §3.2). A refusal keeps the previous Status and never
 /// sends `_rf/connection`; the code travels in `error.data.code` and `Status.code` alike.
-pub const CONTROL_CODES: [&str; 35] = [
+pub const CONTROL_CODES: [&str; 39] = [
     "connection_locked",
     "connection_busy",
     "unsupported",
@@ -520,12 +520,16 @@ pub const CONTROL_CODES: [&str; 35] = [
     "chatgpt_client_invalid",
     "chatgpt_storage_failed",
     "chatgpt_unsupported",
+    "codex_not_found",
+    "codex_unsafe",
     "codex_signin_required",
     "codex_auth_method_unsupported",
-    "codex_login_interaction_required",
-    "codex_login_cancelled",
-    "codex_login_timeout",
+    "codex_project_required",
     "codex_consent_required",
+    "codex_protocol_incompatible",
+    "codex_auth_expired",
+    "codex_usage_limit",
+    "codex_login_interaction_required",
     "codex_policy_overridden",
     "codex_unavailable",
     "codex_version_unsupported",
@@ -551,11 +555,11 @@ pub(crate) fn exact_object(p: Option<Value>, allowed: &[&str]) -> Option<Map<Str
     Some(object)
 }
 
-/// `_rf/login`: `{kind:"codex_app_server"}` or `{kind:"claude_code"}` only.
+/// `_rf/login`: `{kind:"claude_code"}` only. Codex signs in from its own terminal.
 fn parse_login(p: Option<Value>) -> Option<Kind> {
     let object = exact_object(p, &["kind"])?;
     let kind = Kind::parse(object.get("kind")?.as_str()?)?;
-    matches!(kind, Kind::CodexAppServer | Kind::ClaudeCode).then_some(kind)
+    (kind == Kind::ClaudeCode).then_some(kind)
 }
 
 /// `a_` + 32 lowercase hex.
@@ -586,13 +590,6 @@ fn login(c: &Connections, p: Option<Value>) -> Result<Value, HandlerError> {
     let kind = parse_login(p).ok_or(HandlerError::InvalidParamsCode("invalid_params"))?;
     c.open_kind(kind).map_err(control_error)?;
     Err(HandlerError::Connection("unsupported"))
-}
-
-/// Codex cancel in a production engine. Locked kinds are refused; unlocked C1 has no real attempt.
-fn codex_cancel(c: &Connections, p: Option<Value>) -> Result<Value, HandlerError> {
-    parse_cancel(p).ok_or(HandlerError::InvalidParamsCode("invalid_params"))?;
-    c.open_kind(Kind::CodexAppServer).map_err(control_error)?;
-    Ok(json!({}))
 }
 
 /// Production `_rf/codex/status`: the real runner is not wired in C1, and the lock is checked first.
@@ -688,14 +685,6 @@ fn register_inner(
         Rc::new(move |p, _ctx| {
             let c = status_conn.clone();
             Box::pin(async move { codex_status(&c, p) })
-        }),
-    );
-    let codex_cancel_conn = c.clone();
-    engine.register(
-        "_rf/codex/login/cancel",
-        Rc::new(move |p, _ctx| {
-            let c = codex_cancel_conn.clone();
-            Box::pin(async move { codex_cancel(&c, p) })
         }),
     );
     engine.register("_rf/claude/login/cancel", Rc::new(move |p, _ctx| Box::pin(async move { cancel(p) })));

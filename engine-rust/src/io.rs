@@ -421,18 +421,7 @@ impl Engine {
                     // so session/cancel, responses to engine requests and stdin EOF are always read (§4.2).
                     // G4-A/G4-B: session control and workspace open/refresh are tiny local calls and
                     // must still work when all prompt slots are used.
-                    let control = matches!(
-                        method.as_str(),
-                        "_rf/session/list"
-                            | "_rf/session/close"
-                            | "_rf/workspace/open"
-                            | "_rf/workspace/refresh"
-                            | "_rf/listConnections"
-                            | "_rf/connection/capabilities"
-                            | "_rf/login"
-                            | "_rf/chatgpt/login/cancel"
-                            | "_rf/claude/login/cancel"
-                    );
+                    let control = is_control(&method);
                     let slot = if control {
                         let Ok(slot) = control_gate.clone().try_acquire_owned() else {
                             if tx.send(encode_error(&id, SERVER_BUSY, "Server busy")).await.is_err() {
@@ -519,6 +508,23 @@ impl Engine {
             write_code
         }
     }
+}
+
+/// Tiny control calls that must work under full prompt load. Codex has no login cancel; only
+/// Claude's remains. `_rf/codex/status` intentionally runs on the normal gate: it is a bounded
+/// worker, not a control call.
+fn is_control(method: &str) -> bool {
+    matches!(
+        method,
+        "_rf/session/list"
+            | "_rf/session/close"
+            | "_rf/workspace/open"
+            | "_rf/workspace/refresh"
+            | "_rf/listConnections"
+            | "_rf/connection/capabilities"
+            | "_rf/login"
+            | "_rf/claude/login/cancel"
+    )
 }
 
 fn report_refused(refused: &mut u64, diag: fn(&str)) {
@@ -638,6 +644,15 @@ mod tests {
         let decision = ctx.request_permission_for("s", 1, "c", &params, Duration::from_secs(1)).await;
         assert_eq!(decision, PermissionDecision::Unavailable);
         assert_eq!(permissions.pending_count(), 0);
+    }
+
+    #[test]
+    fn only_claude_login_cancel_is_a_control_call() {
+        assert!(is_control("_rf/claude/login/cancel"));
+        assert!(is_control("_rf/login"));
+        assert!(!is_control("_rf/codex/login/cancel"));
+        assert!(!is_control("_rf/chatgpt/login/cancel"));
+        assert!(!is_control("_rf/codex/status"));
     }
 
     /// G2E-L1: a burst of ignored responses writes one first line and one count, not one per line.

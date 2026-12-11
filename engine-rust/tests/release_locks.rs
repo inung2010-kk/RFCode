@@ -170,8 +170,12 @@ fn the_release_engine_opens_no_locked_kind_over_json_rpc_or_env() {
         ] {
             calls.push((("_rf/setConnection", p), refused("invalid_params")));
         }
-        // Both provider logins are valid kinds and locked in the release build.
-        calls.push((("_rf/login", serde_json::json!({"kind": k})), refused("connection_locked")));
+        // Claude login and Codex status are the two locked C1 entry points; Codex has no login.
+        if k == "codex_app_server" {
+            calls.push((("_rf/codex/status", serde_json::json!({})), refused("connection_locked")));
+        } else {
+            calls.push((("_rf/login", serde_json::json!({"kind": k})), refused("connection_locked")));
+        }
     }
     calls.push((("_rf/listConnections", serde_json::json!({})), serde_json::Value::Null));
     let (reqs, want): (Vec<_>, Vec<_>) = calls.into_iter().unzip();

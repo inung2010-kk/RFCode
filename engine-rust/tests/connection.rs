@@ -61,7 +61,7 @@ fn l1_locked_kinds_are_shown_locked_and_every_path_refuses() {
             ("_rf/listConnections", json!({})),
             ("_rf/setConnection", json!({"kind": "claude_code", "params": {}})),
             ("_rf/setConnection", json!({"kind": "codex_app_server", "params": {"localId": "a"}})),
-            ("_rf/login", json!({"kind": "codex_app_server"})),
+            ("_rf/codex/status", json!({})),
             ("_rf/disconnect", json!({"kind": "claude_code"})),
             ("session/prompt", json!({"sessionId": "s1", "prompt": [{"type": "text", "text": "x"}]})),
         ],

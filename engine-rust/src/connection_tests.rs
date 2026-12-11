@@ -371,3 +371,13 @@ fn a_preset_is_kept_by_id_and_its_address_is_looked_up_on_every_build() {
     assert_eq!(bare.set(Some(direct)).0["state"], "ready");
     std::fs::remove_dir_all(&d).unwrap();
 }
+
+#[test]
+fn codex_login_terminal_codes_are_removed_and_claude_codes_remain() {
+    assert!(!CONTROL_CODES.contains(&"codex_login_cancelled"));
+    assert!(!CONTROL_CODES.contains(&"codex_login_timeout"));
+    assert!(CONTROL_CODES.contains(&"claude_code_login_cancelled"));
+    assert!(CONTROL_CODES.contains(&"claude_code_login_timeout"));
+    assert!(CONTROL_CODES.contains(&"codex_auth_method_unsupported"));
+    assert!(CONTROL_CODES.contains(&"codex_unavailable"));
+}
