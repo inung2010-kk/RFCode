@@ -11,6 +11,10 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+#[cfg(test)]
+#[path = "process_tests.rs"]
+mod tests;
+
 pub enum Frame {
     Line(Vec<u8>),
     Eof,
@@ -75,16 +79,32 @@ impl OwnedProcess {
         signer: &dyn Signer,
         cwd: &Path,
     ) -> Result<Self, Error> {
+        Self::launch(Self::checked_command(gate, environment, package, signer, cwd)?)
+    }
+    /// Prepare only after revalidating the original discovery chain. Kept separate so tests can
+    /// exercise the exact production pre-spawn path without executing a CLI or codesign.
+    fn checked_command(
+        gate: &LaunchGate,
+        environment: &LauncherEnvironment,
+        package: &Package,
+        signer: &dyn Signer,
+        cwd: &Path,
+    ) -> Result<Command, Error> {
         if gate.generation() != environment.generation {
             return Err(Error::Stale);
         }
-        let checked = check_package(&package.root, signer).map_err(|_| Error::Disabled)?;
-        if &checked != package || package.version.to_string() != super::CLI_VERSION {
+        let (install, entry_link) = package.discovery_origin();
+        if package.install != install {
+            return Err(Error::VersionUnsupported);
+        }
+        package.revalidate(signer).map_err(|_| Error::Disabled)?;
+        let checked = check_package(&package.root, install, entry_link, signer).map_err(|_| Error::Disabled)?;
+        if !checked.same_discovery(package) || package.version.to_string() != super::CLI_VERSION {
             return Err(Error::VersionUnsupported);
         }
         let mut command = Command::new(&package.entry);
         command.args(ARGV).env_clear().envs(environment.values.iter().map(|(k, v)| (k, v))).current_dir(cwd);
-        Self::launch(command)
+        Ok(command)
     }
     fn launch(mut command: Command) -> Result<Self, Error> {
         let mut child = command

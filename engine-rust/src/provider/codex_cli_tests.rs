@@ -160,6 +160,61 @@ fn check(root: &Path, install: InstallKind, signer: &dyn Signer) -> Result<Packa
 }
 
 #[test]
+fn c2_adapt_fresh_comparison_uses_c1_shared_ancestor_identity() {
+    let dir = temp("c2-ancestor-comparison");
+    package(&dir, InstallKind::Native);
+    let checked = check(&dir, InstallKind::Native, &Accept).unwrap();
+    let mut later = checked.clone();
+    let id = &mut later.snapshot.ancestors[0].1;
+    id.mtime ^= 1;
+    id.mtime_ns ^= 1;
+    id.ctime ^= 1;
+    id.ctime_ns ^= 1;
+    id.nlink ^= 1;
+    id.size ^= 1;
+    assert!(checked.same_discovery(&later));
+    for field in ["ino", "mode", "uid", "gid", "dev"] {
+        let mut changed = later.clone();
+        let id = &mut changed.snapshot.ancestors[0].1;
+        match field {
+            "ino" => id.ino ^= 1,
+            "mode" => id.mode ^= 1,
+            "uid" => id.uid ^= 1,
+            "gid" => id.gid ^= 1,
+            "dev" => id.dev ^= 1,
+            _ => unreachable!(),
+        }
+        assert!(!checked.same_discovery(&changed), "{field}");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn c2_adapt_fresh_comparison_keeps_all_package_and_provenance_fields() {
+    let dir = temp("c2-exact-comparison");
+    package(&dir, InstallKind::Native);
+    let checked = check(&dir, InstallKind::Native, &Accept).unwrap();
+    for field in ["root", "entry", "version", "install", "origin", "roots", "scan", "link", "chain", "package"] {
+        let mut changed = checked.clone();
+        match field {
+            "root" => changed.root.push("other"),
+            "entry" => changed.entry.push("other"),
+            "version" => changed.version = Version(0, 177, 2),
+            "install" => changed.install = InstallKind::NpmNative,
+            "origin" => changed.snapshot.install = InstallKind::NpmNative,
+            "roots" => changed.snapshot.ancestor_roots.push(dir.join("other")),
+            "scan" => changed.snapshot.scan.metadata_id.ino ^= 1,
+            "link" => changed.snapshot.entry_link.push("other"),
+            "chain" => changed.snapshot.entry_chain.final_id.ino ^= 1,
+            "package" => changed.snapshot.package_chain.final_id.ino ^= 1,
+            _ => unreachable!(),
+        }
+        assert!(!checked.same_discovery(&changed), "{field}");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn version_is_strict_and_minimum_is_enforced() {
     assert_eq!(Version::parse("codex-cli 0.177.1\n"), Some(Version(0, 177, 1)));
     assert_eq!(Version::parse("codex-cli 0.174.0"), Some(Version(0, 174, 0)));

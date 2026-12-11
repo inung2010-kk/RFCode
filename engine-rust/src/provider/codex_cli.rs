@@ -203,6 +203,27 @@ impl Package {
         self.version
     }
 
+    /// Discovery provenance, kept separately from the public launch fields for C2's fresh check.
+    pub(super) fn discovery_origin(&self) -> (InstallKind, &Path) {
+        (self.snapshot.install, &self.snapshot.entry_link)
+    }
+
+    /// C2 fresh-check equality uses the same stable shared-ancestor identities as revalidate.
+    /// Package-owned entries and every launch/provenance field still require exact equality.
+    pub(super) fn same_discovery(&self, other: &Self) -> bool {
+        self.root == other.root
+            && self.entry == other.entry
+            && self.version == other.version
+            && self.install == other.install
+            && self.snapshot.install == other.snapshot.install
+            && self.snapshot.ancestor_roots == other.snapshot.ancestor_roots
+            && same_ancestors(&self.snapshot.ancestors, &other.snapshot.ancestors)
+            && self.snapshot.scan == other.snapshot.scan
+            && self.snapshot.entry_link == other.snapshot.entry_link
+            && self.snapshot.entry_chain == other.snapshot.entry_chain
+            && self.snapshot.package_chain == other.snapshot.package_chain
+    }
+
     /// §1.3-4 / §1.4: re-read the package and verify every code file immediately before a run.
     pub fn revalidate(&self, signer: &dyn Signer) -> Result<(), Error> {
         self.revalidate_until(signer, Instant::now() + PACKAGE_TIMEOUT)
@@ -368,12 +389,13 @@ pub fn check_package(
         entry: package_entry,
         version: scan.metadata_version,
         install,
-        snapshot: Snapshot { ancestor_roots: roots, ancestors, scan, entry_link, entry_chain, package_chain },
+        snapshot: Snapshot { install, ancestor_roots: roots, ancestors, scan, entry_link, entry_chain, package_chain },
     })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Snapshot {
+    install: InstallKind,
     ancestor_roots: Vec<PathBuf>,
     ancestors: Vec<(PathBuf, Identity)>,
     scan: Scan,
