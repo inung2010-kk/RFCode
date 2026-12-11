@@ -13,6 +13,7 @@
 mod chrome;
 mod conversation;
 mod folder;
+mod folder_prompt;
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -746,6 +747,13 @@ impl AppView {
             self.list.set_follow_mode(gpui::FollowMode::Tail);
         }
         self.track_turns(cx);
+
+        // A GPUI modal owns focus until it answers. Background engine updates must not move
+        // focus to an approval or an input behind the folder-switch confirmation.
+        if window.has_active_prompt() {
+            cx.notify();
+            return;
+        }
 
         let pending = self.state.pending_approval().map(|p| p.request_id.clone());
         match (&pending, &self.focused_approval) {

@@ -7,13 +7,12 @@
 //! `_rf/workspace/open` answer is final.
 
 use gpui::{
-    AnyElement, Context, Div, PathPromptOptions, PromptButton, PromptLevel, Role, SharedString, Stateful, Window, div,
-    prelude::*, px,
+    AnyElement, Context, Div, PathPromptOptions, PromptLevel, Role, SharedString, Stateful, Window, div, prelude::*, px,
 };
 use rf_code_state::{Folder, FolderStatus, Input, SendBlock};
 
 use super::chrome::neutral_button;
-use super::{AppView, Close, StorageProblem, now_ms};
+use super::{AppView, Close, StorageProblem, folder_prompt, now_ms};
 use crate::folders::{self, RecentFolders};
 use crate::icons::Icon;
 use crate::store::Job;
@@ -79,21 +78,27 @@ impl AppView {
             self.apply(Input::OpenFolder { folder, now_ms: now_ms() }, window, cx);
             return;
         }
-        // Cancel first: NSAlert gives the first button Return, so Return keeps the current folder.
+        // NSAlert rewrites a button titled Cancel to Escape, losing Return even when it is
+        // first. Scope this app-owned modal to this prompt only: Cancel keeps both keys and
+        // the highlighted default; native deletion prompts elsewhere keep their renderer.
+        cx.set_prompt_builder(folder_prompt::render);
         let answer = window.prompt(
             PromptLevel::Warning,
             "Stop active sessions and open this folder?",
             Some("Running responses stop and waiting requests are denied. Conversations stay in their folders."),
-            &[PromptButton::new("Cancel"), PromptButton::new("Stop and Open")],
+            &folder_prompt::buttons(),
             cx,
         );
+        cx.reset_prompt_builder();
         self.prompting = true;
         cx.spawn_in(window, async move |this, cx| {
             let choice = answer.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.prompting = false;
-                if choice == Ok(1) && this.close == Close::Open {
+                if choice == Ok(folder_prompt::STOP_AND_OPEN) && this.close == Close::Open {
                     this.apply(Input::OpenFolder { folder, now_ms: now_ms() }, window, cx);
+                } else {
+                    this.after_change(window, cx);
                 }
             });
         })
