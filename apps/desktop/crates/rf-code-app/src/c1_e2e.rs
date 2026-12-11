@@ -1,8 +1,8 @@
 //! G4C1-H1 regression (GUARD3 G4-C1 review §6-1): the real `rf-engine-c1-test` child, the app's
 //! own `EngineClient`, the real `AppState` reducer and `open_url::open_reduced_sign_in_page_with`,
 //! wired the way `AppView` runs them (each `OpenSignInPage` right after its reduce; a `Reject`
-//! cancels the sign-in). Synthetic only: the fixture engine keeps accounts in memory, opens no
-//! browser and touches no network, Keychain or real account.
+//! becomes `RejectSignInLink` for that attempt). Synthetic only: the fixture engine keeps
+//! accounts in memory, opens no browser and touches no network, Keychain or real account.
 //!
 //! Run with `crates/rf-code-app/tests/c1_e2e.sh`, which builds the engine, points HOME and the
 //! project folder at an empty work area outside the temp folder and copies the engine's stdout
@@ -90,14 +90,14 @@ impl Harness {
                 self.client = Some(client);
             }
             // Same as AppView::app_command: the effect runs at once, after its reduce.
-            Command::OpenSignInPage(url) => {
+            Command::OpenSignInPage { attempt, url } => {
                 self.seen.push_str(url.expose());
                 let mut calls = 0;
-                let decision = open_reduced_sign_in_page_with(&self.state, &url, |_| calls += 1);
+                let decision = open_reduced_sign_in_page_with(&self.state, &attempt, &url, |_| calls += 1);
                 self.browser_calls += calls;
                 self.decisions.push(decision);
                 if decision == OpenUrlDecision::Reject {
-                    queue.push_back(Input::CancelSignIn);
+                    queue.push_back(Input::RejectSignInLink { attempt });
                 }
             }
             Command::FlushSaves => queue.push_back(Input::SavesFlushed { ok: true }),
