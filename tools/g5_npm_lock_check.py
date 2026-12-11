@@ -704,72 +704,28 @@ def _quoted_token_end(text, start):
 
 
 def _line_has_open_quote(raw):
-    """True when a quoted scalar starts on this line and stays open at EOL.
+    """True when a quote starts a scalar and stays open at the end of line.
 
-    A quote only starts a scalar at a token position: the first character
-    after indentation and list markers, after a mapping colon, or after a flow
-    indicator. A quote inside a plain scalar (``run: echo "hi``) or a comment
-    is ordinary text and does not start a scalar.
+    A quote opens a scalar after line start, whitespace, ``[``, ``{``, ``,``,
+    ``:`` or ``-``. This is deliberately broader than YAML tokenisation: an
+    unmatched quote in a plain value such as ``run: echo "hi`` also fails,
+    while block scalar bodies are exempt. A comment ends the line.
     """
     text = raw.rstrip()
-    length = len(text)
     index = 0
-    while index < length and text[index] in " \t":
-        index += 1
-    flow_depth = 0
-    token_start = True
+    length = len(text)
     while index < length:
         ch = text[index]
-        if token_start:
-            if ch == "#":
-                return False
-            if ch in "\"'":
+        if ch in "\"'":
+            previous = text[index - 1] if index else ""
+            if index == 0 or previous in " \t[{,:-":
                 end = _quoted_token_end(text, index)
                 if end is None:
                     return True
                 index = end
-                token_start = False
                 continue
-            if ch in "[{":
-                flow_depth += 1
-                index += 1
-                token_start = True
-                continue
-            if ch in "]}":
-                flow_depth = max(0, flow_depth - 1)
-                index += 1
-                token_start = True
-                continue
-            if ch == "," and flow_depth:
-                index += 1
-                token_start = True
-                continue
-            if ch == "-" and (index + 1 >= length or text[index + 1] in " \t"):
-                index += 1
-                while index < length and text[index] in " \t":
-                    index += 1
-                token_start = True
-                continue
-            if ch == ":" and (index + 1 >= length or text[index + 1] in " \t"):
-                index += 1
-                while index < length and text[index] in " \t":
-                    index += 1
-                token_start = True
-                continue
-            token_start = False
-            index += 1
-            continue
         if ch == "#" and (index == 0 or text[index - 1] in " \t"):
             return False
-        if ch == ":" and (index + 1 >= length or text[index + 1] in " \t"):
-            index += 1
-            while index < length and text[index] in " \t":
-                index += 1
-            token_start = True
-            continue
-        if flow_depth and ch in ",]}":
-            token_start = True
-            continue
         index += 1
     return False
 
@@ -812,7 +768,7 @@ def _flow_value_start(raw):
     if text.startswith(("{", "[")):
         return True
     length = len(text)
-    if text[:1] in "\"'":
+    if text[:1] in ("\"", "'"):
         quote = text[0]
         index = 1
         if quote == '"':
@@ -884,7 +840,12 @@ def _next_line_starts_flow(lines, content, index):
             continue
         if _leading_indent(raw) <= key_indent:
             return False
-        return _flow_value_start(raw)
+        text = raw.lstrip(" \t")
+        while text[:1] == "-" and (len(text) == 1 or text[1].isspace()):
+            text = text[1:].lstrip(" \t")
+            if not text or text.startswith("#"):
+                return False
+        return text.startswith(("{", "["))
     return False
 
 
@@ -2709,6 +2670,8 @@ def self_test():
             ("it's: [", True),
             ("a:b: value", False),
             ("- a:b: [", True),
+            ("", False),
+            ("   ", False),
         ):
             expect(
                 _flow_value_start(raw) is expected,
@@ -2766,6 +2729,22 @@ def self_test():
                 "A2 tag in fake zone",
                 "jobs:\n  b:\n    runs-on: x\n    steps:\n      - run: npm ci --ignore-scripts\n        name: \"x\n     a: |\n        \"\n        if: !!bool false\n",
             ),
+            (
+                "Q1 job needs flow comma double quote",
+                "jobs:\n  b:\n    runs-on: x\n    steps:\n      - run: npm ci --ignore-scripts\n    needs: [\n      a, \"b\n   c: |\n      \"]\n    if: false\n",
+            ),
+            (
+                "Q2 job needs flow comma single quote",
+                "jobs:\n  b:\n    runs-on: x\n    steps:\n      - run: npm ci --ignore-scripts\n    needs: [\n      a, 'b\n   c: |\n      ']\n    if: false\n",
+            ),
+            (
+                "Q4 flow sequence item then quote",
+                "jobs:\n  b:\n    runs-on: x\n    steps:\n      - run: npm ci --ignore-scripts\n    needs: [\n      [a], \"b\n   c: |\n      \"]\n    if: false\n",
+            ),
+            (
+                "Q6 single-line flow then quote",
+                "jobs:\n  b:\n    runs-on: x\n    steps:\n      - run: npm ci --ignore-scripts\n    needs: [a, \"b\n   c: |\n      \"]\n    if: false\n",
+            ),
         )
         for label, content in multiline_quote_cases:
             found = evidence_fixture({".github/workflows/ci.yml": content})
@@ -2785,16 +2764,24 @@ def self_test():
                 "jobs:\n  b:\n    steps:\n      - name: 'it''s'\n        run: npm ci --ignore-scripts\n",
             ),
             (
-                "quote inside a plain scalar",
-                'jobs:\n  b:\n    steps:\n      - run: echo "hello\n      - run: npm ci --ignore-scripts\n',
-            ),
-            (
                 "quote at the start of block content",
                 'jobs:\n  b:\n    steps:\n      - run: |\n          "hello\n      - run: npm ci --ignore-scripts\n',
             ),
             (
                 "quote inside an expression",
                 "jobs:\n  b:\n    steps:\n      - run: npm ci --ignore-scripts\n      - run: echo ${{ github.event_name == 'push' }}\n",
+            ),
+            (
+                "same-line flow sequence",
+                'jobs:\n  b:\n    needs: [a, "b"]\n    steps:\n      - run: npm ci --ignore-scripts\n',
+            ),
+            (
+                "same-line flow mapping",
+                'jobs:\n  b:\n    env: { a: "b" }\n    steps:\n      - run: npm ci --ignore-scripts\n',
+            ),
+            (
+                "flow item with spaces",
+                'jobs:\n  b:\n    needs: [ "a" ]\n    steps:\n      - run: npm ci --ignore-scripts\n',
             ),
         )
         for label, content in same_line_quotes:
@@ -2803,14 +2790,35 @@ def self_test():
                 "PASS",
                 "same-line quote passes: " + label,
             )
+        # A quote after whitespace opens a scalar even inside a plain value.
+        expect_evidence(
+            {
+                ".github/workflows/ci.yml": (
+                    'jobs:\n  b:\n    steps:\n      - run: echo "hello\n'
+                    "      - run: npm ci --ignore-scripts\n"
+                )
+            },
+            "FAIL",
+            "an unmatched quote in a plain value fails closed",
+        )
         for raw, expected in (
             ('name: "x', True),
             ("name: 'x", True),
-            ('run: echo "x', False),
+            ('run: echo "x', True),
             ('run: "a\\"b"', False),
             ("name: 'it''s'", False),
             ('if: ${{ x == "a" }}', False),
             ('# "x', False),
+            ('needs: [a, "x', True),
+            ('needs: [a,"x', True),
+            ('needs: [\n  a, "x', True),
+            ('needs: [a, "b"]', False),
+            ('{ a: "b', True),
+            ('{ a: "b" }', False),
+            ('["x', True),
+            ('{"x', True),
+            ('a: -"x', True),
+            ('a: x-"y', True),
         ):
             expect(
                 _line_has_open_quote(raw) is expected,

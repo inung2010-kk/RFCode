@@ -843,7 +843,7 @@ MUTATIONS = [
     (
         "quoted key flow parsing removed",
         HERE / "g5_npm_lock_check.py",
-        '''    if text[:1] in "\\"'":''',
+        '''    if text[:1] in ("\\"", "'"):''',
         '''    if False:''',
     ),
     (
@@ -853,6 +853,24 @@ MUTATIONS = [
             if quote_line is not None:''',
         '''            quote_line = None
             if quote_line is not None:''',
+    ),
+    (
+        "quote after flow comma not a start",
+        HERE / "g5_npm_lock_check.py",
+        '''            if index == 0 or previous in " \\t[{,:-":''',
+        '''            if index == 0 or previous in " \\t[{:-":''',
+    ),
+    (
+        "quote after dash not a start",
+        HERE / "g5_npm_lock_check.py",
+        '''            if index == 0 or previous in " \\t[{,:-":''',
+        '''            if index == 0 or previous in " \\t[{,:":''',
+    ),
+    (
+        "quote after flow bracket not a start",
+        HERE / "g5_npm_lock_check.py",
+        '''            if index == 0 or previous in " \\t[{,:-":''',
+        '''            if index == 0 or previous in " \\t,:-":''',
     ),
     (
         "flow mid-key quote hides the flow start",

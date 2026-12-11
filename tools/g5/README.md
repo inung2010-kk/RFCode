@@ -284,7 +284,11 @@ jobs:
 
 A one-line flow `with: { k: v }` is not part of this shape: write `with:` and
 an indented block mapping. A quoted scalar must close on its own line; use a
-`run: |` block for multi-line shell text.
+`run: |` block for multi-line shell text. The quote rule is deliberately
+broader than YAML: a quote after line start, whitespace, `[`, `{`, `,`, `:` or
+`-` opens a scalar, so an unmatched quote in a plain value such as
+`run: echo "hi` also fails closed. Content lines of a `run: |` or `run: >`
+block are exempt and may contain unmatched quotes.
 
 ## desktop Cargo.lock gate
 
