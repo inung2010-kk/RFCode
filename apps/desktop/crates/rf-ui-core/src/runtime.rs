@@ -105,7 +105,7 @@ impl Runtime {
                 factory,
                 host,
                 pending: Vec::with_capacity(10),
-                native: None,
+                native: Vec::with_capacity(8),
                 closing,
                 start,
                 codex_seen: false,
@@ -260,7 +260,7 @@ struct Owner {
     factory: EngineFactory,
     host: Arc<dyn NativeHost>,
     pending: Vec<Pending>,
-    native: Option<(Handle, Binding, bool)>,
+    native: Vec<(Handle, Binding, bool)>,
     closing: Arc<AtomicBool>,
     start: Instant,
     codex_seen: bool,
@@ -317,7 +317,7 @@ impl Owner {
                 self.quit_at = Some(Instant::now());
                 let commands = self.lock().begin_shutdown();
                 self.commands(commands, None);
-                if let Some((_, binding, _)) = self.native.take() {
+                for (_, binding, _) in self.native.drain(..) {
                     self.host.close_review(binding);
                 }
                 if !self.close_client() {
@@ -388,8 +388,11 @@ impl Owner {
     fn job(&mut self, job: Job) {
         match job {
             Job::Failed { operation } => {
-                self.native = None;
-                self.fail(operation, FailureCode::PresentationFailed);
+                // Only the still-presenting operation owns this asynchronous failure.
+                if self.pending(operation).is_some_and(|p| p.native) {
+                    self.native.retain(|(id, _, _)| *id != operation);
+                    self.fail(operation, FailureCode::PresentationFailed);
+                }
             }
             Job::Work(work) => {
                 let id = work.op_id;
@@ -427,9 +430,14 @@ impl Owner {
                             if let Some(p) = self.pending(operation) {
                                 p.native = true;
                             }
-                            if self.host.review(operation, binding.clone(), *content) {
-                                self.native = Some((operation, binding, request));
-                            } else {
+                            if self.native.len() >= 8 {
+                                self.fail(operation, FailureCode::PresentationFailed);
+                                continue;
+                            }
+                            // Reservation is bounded and keyed by operation before main-thread dispatch.
+                            self.native.push((operation, binding.clone(), request));
+                            if !self.host.review(operation, binding, *content) {
+                                self.native.retain(|(id, _, _)| *id != operation);
                                 self.fail(operation, FailureCode::PresentationFailed);
                             }
                         }
@@ -463,7 +471,7 @@ impl Owner {
                 }
             }
             Job::Native { operation, binding, choice } => {
-                if !self.native.as_ref().is_some_and(|(id, b, _)| *id == operation && *b == binding) {
+                if !self.native.iter().any(|(id, b, _)| *id == operation && *b == binding) {
                     return;
                 }
                 if matches!(choice, Choice::VisitRequestUrl) {
@@ -475,7 +483,12 @@ impl Owner {
                     }
                     return;
                 }
-                let request = self.native.take().is_some_and(|(_, _, r)| r);
+                let index = self
+                    .native
+                    .iter()
+                    .position(|(id, b, _)| *id == operation && *b == binding)
+                    .expect("matched reservation");
+                let (_, _, request) = self.native.remove(index);
                 if let Some(p) = self.pending(operation) {
                     p.native = false;
                 }
@@ -603,10 +616,10 @@ impl Owner {
                 }
             }
         }
-        if let Some((operation, binding, true)) =
-            self.native.as_ref().filter(|(_, b, request)| *request && !self.lock().request_exists(b)).cloned()
-        {
-            self.native = None;
+        let expired: Vec<_> =
+            self.native.iter().filter(|(_, b, request)| *request && !self.lock().request_exists(b)).cloned().collect();
+        for (operation, binding, _) in expired {
+            self.native.retain(|(id, _, _)| *id != operation);
             self.host.close_review(binding);
             if let Some(p) = self.pending(operation) {
                 p.native = false;
@@ -641,6 +654,74 @@ impl Owner {
         self.pending.retain(|p| !ready.iter().any(|(id, _)| *id == p.id));
         for (id, failure) in ready {
             self.lock().complete(id, if failure.is_some() { Outcome::Failed } else { Outcome::Completed }, failure);
+        }
+    }
+}
+
+#[cfg(test)]
+mod snapshot_boundary_tests {
+    use super::*;
+    struct Host;
+    impl NativeHost for Host {
+        fn review(&self, _: Handle, _: Binding, _: Content) -> bool {
+            false
+        }
+        fn close_review(&self, _: Binding) {}
+        fn pick_project(&self, _: Handle) -> bool {
+            false
+        }
+        fn open_external(&self, _: &str) -> bool {
+            false
+        }
+        fn events(&self, _: Vec<ChannelEnvelope>) {}
+        fn shutdown_finished(&self, _: bool) {}
+    }
+    fn saturated() -> Runtime {
+        let mut c = Controller::new(1, 0);
+        let e = c.attach(1, AttachRequest { protocol_version: 1 }).unwrap();
+        let UiEvent::Snapshot { snapshot: s } = e.event else { panic!() };
+        for n in 1..=63 {
+            let context = ActionContext {
+                view_epoch: Decimal(1),
+                client_action_id: Token::new(&format!("{}.{n}", s.replay_namespace.as_str())).unwrap(),
+                target_handle: s.window_handle,
+                revision: s.revision,
+            };
+            let (receipt, _) = c.dispatch(1, UiCommand::ProjectChoose(ActionRequest { context }), n * 2000);
+            c.complete(receipt.op_id().unwrap(), Outcome::Completed, None);
+        }
+        assert_eq!(c.outstanding().1, 63);
+        c.drain();
+        let (normal, _) = mpsc::sync_channel(8);
+        let (control, _) = mpsc::sync_channel(8);
+        Runtime {
+            lane: ControlLane::new(),
+            core: Arc::new(Mutex::new(c)),
+            normal,
+            control,
+            closing: Arc::new(AtomicBool::new(false)),
+            finished: AtomicBool::new(false),
+            worker: Mutex::new(None),
+            host: Arc::new(Host),
+            start: Instant::now(),
+        }
+    }
+    #[test]
+    fn controller_fit_failure_returns_only_small_runtime_replacement_reply() {
+        for attach in [false, true] {
+            let r = saturated();
+            let debt = r.core.lock().unwrap().outstanding();
+            let reply = if attach {
+                r.control_attach(1, AttachRequest { protocol_version: 1 })
+            } else {
+                r.control_resync(1, ResyncRequest { view_epoch: Decimal(1), attach_generation: Decimal(1) })
+            };
+            assert!(reply.envelope.is_none());
+            assert_eq!(reply.channel_state, ChannelState::ReplaceRequired);
+            assert_eq!(reply.code, Some(RejectCode::Capacity));
+            assert!(serde_json::to_vec(&reply).unwrap().len() <= 512);
+            assert_eq!(r.core.lock().unwrap().outstanding(), debt);
+            assert!(r.core.lock().unwrap().drain().is_empty());
         }
     }
 }

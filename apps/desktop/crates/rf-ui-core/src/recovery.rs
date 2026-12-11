@@ -9,6 +9,7 @@ pub enum Phase {
     Idle,
     Creating,
     AwaitingDestroy,
+    CleaningNew,
     Failed,
 }
 #[derive(Clone, Copy, Debug)]
@@ -61,6 +62,26 @@ impl Recovery {
         self.plan = Some(plan);
         self.phase = Phase::Creating;
         Some(plan)
+    }
+    /// A manual retry reuses the existing plan and never reserves a third WebView.
+    pub fn retry_destroy(&self, manual: bool) -> Option<Plan> {
+        if manual && self.phase == Phase::AwaitingDestroy { self.plan } else { None }
+    }
+    pub fn registration_failed(&mut self) {
+        if self.phase == Phase::Creating {
+            self.phase = Phase::CleaningNew;
+        }
+    }
+    pub fn retry_creation_cleanup(&self, manual: bool) -> Option<Identity> {
+        if manual && self.phase == Phase::CleaningNew { self.plan.map(|p| p.new) } else { None }
+    }
+    pub fn failed_new_destroyed(&mut self, identity: Identity, observed: bool, absent: bool) -> bool {
+        if self.phase != Phase::CleaningNew || !observed || !absent || !self.plan.is_some_and(|p| p.new == identity) {
+            return false;
+        }
+        self.plan = None;
+        self.phase = Phase::Failed;
+        true
     }
     pub fn created(&mut self, identity: Identity) -> bool {
         if self.phase != Phase::Creating || !self.plan.is_some_and(|p| p.new == identity) {
@@ -131,5 +152,41 @@ mod tests {
         assert!(r.destroyed(p.new, true, true).is_none());
         assert_eq!(r.phase(), Phase::AwaitingDestroy);
         assert!(r.begin(true).is_none());
+    }
+    #[test]
+    fn manual_destroy_retry_preserves_two_views_and_does_not_refund_without_evidence() {
+        let mut r = Recovery::new();
+        let p = r.begin(false).unwrap();
+        r.created(p.new);
+        assert!(r.retry_destroy(false).is_none());
+        for _ in 0..3 {
+            let retry = r.retry_destroy(true).unwrap();
+            assert_eq!(retry.old, p.old);
+            assert_eq!(retry.new, p.new);
+            assert!(r.destroyed(retry.old, false, false).is_none());
+            assert!(r.begin(true).is_none());
+            assert!(r.active().is_none());
+        }
+        assert_eq!(r.destroyed(p.old, true, true), Some(p.new));
+        assert!(r.retry_destroy(true).is_none());
+    }
+    #[test]
+    fn registration_failure_retries_new_cleanup_without_third_view_or_old_debt_refund() {
+        let mut r = Recovery::new();
+        let p = r.begin(false).unwrap();
+        r.registration_failed();
+        assert_eq!(r.phase(), Phase::CleaningNew);
+        assert!(r.begin(true).is_none());
+        assert!(r.retry_creation_cleanup(false).is_none());
+        assert_eq!(r.retry_creation_cleanup(true), Some(p.new));
+        assert!(!r.failed_new_destroyed(p.new, false, true));
+        assert!(!r.failed_new_destroyed(p.new, true, false));
+        assert!(!r.failed_new_destroyed(p.old, true, true));
+        assert!(r.failed_new_destroyed(p.new, true, true));
+        assert!(r.active().is_none());
+        assert!(r.begin(false).is_none());
+        let next = r.begin(true).unwrap();
+        assert_eq!(next.old, p.old);
+        assert!(next.new.number > p.new.number);
     }
 }

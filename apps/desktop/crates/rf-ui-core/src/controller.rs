@@ -23,6 +23,7 @@ pub enum Effect {
 }
 #[derive(Clone)]
 struct Safety {
+    lifetime: u64,
     id: Handle,
     target: Handle,
     kind: OperationKind,
@@ -54,6 +55,9 @@ pub struct Controller {
     outbox_bytes: usize,
     stop: Option<Safety>,
     disconnect: Option<Safety>,
+    safety_history: VecDeque<Safety>,
+    connection_lifetime: u64,
+    connection_lifetime_revision: u64,
     shutting_down: bool,
 }
 impl Controller {
@@ -85,6 +89,9 @@ impl Controller {
             outbox_bytes: 0,
             stop: None,
             disconnect: None,
+            safety_history: VecDeque::with_capacity(64),
+            connection_lifetime: 0,
+            connection_lifetime_revision: 0,
             shutting_down: false,
         }
     }
@@ -209,16 +216,16 @@ impl Controller {
         self.outbox.clear();
         self.outbox_bytes = 0;
         self.credit.attach(self.ledger.epoch())?;
-        for s in [&mut self.stop, &mut self.disconnect].into_iter().flatten() {
+        for s in self.safety_history.iter_mut().chain([&mut self.stop, &mut self.disconnect].into_iter().flatten()) {
             s.epoch = self.ledger.epoch().0;
         }
         let sequence = self.next_sequence();
         let snapshot = self.snapshot(sequence)?;
-        let mut e = self.envelope(sequence, UiEvent::Snapshot { snapshot: Box::new(snapshot) });
+        let e = self.envelope(sequence, UiEvent::Snapshot { snapshot: Box::new(snapshot) });
         let c = ChannelEnvelope { envelope: e.clone(), receipt_token: ReceiptToken::from_entropy([0; 16]) };
         let bytes = serde_json::to_vec(&c).map(|b| b.len()).map_err(|_| RejectCode::Capacity)?;
         if !self.credit.required_snapshot(bytes) {
-            e.channel_state = ChannelState::ReplaceRequired;
+            return Err(RejectCode::Capacity);
         }
         Ok(e)
     }
@@ -302,6 +309,11 @@ impl Controller {
                 }
             }
             UiCommand::ConnectionCheck(_) | UiCommand::ConnectionDisconnect(_) => {
+                if matches!(command, UiCommand::ConnectionDisconnect(_))
+                    && c.revision.0 < self.connection_lifetime_revision
+                {
+                    return Err(RejectCode::StaleTarget);
+                }
                 if Some(c.target_handle) != self.project_handle && c.target_handle != self.window_handle {
                     return Err(RejectCode::StaleTarget);
                 }
@@ -346,11 +358,16 @@ impl Controller {
                 return (OperationReceipt::rejected(code), None);
             }
             let slot = if matches!(command, UiCommand::TurnStop(_)) { &mut self.stop } else { &mut self.disconnect };
-            if let Some(existing) = slot.as_ref().filter(|s| s.target == command.context().target_handle) {
+            let disconnect = matches!(command, UiCommand::ConnectionDisconnect(_));
+            if let Some(existing) = slot.as_ref().filter(|s| {
+                s.lifetime == self.connection_lifetime && (disconnect || s.target == command.context().target_handle)
+            }) {
                 return (OperationReceipt::accepted(existing.id), None);
             }
+            Self::remember_safety(&mut self.safety_history, slot.take());
             let id = opaque();
             *slot = Some(Safety {
+                lifetime: self.connection_lifetime,
                 id,
                 target: command.context().target_handle,
                 kind: command.kind(),
@@ -375,9 +392,10 @@ impl Controller {
             self.turn_handle.or_else(|| self.stop.as_ref().map(|s| s.target))?
         };
         let slot = if disconnect { &mut self.disconnect } else { &mut self.stop };
-        if slot.as_ref().is_some_and(|s| s.target == target) {
+        if slot.as_ref().is_some_and(|s| s.lifetime == self.connection_lifetime && (disconnect || s.target == target)) {
             return None;
         }
+        Self::remember_safety(&mut self.safety_history, slot.take());
         let context = ActionContext {
             view_epoch: self.ledger.epoch(),
             client_action_id: Token::new("native").expect("constant"),
@@ -391,6 +409,7 @@ impl Controller {
         };
         let id = opaque();
         *slot = Some(Safety {
+            lifetime: self.connection_lifetime,
             id,
             target,
             kind: command.kind(),
@@ -399,6 +418,14 @@ impl Controller {
             epoch: self.ledger.epoch().0,
         });
         Some(Work { op_id: id, command })
+    }
+    fn remember_safety(history: &mut VecDeque<Safety>, old: Option<Safety>) {
+        if let Some(old) = old {
+            if history.len() == 64 {
+                history.pop_front();
+            }
+            history.push_back(old);
+        }
     }
     pub fn execute(&mut self, work: Work, now: u64) -> Vec<Effect> {
         if self.gate(&work.command).is_err() {
@@ -521,7 +548,14 @@ impl Controller {
     }
     pub fn reduce(&mut self, input: Input) -> Vec<Command> {
         let before = self.state.folder().map(|f| f.folder.clone());
+        let generation = self.state.generation();
+        let ready = self.state.connection().filter(|c| c.state == ConnectionState::Ready).map(|c| c.kind.clone());
         let commands = self.state.reduce(input);
+        let after_ready = self.state.connection().filter(|c| c.state == ConnectionState::Ready).map(|c| c.kind.clone());
+        if generation != self.state.generation() || (after_ready.is_some() && ready != after_ready) {
+            self.connection_lifetime = self.connection_lifetime.checked_add(1).expect("connection lifetime exhausted");
+            self.connection_lifetime_revision = self.revision.saturating_add(1);
+        }
         if before != self.state.folder().map(|f| f.folder.clone()) {
             self.project_handle = None;
         }
@@ -537,7 +571,8 @@ impl Controller {
         }
         let sequence = self.next_sequence();
         let mut settled = None;
-        for safety in [&mut self.stop, &mut self.disconnect].into_iter().flatten() {
+        for safety in self.safety_history.iter_mut().chain([&mut self.stop, &mut self.disconnect].into_iter().flatten())
+        {
             if safety.id == id && safety.terminal.is_none() {
                 safety.terminal = Some((outcome, failure));
                 settled = Some(Settled {
@@ -645,7 +680,7 @@ impl Controller {
             })
             .collect();
         let mut operations = self.ledger.views(sequence);
-        for s in [&self.stop, &self.disconnect].into_iter().flatten() {
+        for s in self.safety_history.iter().chain([&self.stop, &self.disconnect].into_iter().flatten()) {
             operations.push(OperationView {
                 op_id: s.id,
                 kind: s.kind,
@@ -659,6 +694,9 @@ impl Controller {
                     ack_token: s.token,
                 }),
             });
+        }
+        if operations.len() > 256 {
+            return Err(RejectCode::Capacity);
         }
         let snapshot = Snapshot {
             revision: self.revision(),
@@ -721,11 +759,11 @@ impl Controller {
         }
         let sequence = self.next_sequence();
         let snapshot = self.snapshot(sequence)?;
-        let mut e = self.envelope(sequence, UiEvent::Snapshot { snapshot: Box::new(snapshot) });
+        let e = self.envelope(sequence, UiEvent::Snapshot { snapshot: Box::new(snapshot) });
         let c = ChannelEnvelope { envelope: e.clone(), receipt_token: ReceiptToken::from_entropy([0; 16]) };
         let bytes = serde_json::to_vec(&c).map(|b| b.len()).map_err(|_| RejectCode::Capacity)?;
         if !self.credit.required_snapshot(bytes) {
-            e.channel_state = ChannelState::ReplaceRequired;
+            return Err(RejectCode::Capacity);
         }
         Ok(e)
     }
@@ -811,7 +849,12 @@ impl Controller {
             if request.acknowledgements[..i].iter().any(|b| b.op_id == a.op_id) {
                 return Err(RejectCode::InvalidRequest);
             }
-            if let Some(s) = [&self.stop, &self.disconnect].into_iter().flatten().find(|s| s.id == a.op_id) {
+            if let Some(s) = self
+                .safety_history
+                .iter()
+                .chain([&self.stop, &self.disconnect].into_iter().flatten())
+                .find(|s| s.id == a.op_id)
+            {
                 if s.epoch != request.view_epoch.0 {
                     return Err(RejectCode::StaleView);
                 }
@@ -870,5 +913,153 @@ mod wire_budget_tests {
         assert_eq!(c.outstanding(), (body.len(), 1));
         assert!(c.channel_ack(1, r).acknowledged);
         assert_eq!(c.outstanding(), (0, 0));
+    }
+}
+
+#[cfg(test)]
+mod safety_lifetime_tests {
+    use super::*;
+    fn snapshot(c: &mut Controller) -> Snapshot {
+        c.snapshot(100).unwrap()
+    }
+    #[test]
+    fn disconnect_is_shared_with_renderer_but_new_lifetime_gets_new_id_and_preserves_old_token() {
+        let mut c = Controller::new(1, 0);
+        c.attach(1, AttachRequest { protocol_version: 1 }).unwrap();
+        let a = c.native_safety(true).unwrap();
+        assert!(c.native_safety(true).is_none());
+        c.complete(a.op_id, Outcome::Completed, None);
+        let s = snapshot(&mut c);
+        let token = s.operations.iter().find(|o| o.op_id == a.op_id).unwrap().terminal.as_ref().unwrap().ack_token;
+        let before = c.connection_lifetime;
+        c.reduce(Input::Restored(vec![]));
+        assert_eq!(c.connection_lifetime, before);
+        assert!(c.native_safety(true).is_none());
+        // New real connection generation: synthetic reducer inputs, no engine process.
+        let folder = rf_code_state::Folder {
+            path: "/synthetic".into(),
+            identity: rf_code_state::FolderIdentity {
+                dev: "1".into(),
+                ino: "2".into(),
+                birth_sec: "3".into(),
+                birth_nsec: 0,
+            },
+        };
+        c.reduce(Input::OpenFolder { folder, now_ms: 1 });
+        c.reduce(Input::SavesFlushed { ok: true });
+        let old_request = ActionRequest {
+            context: ActionContext {
+                view_epoch: c.ledger.epoch(),
+                client_action_id: Token::new(&format!("{}.safety.2", s.replay_namespace.as_str())).unwrap(),
+                target_handle: c.window_handle,
+                revision: s.revision,
+            },
+        };
+        let (stale, work) = c.dispatch(1, UiCommand::ConnectionDisconnect(old_request), 99);
+        assert!(matches!(stale, OperationReceipt::Rejected { code: RejectCode::StaleTarget, .. }));
+        assert!(work.is_none());
+        let b = c.native_safety(true).unwrap();
+        assert_ne!(a.op_id, b.op_id);
+        let s = snapshot(&mut c);
+        let request = ActionRequest {
+            context: ActionContext {
+                view_epoch: c.ledger.epoch(),
+                client_action_id: Token::new(&format!("{}.safety.3", s.replay_namespace.as_str())).unwrap(),
+                target_handle: c.window_handle,
+                revision: c.revision(),
+            },
+        };
+        let (receipt, work) = c.dispatch(1, UiCommand::ConnectionDisconnect(request), 100);
+        assert_eq!(receipt.op_id(), Some(b.op_id));
+        assert!(work.is_none());
+        c.attach(1, AttachRequest { protocol_version: 1 }).unwrap();
+        let old = snapshot(&mut c).operations.into_iter().find(|o| o.op_id == a.op_id).unwrap().terminal.unwrap();
+        assert_eq!(old.ack_token, token);
+        let ack = AckRequest {
+            view_epoch: c.ledger.epoch(),
+            acknowledgements: vec![Acknowledgement { op_id: a.op_id, ack_token: token }],
+        };
+        assert!(c.ack(1, ack.clone()).acknowledged);
+        assert!(c.ack(1, ack).acknowledged);
+    }
+    #[test]
+    fn reconnect_in_the_same_engine_generation_renews_disconnect_but_status_refresh_does_not() {
+        use rf_code_state::{EngineEvent, ReplyBody};
+        let mut c = Controller::new(1, 0);
+        c.attach(1, AttachRequest { protocol_version: 1 }).unwrap();
+        let folder = rf_code_state::Folder {
+            path: "/synthetic".into(),
+            identity: rf_code_state::FolderIdentity {
+                dev: "1".into(),
+                ino: "2".into(),
+                birth_sec: "3".into(),
+                birth_nsec: 0,
+            },
+        };
+        c.reduce(Input::OpenFolder { folder: folder.clone(), now_ms: 0 });
+        let out = c.reduce(Input::SavesFlushed { ok: true });
+        let init =
+            out.iter().find_map(|x| if let Command::Initialize { op, .. } = x { Some(*op) } else { None }).unwrap();
+        let generation = c.state.generation();
+        let out = c.reduce(Input::Engine {
+            generation,
+            event: EngineEvent::Reply { op: init, result: Ok(ReplyBody::Initialized) },
+        });
+        let workspace =
+            out.iter().find_map(|x| if let Command::OpenWorkspace { op, .. } = x { Some(*op) } else { None }).unwrap();
+        c.reduce(Input::Engine {
+            generation,
+            event: EngineEvent::Reply {
+                op: workspace,
+                result: Ok(ReplyBody::WorkspaceOpened(rf_code_state::WorkspaceInfo { folder, branch: None })),
+            },
+        });
+        let status = |seq, state| Input::Engine {
+            generation,
+            event: EngineEvent::Connection(rf_code_state::ConnectionStatus {
+                seq,
+                kind: Some("codex_app_server".into()),
+                state,
+                code: None,
+                model: None,
+                key_hint: None,
+            }),
+        };
+        c.reduce(status(1, ConnectionState::Ready));
+        let a = c.native_safety(true).unwrap();
+        c.complete(a.op_id, Outcome::Failed, Some(FailureCode::OperationFailed));
+        c.reduce(status(2, ConnectionState::Ready));
+        assert!(c.native_safety(true).is_none());
+        c.reduce(status(3, ConnectionState::None));
+        c.reduce(status(4, ConnectionState::Ready));
+        assert_eq!(c.state.generation(), generation);
+        let b = c.native_safety(true).unwrap();
+        assert_ne!(a.op_id, b.op_id);
+        c.complete(b.op_id, Outcome::Completed, None);
+        c.reduce(status(2, ConnectionState::None));
+        assert!(c.native_safety(true).is_none(), "stale status cannot invent a new lifetime");
+    }
+    #[test]
+    fn prior_safety_receipts_are_bounded_and_keep_the_original_token() {
+        let mut c = Controller::new(1, 0);
+        c.attach(1, AttachRequest { protocol_version: 1 }).unwrap();
+        for lifetime in 0..100 {
+            c.connection_lifetime = lifetime;
+            let op = c.native_safety(true).unwrap();
+            c.complete(op.op_id, Outcome::Completed, None);
+            assert!(c.safety_history.len() <= 64);
+        }
+        assert_eq!(c.safety_history.len(), 64);
+        let old = c.safety_history.front().unwrap().clone();
+        assert!(
+            c.ack(
+                1,
+                AckRequest {
+                    view_epoch: c.ledger.epoch(),
+                    acknowledgements: vec![Acknowledgement { op_id: old.id, ack_token: old.token }]
+                }
+            )
+            .acknowledged
+        );
     }
 }
