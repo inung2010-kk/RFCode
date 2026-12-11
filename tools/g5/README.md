@@ -62,12 +62,24 @@ general YAML parser. Install evidence is an exact-line allowlist:
   list and cannot provide evidence.
 - An `if:` condition on the step or on its job is `FAIL`, even when the
   condition is expected to be true. The explicit key form `? if` is also
-  `FAIL`. A direct `shell:` key on the step, or a job `defaults.run.shell`, is
-  `FAIL`; any non-default shell override invalidates the step's evidence.
+  `FAIL`. In a compact `steps:` list, a `- if:` on a different step is that
+  step's own condition, not the job `if:`; a job-level `if:` without the list
+  dash still fails. A step `shell:` value other than exactly `bash`, a job
+  `defaults.run.shell` value other than exactly `bash`, and a workflow-level
+  `defaults.run.shell` value other than exactly `bash` are `FAIL`. `shell:
+  bash` matches GitHub's default shell and is accepted, including in composite
+  actions. `shell: sh`, `shell: bash {0}`, `shell: "bash"`, `shell:` with no
+  value and every other value fail closed.
+- `steps:` is a job's step list only under a top-level `jobs:` mapping
+  (indent 0). In `action.yml` or `action.yaml`, it is a step list only under a
+  top-level `runs:` key (indent 0). A `steps:` under `env:`, `with:`, `matrix:`,
+  a nested `jobs:` or a workflow `runs:` is not a step list and cannot provide
+  evidence.
 - A file with more than one YAML document, a `...` document end, or a duplicate
-  mapping key is `FAIL`. A single leading `---` is allowed. Duplicate keys are
-  detected per mapping and per sequence item, so the same key name in separate
-  steps is not a duplicate.
+  mapping key is `FAIL`. A single leading `---` is allowed. A `---` line inside
+  a block scalar (`run: |`, `run: >`, or another block header) is block content,
+  not a document marker. Duplicate keys are detected per mapping and per
+  sequence item, so the same key name in separate steps is not a duplicate.
 - In a scanned shell file (`*.sh`, `*.bash`, `*.zsh`, `.husky/**`, a shebang
   script with no extension, `.envrc`), `Makefile`, lowercase `makefile`,
   `GNUmakefile`, `Makefile.*`, `*.mk`, `justfile` or a `package.json` `scripts`
@@ -93,7 +105,11 @@ general YAML parser. Install evidence is an exact-line allowlist:
   fail the whole file. Hangul fillers U+115F, U+1160, U+3164 and U+FFA0,
   braille blank U+2800, combining grapheme joiner U+034F, variation selectors
   U+FE00 to U+FE0F and U+E0100 to U+E01EF, private-use characters (Co) and
-  unassigned characters (Cn) also fail. Printable emoji (So) are allowed. A
+  unassigned characters (Cn) also fail. Printable emoji (So) are allowed,
+  except when the sequence uses a variation selector, which fails on its own.
+  Cf, Co and Cn use a fixed Unicode 17.0 range table, not the running Python
+  build's Unicode database, so every environment gives the same verdict; a
+  character assigned after Unicode 17.0 is treated as unassigned and fails. A
   UTF-8 BOM is allowed only at the very start of a file; a BOM anywhere else
   fails. CRLF files fail; save workflows and scripts as LF. The text is never
   normalized or stripped of these characters before the check.
@@ -109,27 +125,30 @@ general YAML parser. Install evidence is an exact-line allowlist:
 - False positives are intentional and must be fixed in the workflow, not by
   teaching the gate shell or YAML semantics. A step name `Install npm deps`,
   an echo containing `npm`, a YAML anchor, a CRLF file, `!cancelled()`, an
-  emoji ZWJ sequence or a `description` with a non-breaking space all block the
-  gate by design.
+  emoji ZWJ sequence or variation selector, a `description` with a non-breaking
+  space, a `shell: sh`, and a CI folder name that is a symbolic link all block
+  the gate by design.
 
 Scanned inputs are every regular file under `.github/**`, `.circleci/**`,
 `.buildkite/**`, `.husky/**`, `.devcontainer/**` and `.gitlab/**`; the CI files
 `.gitlab-ci.yml`, `.travis.yml`, `appveyor.yml`, `azure-pipelines.yml`,
 `bitbucket-pipelines.yml`, `.drone.yml`, `.woodpecker.yml`, `.cirrus.yml`,
-`cloudbuild.yaml` and `Jenkinsfile`; `Taskfile*`; every `package.json` outside
-generated directories; every `*.sh`, `*.bash`, `*.zsh`, `*.mk`, `*.ps1`,
-`*.fish`, `makefile`, `GNUmakefile`, `Makefile.*`, `Makefile`, `justfile`,
-`.bashrc`, `.bash_profile`, `.zshrc`, `.zprofile`, `.zshenv`, `.profile`,
-`.envrc`, `Dockerfile*`, `*.Dockerfile`, `Containerfile*`, `compose*.yml`,
-`compose*.yaml`, `docker-compose*`, `.pre-commit-config.yaml`, `lefthook*.yml`,
-`lefthook*.yaml`, `lefthook*.json`, `lefthook*.toml`, `.lefthook*.yml`,
-`.lefthook*.yaml`, `.lefthook*.json` and `.lefthook*.toml`; and extensionless
-files whose first two bytes are `#!`. Generated directories (`.git`,
-`node_modules`, `target`, `dist`, `build`, `.venv`, `venv`) are not scanned.
-Symbolic links are not followed. A link fails only when the link itself is a
-scanned file or path, or when a scanned file is reachable through a linked
-folder; unrelated documentation and build links are ignored. Only the
-`.github` YAML, shell, Makefile/justfile and package.json forms above can
+`cloudbuild.yaml` and `Jenkinsfile`; `action.yml` and `action.yaml`; `Taskfile*`;
+every `package.json` outside generated directories; every `*.sh`, `*.bash`,
+`*.zsh`, `*.mk`, `*.ps1`, `*.fish`, `makefile`, `GNUmakefile`, `Makefile.*`,
+`Makefile`, `justfile`, `.bashrc`, `.bash_profile`, `.zshrc`, `.zprofile`,
+`.zshenv`, `.profile`, `.envrc`, `Dockerfile*`, `*.Dockerfile`, `Containerfile*`,
+`compose*.yml`, `compose*.yaml`, `docker-compose*`, `.pre-commit-config.yaml`,
+`lefthook*.yml`, `lefthook*.yaml`, `lefthook*.json`, `lefthook*.toml`,
+`.lefthook*.yml`, `.lefthook*.yaml`, `.lefthook*.json` and `.lefthook*.toml`;
+and extensionless files whose first two bytes are `#!`. Generated directories
+(`.git`, `node_modules`, `target`, `dist`, `build`, `.venv`, `venv`) are not
+scanned. Symbolic links are not followed. A link fails when the link itself is
+a scanned file or path, when any component of a scanned path is a link (for
+example a `.github`, `.husky` or `.devcontainer` folder whose name is a link),
+or when a scanned file is reachable through a linked folder. Unrelated
+documentation and build links are ignored. Only the `.github` YAML, `action.yml`
+or `action.yaml`, shell, Makefile/justfile and package.json forms above can
 provide positive evidence; other CI files are scan-only and cannot satisfy
 `--require-install-evidence`.
 
@@ -155,12 +174,16 @@ silently treated as proof. A lifecycle allowlist outside this protected
 `tools/g5_cargo_lock_diff.py` compares before/after `apps/desktop/Cargo.lock`
 and combines the after side with a
 `cargo metadata --filter-platform aarch64-apple-darwin --locked --offline` JSON.
-Added/changed registry crates must have a checksum, license, a resolve node
-and a present `features` key. An empty `features` array is valid. A missing
-`features` key, a non-list `features` value, or a missing resolve node is
-`FAIL`; the three cases are reported separately. Advisory data is required for
-a non-empty diff; missing data is `INCOMPLETE`. The tool records the
-crypto-related set separately and never calls cargo itself.
+Added/changed registry crates must have a checksum, license, a `registry+`
+resolve node and a present `features` key whose elements are all strings. An
+empty `features` array is valid. A missing `features` key, a non-list `features`
+value, a list with a non-string element, or a missing registry resolve node is
+`FAIL`; the cases are reported separately. A registry package is never filled
+from a `path+` node. If the same name@version appears more than once among
+metadata packages or resolve nodes, the entry is `FAIL` (`duplicate
+name@version in metadata`). Advisory data is required for a non-empty diff;
+missing data is `INCOMPLETE`. The tool records the crypto-related set separately
+and never calls cargo itself.
 
 ## G5-PRO-PUBLIC-ZERO v2
 

@@ -378,14 +378,14 @@ MUTATIONS = [
     (
         "BOM at file start rejected",
         HERE / "g5_npm_lock_check.py",
-        r'''        if ch == "\ufeff" and line == 1 and column == 1:''',
+        r'''        if codepoint == 0xFEFF and line == 1 and column == 1:''',
         '''        if False:''',
     ),
     (
         "BOM away from start allowed",
         HERE / "g5_npm_lock_check.py",
-        r'''        if ch == "\ufeff" and line == 1 and column == 1:''',
-        r'''        if ch == "\ufeff":''',
+        r'''        if codepoint == 0xFEFF and line == 1 and column == 1:''',
+        r'''        if codepoint == 0xFEFF:''',
     ),
     (
         "package.json whole-text hidden check skipped",
@@ -442,19 +442,19 @@ MUTATIONS = [
     (
         "missing resolve node accepted",
         HERE / "g5_cargo_lock_diff.py",
-        '''                if not resolve_present:''',
+        '''                if not info.get("registry_resolve_present"):''',
         '''                if False:''',
     ),
     (
         "non-list features accepted",
         HERE / "g5_cargo_lock_diff.py",
-        '''        if isinstance(raw_features, list):''',
-        '''        if True:''',
+        '''            if isinstance(raw_features, list) and all(isinstance(value, str) for value in raw_features):''',
+        '''            if True:''',
     ),
     (
         ".github only scanned inside CI dirs",
         HERE / "g5_npm_lock_check.py",
-        '''    if any(part in CI_DIR_NAMES for part in rel_parts[:-1]):
+        '''    if any(part in CI_DIR_NAMES for part in rel_parts):
         return True''',
         '''    if False:
         return True''',
@@ -502,32 +502,10 @@ MUTATIONS = [
                                     "step or job has an if: condition",''',
     ),
     (
-        "CR accepted",
+        "control characters accepted",
         HERE / "g5_npm_lock_check.py",
-        r'''        if ch == "\r" or ch == "\ufffd":
-            return ch, line, column
-        if ch == "\ufeff" and line == 1 and column == 1:
-            column += 1
-            continue
-        if ch in "\u115f\u1160\u3164\uffa0\u2800\u034f":
-            return ch, line, column
-        if "\ufe00" <= ch <= "\ufe0f" or "\U000e0100" <= ch <= "\U000e01ef":
-            return ch, line, column
-        if ch not in (" ", "\t") and (
-            ch.isspace() or unicodedata.category(ch) in ("Cc", "Cf", "Co", "Cn")
-        ):''',
-        r'''        if ch == "\ufffd":
-            return ch, line, column
-        if ch == "\ufeff" and line == 1 and column == 1:
-            column += 1
-            continue
-        if ch in "\u115f\u1160\u3164\uffa0\u2800\u034f":
-            return ch, line, column
-        if "\ufe00" <= ch <= "\ufe0f" or "\U000e0100" <= ch <= "\U000e01ef":
-            return ch, line, column
-        if ch not in (" ", "\t", "\r") and (
-            ch.isspace() or unicodedata.category(ch) in ("Cc", "Cf", "Co", "Cn")
-        ):''',
+        '''        if codepoint < 0x20 and codepoint != 0x09:''',
+        '''        if False:''',
     ),
     (
         "Containerfile not scanned",
@@ -538,13 +516,13 @@ MUTATIONS = [
     (
         "lowercase makefile not scanned",
         HERE / "g5_npm_lock_check.py",
-        '''        or lower in ("makefile", "gnumakefile", ".pre-commit-config.yaml")''',
-        '''        or lower in ("gnumakefile", ".pre-commit-config.yaml")''',
+        '''        or lower in ("makefile", "gnumakefile", ".pre-commit-config.yaml", "action.yml", "action.yaml")''',
+        '''        or lower in ("gnumakefile", ".pre-commit-config.yaml", "action.yml", "action.yaml")''',
     ),
     (
         "shebang script not scanned",
         HERE / "g5_npm_lock_check.py",
-        '''    if not path.suffix and _has_shebang(path):
+        '''    if not Path(name).suffix and _has_shebang(real_path):
         return True''',
         '''    if False:
         return True''',
@@ -553,11 +531,17 @@ MUTATIONS = [
         "symlink directory accepted",
         HERE / "g5_npm_lock_check.py",
         '''            if path.is_symlink():
-                if _candidate_name(path, root) or _symlink_target_has_candidate(path):
+                rel_parts = path.relative_to(root).parts
+                if any(part in CI_DIR_NAMES for part in rel_parts) or _symlink_target_has_candidate(
+                    path, root, rel_parts
+                ):
                     forbidden.append(_finding(path, root, 1, "symbolic link reaches a scanned file"))
                 continue''',
         '''            if False:
-                if _candidate_name(path, root) or _symlink_target_has_candidate(path):
+                rel_parts = path.relative_to(root).parts
+                if any(part in CI_DIR_NAMES for part in rel_parts) or _symlink_target_has_candidate(
+                    path, root, rel_parts
+                ):
                     forbidden.append(_finding(path, root, 1, "symbolic link reaches a scanned file"))
                 continue''',
     ),
@@ -576,8 +560,8 @@ MUTATIONS = [
     (
         "Cf characters accepted",
         HERE / "g5_npm_lock_check.py",
-        '''unicodedata.category(ch) in ("Cc", "Cf", "Co", "Cn")''',
-        '''unicodedata.category(ch) in ("Cc", "Co", "Cn")''',
+        '''        if _in_ranges(codepoint, _FORMAT_TABLE, _FORMAT_STARTS):''',
+        '''        if False:''',
     ),
     (
         "same-indent steps rejected",
@@ -591,10 +575,10 @@ MUTATIONS = [
     (
         "job if ignored",
         HERE / "g5_npm_lock_check.py",
-        '''            if key == "if" or EXPLICIT_IF.match(raw):
-                job_if = True''',
-        '''            if False:
-                job_if = True''',
+        '''                if key == "if" or EXPLICIT_IF.match(raw):
+                    job_if = True''',
+        '''                if False:
+                    job_if = True''',
     ),
     (
         "explicit step if ignored",
@@ -607,24 +591,26 @@ MUTATIONS = [
     (
         "matrix steps accepted",
         HERE / "g5_npm_lock_check.py",
-        '''        valid = grand_key == "jobs"''',
+        '''        valid = grand_key == "jobs" and grand_indent == 0''',
         '''        valid = True''',
     ),
     (
         "step shell ignored",
         HERE / "g5_npm_lock_check.py",
-        '''            if key == "shell":
-                step_invalid[step] = "step has a shell: override"''',
+        '''            if key == "shell" and not _shell_line_allowed(raw):
+                step_invalid[step] = "step has a non-bash shell: override"''',
         '''            if False:
-                step_invalid[step] = "step has a shell: override"''',
+                step_invalid[step] = "step has a non-bash shell: override"''',
     ),
     (
         "job defaults shell ignored",
         HERE / "g5_npm_lock_check.py",
         '''            elif key == "shell" and defaults_run_indent is not None and indent > defaults_run_indent:
-                job_shell = True''',
-        '''            elif False:
-                job_shell = True''',
+                if not _shell_line_allowed(raw):
+                    job_shell = True''',
+        '''            elif key == "shell" and defaults_run_indent is not None and indent > defaults_run_indent:
+                if False:
+                    job_shell = True''',
     ),
     (
         "multiple documents accepted",
@@ -651,32 +637,94 @@ MUTATIONS = [
     (
         "variation selectors accepted",
         HERE / "g5_npm_lock_check.py",
-        r'''        if "\ufe00" <= ch <= "\ufe0f" or "\U000e0100" <= ch <= "\U000e01ef":''',
-        r'''        if False:''',
+        '''        if 0xFE00 <= codepoint <= 0xFE0F or 0xE0100 <= codepoint <= 0xE01EF:''',
+        '''        if False:''',
     ),
     (
         "private use accepted",
         HERE / "g5_npm_lock_check.py",
-        '''unicodedata.category(ch) in ("Cc", "Cf", "Co", "Cn")''',
-        '''unicodedata.category(ch) in ("Cc", "Cf", "Cn")''',
+        '''        if _in_ranges(codepoint, _PRIVATE_TABLE, _PRIVATE_STARTS):''',
+        '''        if False:''',
     ),
     (
         "unassigned accepted",
         HERE / "g5_npm_lock_check.py",
-        '''unicodedata.category(ch) in ("Cc", "Cf", "Co", "Cn")''',
-        '''unicodedata.category(ch) in ("Cc", "Cf", "Co")''',
+        '''        if _in_ranges(codepoint, _UNASSIGNED_TABLE, _UNASSIGNED_STARTS):''',
+        '''        if False:''',
     ),
     (
         "symlink target not inspected",
         HERE / "g5_npm_lock_check.py",
-        '''                if _candidate_name(path, root) or _symlink_target_has_candidate(path):''',
-        '''                if _candidate_name(path, root):''',
+        '''                if any(part in CI_DIR_NAMES for part in rel_parts) or _symlink_target_has_candidate(
+                    path, root, rel_parts
+                ):''',
+        '''                if any(part in CI_DIR_NAMES for part in rel_parts):''',
     ),
     (
         "unrelated symlinks rejected",
         HERE / "g5_npm_lock_check.py",
-        '''                if _candidate_name(path, root) or _symlink_target_has_candidate(path):''',
+        '''                if any(part in CI_DIR_NAMES for part in rel_parts) or _symlink_target_has_candidate(
+                    path, root, rel_parts
+                ):''',
         '''                if True:''',
+    ),
+    (
+        "workflow defaults shell ignored",
+        HERE / "g5_npm_lock_check.py",
+        '''                step_job_shell_next = (job_shell or top_shell) if valid else False''',
+        '''                step_job_shell_next = job_shell if valid else False''',
+    ),
+    (
+        "compact step if treated as job if",
+        HERE / "g5_npm_lock_check.py",
+        '''            if not is_item:
+                if key == "if" or EXPLICIT_IF.match(raw):
+                    job_if = True''',
+        '''            if True:
+                if key == "if" or EXPLICIT_IF.match(raw):
+                    job_if = True''',
+    ),
+    (
+        "nested jobs indent accepted",
+        HERE / "g5_npm_lock_check.py",
+        '''        valid = grand_key == "jobs" and grand_indent == 0''',
+        '''        valid = grand_key == "jobs"''',
+    ),
+    (
+        "runs accepted outside action files",
+        HERE / "g5_npm_lock_check.py",
+        '''        grand_index, grand_key, grand_indent = _previous_key(lines, content, parent_index, parent_indent)
+        valid = grand_key == "jobs" and grand_indent == 0''',
+        '''        grand_index, grand_key, grand_indent = _previous_key(lines, content, parent_index, parent_indent)
+        valid = grand_key == "jobs" or parent_key == "runs"''',
+    ),
+    (
+        "block scalar content scanned as documents",
+        HERE / "g5_npm_lock_check.py",
+        '''    for index, raw in enumerate(lines):
+        if content[index]:
+            continue
+        stripped = raw.strip()''',
+        '''    for index, raw in enumerate(lines):
+        stripped = raw.strip()''',
+    ),
+    (
+        "cargo duplicate nodes accepted",
+        HERE / "g5_cargo_lock_diff.py",
+        '''            if info.get("duplicate"):''',
+        '''            if False:''',
+    ),
+    (
+        "cargo path node fills a registry package",
+        HERE / "g5_cargo_lock_diff.py",
+        '''                if not info.get("registry_resolve_present"):''',
+        '''                if not info.get("resolve_present"):''',
+    ),
+    (
+        "cargo non-string features accepted",
+        HERE / "g5_cargo_lock_diff.py",
+        '''            if isinstance(raw_features, list) and all(isinstance(value, str) for value in raw_features):''',
+        '''            if isinstance(raw_features, list) and True:''',
     ),
 ]
 

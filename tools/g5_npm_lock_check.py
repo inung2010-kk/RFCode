@@ -16,6 +16,7 @@ Usage examples:
   python3 tools/g5_npm_lock_check.py --self-test
 """
 import argparse
+import bisect
 from datetime import datetime
 import hashlib
 import json
@@ -25,7 +26,6 @@ import re
 import sys
 import tempfile
 import time
-import unicodedata
 import urllib.parse
 import urllib.request
 
@@ -57,6 +57,113 @@ CI_FILE_NAMES = {
     "jenkinsfile",
 }
 
+# Fixed Unicode 17.0 tables so the character verdict never depends on the
+# Python build's bundled Unicode database. Cf, Co and Cn are encoded as
+# comma-separated hexadecimal ranges.
+_FORMAT_RANGES = (
+    "00AD,0600-0605,061C,06DD,070F,0890-0891,08E2,180E,200B-200F,202A-202E,2060-2064,2066-206F,FEFF,F"
+    "FF9-FFFB,110BD,110CD,13430-1343F,1BCA0-1BCA3,1D173-1D17A,E0001,E0020-E007F"
+)
+_PRIVATE_RANGES = "E000-F8FF,F0000-FFFFD,100000-10FFFD"
+_UNASSIGNED_RANGES = (
+    "0378-0379,0380-0383,038B,038D,03A2,0530,0557-0558,058B-058C,0590,05C8-05CF,05EB-05EE,05F5-05FF,0"
+    "70E,074B-074C,07B2-07BF,07FB-07FC,082E-082F,083F,085C-085D,085F,086B-086F,0892-0896,0984,098D-09"
+    "8E,0991-0992,09A9,09B1,09B3-09B5,09BA-09BB,09C5-09C6,09C9-09CA,09CF-09D6,09D8-09DB,09DE,09E4-09E"
+    "5,09FF-0A00,0A04,0A0B-0A0E,0A11-0A12,0A29,0A31,0A34,0A37,0A3A-0A3B,0A3D,0A43-0A46,0A49-0A4A,0A4E"
+    "-0A50,0A52-0A58,0A5D,0A5F-0A65,0A77-0A80,0A84,0A8E,0A92,0AA9,0AB1,0AB4,0ABA-0ABB,0AC6,0ACA,0ACE-"
+    "0ACF,0AD1-0ADF,0AE4-0AE5,0AF2-0AF8,0B00,0B04,0B0D-0B0E,0B11-0B12,0B29,0B31,0B34,0B3A-0B3B,0B45-0"
+    "B46,0B49-0B4A,0B4E-0B54,0B58-0B5B,0B5E,0B64-0B65,0B78-0B81,0B84,0B8B-0B8D,0B91,0B96-0B98,0B9B,0B"
+    "9D,0BA0-0BA2,0BA5-0BA7,0BAB-0BAD,0BBA-0BBD,0BC3-0BC5,0BC9,0BCE-0BCF,0BD1-0BD6,0BD8-0BE5,0BFB-0BF"
+    "F,0C0D,0C11,0C29,0C3A-0C3B,0C45,0C49,0C4E-0C54,0C57,0C5B,0C5E-0C5F,0C64-0C65,0C70-0C76,0C8D,0C91"
+    ",0CA9,0CB4,0CBA-0CBB,0CC5,0CC9,0CCE-0CD4,0CD7-0CDB,0CDF,0CE4-0CE5,0CF0,0CF4-0CFF,0D0D,0D11,0D45,"
+    "0D49,0D50-0D53,0D64-0D65,0D80,0D84,0D97-0D99,0DB2,0DBC,0DBE-0DBF,0DC7-0DC9,0DCB-0DCE,0DD5,0DD7,0"
+    "DE0-0DE5,0DF0-0DF1,0DF5-0E00,0E3B-0E3E,0E5C-0E80,0E83,0E85,0E8B,0EA4,0EA6,0EBE-0EBF,0EC5,0EC7,0E"
+    "CF,0EDA-0EDB,0EE0-0EFF,0F48,0F6D-0F70,0F98,0FBD,0FCD,0FDB-0FFF,10C6,10C8-10CC,10CE-10CF,1249,124"
+    "E-124F,1257,1259,125E-125F,1289,128E-128F,12B1,12B6-12B7,12BF,12C1,12C6-12C7,12D7,1311,1316-1317"
+    ",135B-135C,137D-137F,139A-139F,13F6-13F7,13FE-13FF,169D-169F,16F9-16FF,1716-171E,1737-173F,1754-"
+    "175F,176D,1771,1774-177F,17DE-17DF,17EA-17EF,17FA-17FF,181A-181F,1879-187F,18AB-18AF,18F6-18FF,1"
+    "91F,192C-192F,193C-193F,1941-1943,196E-196F,1975-197F,19AC-19AF,19CA-19CF,19DB-19DD,1A1C-1A1D,1A"
+    "5F,1A7D-1A7E,1A8A-1A8F,1A9A-1A9F,1AAE-1AAF,1ADE-1ADF,1AEC-1AFF,1B4D,1BF4-1BFB,1C38-1C3A,1C4A-1C4"
+    "C,1C8B-1C8F,1CBB-1CBC,1CC8-1CCF,1CFB-1CFF,1F16-1F17,1F1E-1F1F,1F46-1F47,1F4E-1F4F,1F58,1F5A,1F5C"
+    ",1F5E,1F7E-1F7F,1FB5,1FC5,1FD4-1FD5,1FDC,1FF0-1FF1,1FF5,1FFF,2065,2072-2073,208F,209D-209F,20C2-"
+    "20CF,20F1-20FF,218C-218F,242A-243F,244B-245F,2B74-2B75,2CF4-2CF8,2D26,2D28-2D2C,2D2E-2D2F,2D68-2"
+    "D6E,2D71-2D7E,2D97-2D9F,2DA7,2DAF,2DB7,2DBF,2DC7,2DCF,2DD7,2DDF,2E5E-2E7F,2E9A,2EF4-2EFF,2FD6-2F"
+    "EF,3040,3097-3098,3100-3104,3130,318F,31E6-31EE,321F,A48D-A48F,A4C7-A4CF,A62C-A63F,A6F8-A6FF,A7D"
+    "D-A7F0,A82D-A82F,A83A-A83F,A878-A87F,A8C6-A8CD,A8DA-A8DF,A954-A95E,A97D-A97F,A9CE,A9DA-A9DD,A9FF"
+    ",AA37-AA3F,AA4E-AA4F,AA5A-AA5B,AAC3-AADA,AAF7-AB00,AB07-AB08,AB0F-AB10,AB17-AB1F,AB27,AB2F,AB6C-"
+    "AB6F,ABEE-ABEF,ABFA-ABFF,D7A4-D7AF,D7C7-D7CA,D7FC-D7FF,FA6E-FA6F,FADA-FAFF,FB07-FB12,FB18-FB1C,F"
+    "B37,FB3D,FB3F,FB42,FB45,FDD0-FDEF,FE1A-FE1F,FE53,FE67,FE6C-FE6F,FE75,FEFD-FEFE,FF00,FFBF-FFC1,FF"
+    "C8-FFC9,FFD0-FFD1,FFD8-FFD9,FFDD-FFDF,FFE7,FFEF-FFF8,FFFE-FFFF,1000C,10027,1003B,1003E,1004E-100"
+    "4F,1005E-1007F,100FB-100FF,10103-10106,10134-10136,1018F,1019D-1019F,101A1-101CF,101FE-1027F,102"
+    "9D-1029F,102D1-102DF,102FC-102FF,10324-1032C,1034B-1034F,1037B-1037F,1039E,103C4-103C7,103D6-103"
+    "FF,1049E-1049F,104AA-104AF,104D4-104D7,104FC-104FF,10528-1052F,10564-1056E,1057B,1058B,10593,105"
+    "96,105A2,105B2,105BA,105BD-105BF,105F4-105FF,10737-1073F,10756-1075F,10768-1077F,10786,107B1,107"
+    "BB-107FF,10806-10807,10809,10836,10839-1083B,1083D-1083E,10856,1089F-108A6,108B0-108DF,108F3,108"
+    "F6-108FA,1091C-1091E,1093A-1093E,1095A-1097F,109B8-109BB,109D0-109D1,10A04,10A07-10A0B,10A14,10A"
+    "18,10A36-10A37,10A3B-10A3E,10A49-10A4F,10A59-10A5F,10AA0-10ABF,10AE7-10AEA,10AF7-10AFF,10B36-10B"
+    "38,10B56-10B57,10B73-10B77,10B92-10B98,10B9D-10BA8,10BB0-10BFF,10C49-10C7F,10CB3-10CBF,10CF3-10C"
+    "F9,10D28-10D2F,10D3A-10D3F,10D66-10D68,10D86-10D8D,10D90-10E5F,10E7F,10EAA,10EAE-10EAF,10EB2-10E"
+    "C1,10EC8-10ECF,10ED9-10EF9,10F28-10F2F,10F5A-10F6F,10F8A-10FAF,10FCC-10FDF,10FF7-10FFF,1104E-110"
+    "51,11076-1107E,110C3-110CC,110CE-110CF,110E9-110EF,110FA-110FF,11135,11148-1114F,11177-1117F,111"
+    "E0,111F5-111FF,11212,11242-1127F,11287,11289,1128E,1129E,112AA-112AF,112EB-112EF,112FA-112FF,113"
+    "04,1130D-1130E,11311-11312,11329,11331,11334,1133A,11345-11346,11349-1134A,1134E-1134F,11351-113"
+    "56,11358-1135C,11364-11365,1136D-1136F,11375-1137F,1138A,1138C-1138D,1138F,113B6,113C1,113C3-113"
+    "C4,113C6,113CB,113D6,113D9-113E0,113E3-113FF,1145C,11462-1147F,114C8-114CF,114DA-1157F,115B6-115"
+    "B7,115DE-115FF,11645-1164F,1165A-1165F,1166D-1167F,116BA-116BF,116CA-116CF,116E4-116FF,1171B-117"
+    "1C,1172C-1172F,11747-117FF,1183C-1189F,118F3-118FE,11907-11908,1190A-1190B,11914,11917,11936,119"
+    "39-1193A,11947-1194F,1195A-1199F,119A8-119A9,119D8-119D9,119E5-119FF,11A48-11A4F,11AA3-11AAF,11A"
+    "F9-11AFF,11B0A-11B5F,11B68-11BBF,11BE2-11BEF,11BFA-11BFF,11C09,11C37,11C46-11C4F,11C6D-11C6F,11C"
+    "90-11C91,11CA8,11CB7-11CFF,11D07,11D0A,11D37-11D39,11D3B,11D3E,11D48-11D4F,11D5A-11D5F,11D66,11D"
+    "69,11D8F,11D92,11D99-11D9F,11DAA-11DAF,11DDC-11DDF,11DEA-11EDF,11EF9-11EFF,11F11,11F3B-11F3D,11F"
+    "5B-11FAF,11FB1-11FBF,11FF2-11FFE,1239A-123FF,1246F,12475-1247F,12544-12F8F,12FF3-12FFF,13456-134"
+    "5F,143FB-143FF,14647-160FF,1613A-167FF,16A39-16A3F,16A5F,16A6A-16A6D,16ABF,16ACA-16ACF,16AEE-16A"
+    "EF,16AF6-16AFF,16B46-16B4F,16B5A,16B62,16B78-16B7C,16B90-16D3F,16D7A-16E3F,16E9B-16E9F,16EB9-16E"
+    "BA,16ED4-16EFF,16F4B-16F4E,16F88-16F8E,16FA0-16FDF,16FE5-16FEF,16FF7-16FFF,18CD6-18CFE,18D1F-18D"
+    "7F,18DF3-1AFEF,1AFF4,1AFFC,1AFFF,1B123-1B131,1B133-1B14F,1B153-1B154,1B156-1B163,1B168-1B16F,1B2"
+    "FC-1BBFF,1BC6B-1BC6F,1BC7D-1BC7F,1BC89-1BC8F,1BC9A-1BC9B,1BCA4-1CBFF,1CCFD-1CCFF,1CEB4-1CEB9,1CE"
+    "D1-1CEDF,1CEF1-1CEFF,1CF2E-1CF2F,1CF47-1CF4F,1CFC4-1CFFF,1D0F6-1D0FF,1D127-1D128,1D1EB-1D1FF,1D2"
+    "46-1D2BF,1D2D4-1D2DF,1D2F4-1D2FF,1D357-1D35F,1D379-1D3FF,1D455,1D49D,1D4A0-1D4A1,1D4A3-1D4A4,1D4"
+    "A7-1D4A8,1D4AD,1D4BA,1D4BC,1D4C4,1D506,1D50B-1D50C,1D515,1D51D,1D53A,1D53F,1D545,1D547-1D549,1D5"
+    "51,1D6A6-1D6A7,1D7CC-1D7CD,1DA8C-1DA9A,1DAA0,1DAB0-1DEFF,1DF1F-1DF24,1DF2B-1DFFF,1E007,1E019-1E0"
+    "1A,1E022,1E025,1E02B-1E02F,1E06E-1E08E,1E090-1E0FF,1E12D-1E12F,1E13E-1E13F,1E14A-1E14D,1E150-1E2"
+    "8F,1E2AF-1E2BF,1E2FA-1E2FE,1E300-1E4CF,1E4FA-1E5CF,1E5FB-1E5FE,1E600-1E6BF,1E6DF,1E6F6-1E6FD,1E7"
+    "00-1E7DF,1E7E7,1E7EC,1E7EF,1E7FF,1E8C5-1E8C6,1E8D7-1E8FF,1E94C-1E94F,1E95A-1E95D,1E960-1EC70,1EC"
+    "B5-1ED00,1ED3E-1EDFF,1EE04,1EE20,1EE23,1EE25-1EE26,1EE28,1EE33,1EE38,1EE3A,1EE3C-1EE41,1EE43-1EE"
+    "46,1EE48,1EE4A,1EE4C,1EE50,1EE53,1EE55-1EE56,1EE58,1EE5A,1EE5C,1EE5E,1EE60,1EE63,1EE65-1EE66,1EE"
+    "6B,1EE73,1EE78,1EE7D,1EE7F,1EE8A,1EE9C-1EEA0,1EEA4,1EEAA,1EEBC-1EEEF,1EEF2-1EFFF,1F02C-1F02F,1F0"
+    "94-1F09F,1F0AF-1F0B0,1F0C0,1F0D0,1F0F6-1F0FF,1F1AE-1F1E5,1F203-1F20F,1F23C-1F23F,1F249-1F24F,1F2"
+    "52-1F25F,1F266-1F2FF,1F6D9-1F6DB,1F6ED-1F6EF,1F6FD-1F6FF,1F7DA-1F7DF,1F7EC-1F7EF,1F7F1-1F7FF,1F8"
+    "0C-1F80F,1F848-1F84F,1F85A-1F85F,1F888-1F88F,1F8AE-1F8AF,1F8BC-1F8BF,1F8C2-1F8CF,1F8D9-1F8FF,1FA"
+    "58-1FA5F,1FA6E-1FA6F,1FA7D-1FA7F,1FA8B-1FA8D,1FAC7,1FAC9-1FACC,1FADD-1FADE,1FAEB-1FAEE,1FAF9-1FA"
+    "FF,1FB93,1FBFB-1FFFF,2A6E0-2A6FF,2B81E-2B81F,2CEAE-2CEAF,2EBE1-2EBEF,2EE5E-2F7FF,2FA1E-2FFFF,313"
+    "4B-3134F,3347A-E0000,E0002-E001F,E0080-E00FF,E01F0-EFFFF,FFFFE-FFFFF,10FFFE-10FFFF"
+)
+_NONASCII_SPACES = frozenset(
+    (0x00A0, 0x1680, 0x2028, 0x2029, 0x202F, 0x205F, 0x3000) + tuple(range(0x2000, 0x200B))
+)
+
+
+def _parse_ranges(text):
+    ranges = []
+    for part in text.split(","):
+        bounds = part.split("-")
+        start = int(bounds[0], 16)
+        end = int(bounds[1], 16) if len(bounds) == 2 else start
+        ranges.append((start, end))
+    return tuple(ranges)
+
+
+def _in_ranges(codepoint, ranges, starts):
+    index = bisect.bisect_right(starts, codepoint) - 1
+    return index >= 0 and codepoint <= ranges[index][1]
+
+
+_FORMAT_TABLE = _parse_ranges(_FORMAT_RANGES)
+_PRIVATE_TABLE = _parse_ranges(_PRIVATE_RANGES)
+_UNASSIGNED_TABLE = _parse_ranges(_UNASSIGNED_RANGES)
+_FORMAT_STARTS = tuple(start for start, _end in _FORMAT_TABLE)
+_PRIVATE_STARTS = tuple(start for start, _end in _PRIVATE_TABLE)
+_UNASSIGNED_STARTS = tuple(start for start, _end in _UNASSIGNED_TABLE)
 
 
 def _load(path):
@@ -314,7 +421,9 @@ def _hidden_character(text):
     """Return (char, line, column) for a forbidden character, else None.
 
     CR, replacement characters, non-ASCII whitespace and control characters
-    other than space, tab and LF are rejected. The text is never normalized.
+    other than space, tab and LF are rejected. Format (Cf), private-use (Co)
+    and unassigned (Cn) code points use fixed Unicode 17.0 tables, so the
+    verdict is the same on every Python build. The text is never normalized.
     """
     line = 1
     column = 1
@@ -323,18 +432,30 @@ def _hidden_character(text):
             line += 1
             column = 1
             continue
+        codepoint = ord(ch)
         if ch == "\r" or ch == "\ufffd":
             return ch, line, column
-        if ch == "\ufeff" and line == 1 and column == 1:
+        if codepoint == 0xFEFF and line == 1 and column == 1:
             column += 1
             continue
         if ch in "\u115f\u1160\u3164\uffa0\u2800\u034f":
             return ch, line, column
-        if "\ufe00" <= ch <= "\ufe0f" or "\U000e0100" <= ch <= "\U000e01ef":
+        if 0xFE00 <= codepoint <= 0xFE0F or 0xE0100 <= codepoint <= 0xE01EF:
             return ch, line, column
-        if ch not in (" ", "\t") and (
-            ch.isspace() or unicodedata.category(ch) in ("Cc", "Cf", "Co", "Cn")
-        ):
+        if codepoint < 0x20 and codepoint != 0x09:
+            return ch, line, column
+        if 0x7F <= codepoint <= 0x9F:
+            return ch, line, column
+        if ch == " " or ch == "\t":
+            column += 1
+            continue
+        if codepoint in _NONASCII_SPACES:
+            return ch, line, column
+        if _in_ranges(codepoint, _FORMAT_TABLE, _FORMAT_STARTS):
+            return ch, line, column
+        if _in_ranges(codepoint, _PRIVATE_TABLE, _PRIVATE_STARTS):
+            return ch, line, column
+        if _in_ranges(codepoint, _UNASSIGNED_TABLE, _UNASSIGNED_STARTS):
             return ch, line, column
         column += 1
     return None
@@ -400,15 +521,68 @@ def _previous_key(lines, content, start, max_indent):
     return None, None, None
 
 
-def _steps_block_context(lines, content, index, steps_indent):
+def _shell_line_allowed(raw):
+    """True only for the exact GitHub default shell value ``shell: bash``."""
+    match = re.match(r"^\s*(?:-\s+)?shell\s*:\s*(.*?)\s*$", raw)
+    if not match:
+        return False
+    value = match.group(1)
+    if value.startswith("#"):
+        value = ""
+    return value == "bash"
+
+
+def _block_key_only(raw, key):
+    """True when a mapping key has no inline value (comment is allowed)."""
+    match = re.match(
+        r"^\s*(?:-\s+)?(?:\"" + key + r"\"|'" + key + r"'|" + key + r")\s*:\s*(.*?)\s*$",
+        raw,
+    )
+    if not match:
+        return False
+    value = match.group(1)
+    if value.startswith("#"):
+        value = ""
+    return value == ""
+
+
+def _top_level_defaults_shell(lines, content):
+    """True when workflow-level defaults.run.shell is present and not bash."""
+    for index, raw in enumerate(lines):
+        if content[index] or not raw.strip():
+            continue
+        if _leading_indent(raw) != 0:
+            continue
+        key, _key_indent = _yaml_key(raw)
+        if key != "defaults":
+            continue
+        if not _block_key_only(raw, "defaults"):
+            return True
+        run_indent = None
+        for line_index in range(index + 1, len(lines)):
+            if content[line_index] or not lines[line_index].strip():
+                continue
+            indent = _leading_indent(lines[line_index])
+            if indent == 0:
+                break
+            nested_key, _nested_indent = _yaml_key(lines[line_index])
+            if run_indent is None:
+                if nested_key == "run":
+                    if not _block_key_only(lines[line_index], "run"):
+                        return True
+                    run_indent = indent
+            elif indent > run_indent and nested_key == "shell":
+                return not _shell_line_allowed(lines[line_index])
+    return False
+
+
+def _steps_block_context(lines, content, index, steps_indent, is_action):
     parent_index, parent_key, parent_indent = _previous_key(lines, content, index, steps_indent)
-    if parent_key == "runs":
-        valid = True
-        job_indent = parent_indent
+    if is_action:
+        valid = parent_key == "runs" and parent_indent == 0
     else:
         grand_index, grand_key, grand_indent = _previous_key(lines, content, parent_index, parent_indent)
-        valid = grand_key == "jobs"
-        job_indent = parent_indent
+        valid = grand_key == "jobs" and grand_indent == 0
     if not valid:
         return False, False, False
     job_if = False
@@ -422,30 +596,44 @@ def _steps_block_context(lines, content, index, steps_indent):
         if not raw.strip():
             continue
         indent = _leading_indent(raw)
-        if indent <= job_indent:
+        if indent <= parent_indent:
             break
-        key, _ = _yaml_key(raw)
+        key, _key_indent = _yaml_key(raw)
         if indent == steps_indent:
-            if key == "if" or EXPLICIT_IF.match(raw):
-                job_if = True
-            if key == "defaults":
-                defaults_indent = indent
-                defaults_run_indent = None
-            elif key == "steps" or (key is not None and key != "if"):
+            is_item = raw.lstrip().startswith("-")
+            if not is_item:
+                if key == "if" or EXPLICIT_IF.match(raw):
+                    job_if = True
+                if key == "defaults":
+                    defaults_indent = indent
+                    defaults_run_indent = None
+                    if not _block_key_only(raw, "defaults"):
+                        job_shell = True
+                elif key == "steps" or (key is not None and key != "if"):
+                    defaults_indent = None
+                    defaults_run_indent = None
+            else:
                 defaults_indent = None
                 defaults_run_indent = None
         elif defaults_indent is not None and indent > defaults_indent:
             if key == "run":
                 defaults_run_indent = indent
+                if not _block_key_only(raw, "run"):
+                    job_shell = True
             elif key == "shell" and defaults_run_indent is not None and indent > defaults_run_indent:
-                job_shell = True
+                if not _shell_line_allowed(raw):
+                    job_shell = True
     return True, job_if, job_shell
 
 
 def _yaml_document_problem(text):
+    lines = text.split("\n")
+    content = _yaml_block_content(lines)
     starts = 0
     seen_content = False
-    for raw in text.split("\n"):
+    for index, raw in enumerate(lines):
+        if content[index]:
+            continue
         stripped = raw.strip()
         if not stripped or stripped.startswith("#"):
             continue
@@ -498,10 +686,11 @@ def _yaml_duplicate_key(lines):
     return None, None
 
 
-def _yaml_step_layout(lines):
+def _yaml_step_layout(lines, is_action=False):
     """Return layout, if flags, invalid reasons and job flags for CI YAML."""
     layout = [None] * len(lines)
     content = _yaml_block_content(lines)
+    top_shell = _top_level_defaults_shell(lines, content)
     step_if = {}
     step_invalid = {}
     step_job_if = {}
@@ -522,8 +711,8 @@ def _yaml_step_layout(lines):
             step_keys[step].add(key)
             if key == "if":
                 step_if[step] = True
-            if key == "shell":
-                step_invalid[step] = "step has a shell: override"
+            if key == "shell" and not _shell_line_allowed(raw):
+                step_invalid[step] = "step has a non-bash shell: override"
         elif EXPLICIT_IF.match(raw):
             step_if[step] = True
 
@@ -548,9 +737,11 @@ def _yaml_step_layout(lines):
             )
             if steps_match:
                 candidate_indent = len(steps_match.group(1))
-                valid, job_if, job_shell = _steps_block_context(lines, content, index, candidate_indent)
+                valid, job_if, job_shell = _steps_block_context(
+                    lines, content, index, candidate_indent, is_action
+                )
                 step_job_if_next = job_if if valid else False
-                step_job_shell_next = job_shell if valid else False
+                step_job_shell_next = (job_shell or top_shell) if valid else False
                 if valid:
                     steps_indent = candidate_indent
                 continue
@@ -603,15 +794,13 @@ def _has_shebang(path):
         return False
 
 
-def _candidate_name(path, root):
-    name = path.name
+def _candidate_name_parts(name, rel_parts, real_path):
     lower = name.lower()
-    rel_parts = path.relative_to(root).parts
-    if any(part in CI_DIR_NAMES for part in rel_parts[:-1]):
+    if any(part in CI_DIR_NAMES for part in rel_parts):
         return True
     if (
         name == "package.json"
-        or lower in ("makefile", "gnumakefile", ".pre-commit-config.yaml")
+        or lower in ("makefile", "gnumakefile", ".pre-commit-config.yaml", "action.yml", "action.yaml")
         or lower.startswith("makefile.")
         or (lower.startswith("compose") and lower.endswith((".yml", ".yaml")))
         or lower.startswith("docker-compose")
@@ -634,31 +823,52 @@ def _candidate_name(path, root):
         return True
     if lower.startswith(("lefthook", ".lefthook")) and lower.endswith((".yml", ".yaml", ".json", ".toml")):
         return True
-    if not path.suffix and _has_shebang(path):
+    if not Path(name).suffix and _has_shebang(real_path):
         return True
     return False
 
 
-def _symlink_target_has_candidate(path):
-    """Return True when a linked directory reaches a scanned file."""
+def _candidate_name(path, root):
+    return _candidate_name_parts(path.name, path.relative_to(root).parts, path)
+
+
+def _symlink_target_has_candidate(path, root, prefix_parts=()):
+    """Return True when a linked directory reaches a scanned path or file.
+
+    Inner files are judged with the link's own relative path prefix, so a
+    ``.github`` link whose target holds ``workflows/ci.yml`` is a candidate.
+    Nested links are evaluated the same way; unrelated links are ignored.
+    """
+    if len(prefix_parts) > 20:
+        return True
     if not path.exists():
         return False
     seen = 0
     for dirpath, dirnames, filenames in os.walk(path, followlinks=False):
         current = Path(dirpath)
-        depth = len(current.relative_to(path).parts)
+        inner = current.relative_to(path).parts
+        virtual = tuple(prefix_parts) + inner
+        depth = len(inner)
         seen += len(dirnames) + len(filenames)
         if seen > 5000 or depth > 10:
             return True
-        dirnames[:] = [
-            name
-            for name in dirnames
-            if name not in (".git", "node_modules", "target", "dist", "build", ".venv", "venv")
-            and not (current / name).is_symlink()
-        ]
+        kept_dirs = []
+        for name in dirnames:
+            child = current / name
+            if child.is_symlink():
+                child_virtual = virtual + (name,)
+                if any(part in CI_DIR_NAMES for part in child_virtual) or _symlink_target_has_candidate(
+                    child, root, child_virtual
+                ):
+                    return True
+                continue
+            if name in (".git", "node_modules", "target", "dist", "build", ".venv", "venv"):
+                continue
+            kept_dirs.append(name)
+        dirnames[:] = kept_dirs
         for name in filenames:
             candidate = current / name
-            if _candidate_name(candidate, path):
+            if _candidate_name_parts(name, virtual + (name,), candidate):
                 return True
     return False
 
@@ -683,12 +893,15 @@ def _install_evidence(repo_root):
 
     A line is evidence only when it is exactly ``npm ci --ignore-scripts`` in a
     scanned shell script, Makefile, justfile or package.json script, inside an
-    exact ``run: |`` block in CI YAML, or the exact inline
+    exact ``run: |`` block of a workflow or action step, or the exact inline
     ``run: npm ci --ignore-scripts`` whose next non-empty line is not more
     indented than the run key. Every other npm or ignore-scripts line is a
-    finding. YAML anchors, aliases and tags fail the whole file, as do CR,
-    non-ASCII whitespace and control characters. Word detection is
-    case-insensitive; the allowed lines themselves are lowercase only.
+    finding. A step or defaults.run.shell value other than exactly ``bash`` is
+    a finding. jobs must be a top-level workflow mapping; runs is accepted only
+    in action.yml/action.yaml. YAML anchors, aliases and tags fail the whole
+    file, as do CR, non-ASCII whitespace, control characters and the fixed
+    Cf/Co/Cn tables. Word detection is case-insensitive; the allowed lines
+    themselves are lowercase only. Any symlink on a scanned path fails.
     """
     root = Path(repo_root)
     evidence, forbidden = [], []
@@ -699,11 +912,18 @@ def _install_evidence(repo_root):
         if not lower.endswith((".yml", ".yaml")):
             return False
         parts = path.relative_to(root).parts[:-1]
-        return any(part in CI_DIR_NAMES for part in parts) or lower in CI_FILE_NAMES
+        return (
+            any(part in CI_DIR_NAMES for part in parts)
+            or lower in CI_FILE_NAMES
+            or lower in ("action.yml", "action.yaml")
+        )
 
     def evidence_allowed_for(path, yaml_mode):
         if yaml_mode:
-            return ".github" in path.relative_to(root).parts
+            return ".github" in path.relative_to(root).parts or path.name.lower() in (
+                "action.yml",
+                "action.yaml",
+            )
         parts = path.relative_to(root).parts
         if ".husky" in parts or path in shebang_paths:
             return True
@@ -729,7 +949,10 @@ def _install_evidence(repo_root):
     def scan_lines(path, text, script=None, yaml_mode=False, evidence_allowed=True):
         lines = text.split("\n")
         if yaml_mode:
-            layout, step_if, step_invalid, step_job_if, step_job_shell = _yaml_step_layout(lines)
+            is_action = path.name.lower() in ("action.yml", "action.yaml")
+            layout, step_if, step_invalid, step_job_if, step_job_shell = _yaml_step_layout(
+                lines, is_action=is_action
+            )
         else:
             layout = [None] * len(lines)
             step_if, step_invalid, step_job_if, step_job_shell = {}, {}, {}, {}
@@ -744,7 +967,7 @@ def _install_evidence(repo_root):
             condition = bool(step_if.get(step) or step_job_if.get(step))
             invalid = step_invalid.get(step)
             if invalid is None and step_job_shell.get(step):
-                invalid = "job sets a defaults.run.shell override"
+                invalid = "job or workflow sets a non-bash defaults.run.shell override"
             return condition, invalid
 
         for index, raw in enumerate(lines):
@@ -1016,7 +1239,10 @@ def _install_evidence(repo_root):
         for name in dirnames:
             path = current / name
             if path.is_symlink():
-                if _candidate_name(path, root) or _symlink_target_has_candidate(path):
+                rel_parts = path.relative_to(root).parts
+                if any(part in CI_DIR_NAMES for part in rel_parts) or _symlink_target_has_candidate(
+                    path, root, rel_parts
+                ):
                     forbidden.append(_finding(path, root, 1, "symbolic link reaches a scanned file"))
                 continue
             kept_dirs.append(name)
@@ -1715,9 +1941,26 @@ def self_test():
                 "composite action",
                 "runs:\n  using: composite\n  steps:\n    - run: npm ci --ignore-scripts\n",
             ),
+            (
+                "composite action bash shell",
+                "runs:\n  using: composite\n  steps:\n    - shell: bash\n      run: npm ci --ignore-scripts\n",
+            ),
+            (
+                "step bash shell",
+                "jobs:\n  b:\n    steps:\n      - shell: bash\n        run: npm ci --ignore-scripts\n",
+            ),
+            (
+                "job defaults bash shell",
+                "jobs:\n  b:\n    defaults:\n      run:\n        shell: bash\n    steps:\n      - run: npm ci --ignore-scripts\n",
+            ),
+            (
+                "workflow defaults bash shell",
+                "defaults:\n  run:\n    shell: bash\njobs:\n  b:\n    steps:\n      - run: npm ci --ignore-scripts\n",
+            ),
         )
         for label, content in step_layout_pass:
-            found = evidence_fixture({".github/workflows/ci.yml": content})
+            name = "action.yml" if label.startswith("composite action") else ".github/workflows/ci.yml"
+            found = evidence_fixture({name: content})
             expect(found["status"] == "PASS" and len(found["evidence"]) == 1, "step layout passes: " + label)
 
         expect_evidence(
@@ -1770,16 +2013,79 @@ def self_test():
             ),
             (
                 "step shell override",
-                "jobs:\n  b:\n    steps:\n      - shell: bash\n        run: npm ci --ignore-scripts\n",
+                "jobs:\n  b:\n    steps:\n      - shell: sh\n        run: npm ci --ignore-scripts\n",
             ),
             (
                 "job defaults shell override",
-                "jobs:\n  b:\n    defaults:\n      run:\n        shell: bash\n    steps:\n      - run: npm ci --ignore-scripts\n",
+                "jobs:\n  b:\n    defaults:\n      run:\n        shell: sh\n    steps:\n      - run: npm ci --ignore-scripts\n",
+            ),
+            (
+                "workflow defaults shell override",
+                "defaults:\n  run:\n    shell: 'true {0}'\njobs:\n  b:\n    steps:\n      - run: npm ci --ignore-scripts\n",
+            ),
+            (
+                "workflow defaults inline run value",
+                "defaults:\n  run: {shell: sh}\njobs:\n  b:\n    steps:\n      - run: npm ci --ignore-scripts\n",
+            ),
+            (
+                "env nested jobs",
+                "env:\n  jobs:\n    b:\n      steps:\n        - run: npm ci --ignore-scripts\n",
+            ),
+            (
+                "runs in a workflow file",
+                "runs:\n  using: composite\n  steps:\n    - run: npm ci --ignore-scripts\n",
             ),
         )
         for label, content in job_layout_fail:
             found = evidence_fixture({".github/workflows/ci.yml": content})
             expect(found["status"] == "FAIL" and not found["evidence"], "job layout fails with no evidence: " + label)
+
+        found = evidence_fixture(
+            {
+                "action.yml": (
+                    "jobs:\n  b:\n    steps:\n      - run: npm ci --ignore-scripts\n"
+                )
+            }
+        )
+        expect(found["status"] == "FAIL" and not found["evidence"], "jobs in an action file are not evidence")
+
+        # M-2: a compact step's own if: is not the job if, but a job-level
+        # if: at the same indentation (without the list dash) still fails.
+        expect_evidence(
+            {
+                ".github/workflows/ci.yml": (
+                    "jobs:\n  b:\n    steps:\n"
+                    "    - if: runner.os == 'Linux'\n      run: echo linux\n"
+                    "    - run: npm ci --ignore-scripts\n"
+                )
+            },
+            "PASS",
+            "compact list sibling step if is not the job if",
+        )
+        expect_evidence(
+            {
+                ".github/workflows/ci.yml": (
+                    "jobs:\n  b:\n    steps:\n"
+                    "    - run: npm ci --ignore-scripts\n"
+                    "    if: false\n"
+                )
+            },
+            "FAIL",
+            "compact list job if without a dash still fails",
+        )
+
+        # L-1: document markers inside a block scalar are content, not documents.
+        expect_evidence(
+            {
+                ".github/workflows/ci.yml": (
+                    "jobs:\n  b:\n    steps:\n"
+                    "      - run: |\n          cat <<EOF\n          ---\n          EOF\n"
+                    "      - run: npm ci --ignore-scripts\n"
+                )
+            },
+            "PASS",
+            "a --- line inside a block scalar is not a second document",
+        )
 
         expect_evidence(
             {
@@ -1971,6 +2277,34 @@ def self_test():
             "symlink file fails",
         )
 
+        # H-1: the CI folder name itself may be a symbolic link. Its own name
+        # must be part of the path test, even when the target holds no file
+        # with a CI folder component.
+        for ci_name in (".husky", ".github", ".devcontainer", ".gitlab", ".circleci"):
+            ci_link_root = root / ("ci-link-" + ci_name.strip("."))
+            ci_link_root.mkdir()
+            hooks = ci_link_root / "hooks"
+            hooks.mkdir()
+            (hooks / "pre-commit").write_text("npm install\n", encoding="utf-8")
+            os.symlink(hooks, ci_link_root / ci_name)
+            found = _install_evidence(ci_link_root)
+            expect(
+                found["status"] == "FAIL"
+                and any("symbolic link" in item["reason"] for item in found["forbidden"]),
+                "CI folder name as a symlink fails: " + ci_name,
+            )
+        linked_ci_root = root / "linked-ci-target-tree"
+        linked_ci_root.mkdir()
+        target_tree = linked_ci_root / "vendor-tree"
+        (target_tree / ".github" / "workflows").mkdir(parents=True)
+        (target_tree / ".github" / "workflows" / "ci.yml").write_text(inline, encoding="utf-8")
+        os.symlink(target_tree, linked_ci_root / "tools-link")
+        found = _install_evidence(linked_ci_root)
+        expect(
+            found["status"] == "FAIL" and any("symbolic link" in item["reason"] for item in found["forbidden"]),
+            "a link to a tree containing a CI folder fails",
+        )
+
         # L-4: Cf format characters and a BOM at the file start.
         expect_evidence({".github/workflows/ci.yml": "\ufeff" + inline}, "PASS", "BOM at file start is allowed")
         expect_evidence({".github/workflows/ci.yml": inline + "\ufeff\n"}, "FAIL", "BOM not at file start fails")
@@ -2000,6 +2334,16 @@ def self_test():
             {"script/ci.sh": "echo \U0001f600\nnpm ci --ignore-scripts\n"},
             "PASS",
             "a printable emoji is allowed",
+        )
+        expect_evidence(
+            {"script/ci.sh": "echo \U0001fae0\nnpm ci --ignore-scripts\n"},
+            "PASS",
+            "an emoji assigned after Unicode 13 is allowed by the fixed table",
+        )
+        expect_evidence(
+            {"script/ci.sh": "echo \u26a0\ufe0f\nnpm ci --ignore-scripts\n"},
+            "FAIL",
+            "an emoji variation selector still fails the file",
         )
 
         # L-3: package.json and file-wide hidden characters match the README.
@@ -2124,6 +2468,8 @@ def self_test():
             ("DEL", {"script/ci.sh": "npm ci --ignore-scripts\x7f\n"}),
             ("NBSP on another line", {"script/ci.sh": "echo ok\u00a0\nnpm ci --ignore-scripts\n"}),
             ("CR on another line", {"script/ci.sh": b"echo ok\rnpm ci --ignore-scripts\n"}),
+            ("NUL on another line", {"script/ci.sh": "echo ok\x00\nnpm ci --ignore-scripts\n"}),
+            ("ESC on another line", {"script/ci.sh": "echo ok\x1b\nnpm ci --ignore-scripts\n"}),
             ("NBSP in package.json script", {"package.json": json.dumps({"scripts": {"ci": "npm ci --ignore-scripts\u00a0"}})}),
             ("U+2028 in package.json script", {"package.json": json.dumps({"scripts": {"ci": "npm ci --ignore-scripts\u2028"}})}),
         )

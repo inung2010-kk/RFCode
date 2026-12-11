@@ -78,43 +78,59 @@ def _key(name, version):
 
 def metadata_map(metadata):
     packages = {}
-    for item in metadata.get("packages", []):
-        key = _key(item.get("name"), item.get("version"))
-        packages[key] = {
-            "license": item.get("license"),
-            "source": item.get("source"),
+    duplicate_keys = set()
+
+    def new_slot():
+        return {
+            "license": None,
+            "source": None,
             "features": None,
             "features_present": False,
+            "features_invalid": False,
             "resolve_present": False,
+            "registry_resolve_present": False,
+            "duplicate": False,
         }
+
+    for item in metadata.get("packages", []):
+        key = _key(item.get("name"), item.get("version"))
+        if key in packages:
+            duplicate_keys.add(key)
+            continue
+        slot = new_slot()
+        slot["license"] = item.get("license")
+        slot["source"] = item.get("source")
+        packages[key] = slot
+    node_keys = set()
     resolve = metadata.get("resolve") or {}
     for node in resolve.get("nodes", []):
         ident = node.get("id", "")
         # registry+https://...#name@version or path+file:///...#name@version
-        if "#" not in ident:
+        if not isinstance(ident, str) or "#" not in ident:
             continue
         frag = ident.rsplit("#", 1)[1]
         if "@" not in frag:
             continue
         name, version = frag.rsplit("@", 1)
-        slot = packages.setdefault(
-            name + "@" + version,
-            {
-                "license": None,
-                "source": None,
-                "features": None,
-                "features_present": False,
-                "resolve_present": False,
-            },
-        )
+        key = name + "@" + version
+        if key in node_keys:
+            duplicate_keys.add(key)
+        node_keys.add(key)
+        slot = packages.setdefault(key, new_slot())
         slot["resolve_present"] = True
-        raw_features = node.get("features")
-        if isinstance(raw_features, list):
-            slot["features"] = sorted(str(value) for value in raw_features)
-            slot["features_present"] = True
-        else:
-            slot["features"] = None
-            slot["features_present"] = False
+        if ident.startswith("registry+"):
+            slot["registry_resolve_present"] = True
+            raw_features = node.get("features")
+            if isinstance(raw_features, list) and all(isinstance(value, str) for value in raw_features):
+                slot["features"] = sorted(raw_features)
+                slot["features_present"] = True
+            elif isinstance(raw_features, list):
+                slot["features_invalid"] = True
+            else:
+                slot["features"] = None
+                slot["features_present"] = False
+    for key in duplicate_keys:
+        packages.setdefault(key, new_slot())["duplicate"] = True
     return packages
 
 
@@ -198,13 +214,18 @@ def run(before_path, after_path, metadata_path, advisory_path):
                 if not info.get("license"):
                     reasons.append("license missing")
             features = info.get("features")
-            resolve_present = bool(info.get("resolve_present"))
             features_present = bool(info.get("features_present"))
+            if info.get("duplicate"):
+                reasons.append("duplicate name@version in metadata")
             if registry:
-                if not resolve_present:
+                if not info.get("registry_resolve_present"):
                     reasons.append("resolve node missing")
                 elif not features_present:
-                    reasons.append("features missing")
+                    reasons.append(
+                        "features entry is not a string"
+                        if info.get("features_invalid")
+                        else "features missing"
+                    )
             if reasons:
                 failures += 1
             if pkg["name"] in CRYPTO:
@@ -354,6 +375,86 @@ def self_test():
         expect(
             rc == 1 and any("features missing" in item["reasons"] for item in result["entries"]),
             "non-list features fails",
+        )
+
+        # L-5: every features element must be a string.
+        mixed_features_meta = _metadata(
+            [
+                {"name": "a", "version": "1.1.0", "license": "MIT", "source": "registry+x", "features": [1, None]},
+                {"name": "newcrate", "version": "2.0.0", "license": "Apache-2.0", "source": "registry+x", "features": []},
+                {"name": "local", "version": "0.1.0", "license": "MIT", "source": None, "features": []},
+            ]
+        )
+        mixed_features_p = write("meta-mixed-features.json", json.dumps(mixed_features_meta))
+        result, rc = run(before_p, after_p, mixed_features_p, adv_p)
+        expect(
+            rc == 1
+            and any("features entry is not a string" in item["reasons"] for item in result["entries"]),
+            "non-string features elements fail",
+        )
+
+        # L-6: duplicate name@version nodes and packages fail. A registry
+        # package needs a registry+ resolve node, not a path node.
+        common_meta = {
+            "packages": [
+                {"name": "newcrate", "version": "2.0.0", "license": "Apache-2.0", "source": "registry+x"},
+                {"name": "local", "version": "0.1.0", "license": "MIT", "source": None},
+            ],
+            "resolve": {"nodes": [
+                {"id": "registry+https://example/#newcrate@2.0.0", "features": []},
+                {"id": "path+file:///repo#local@0.1.0", "features": []},
+            ]},
+        }
+        duplicate_node_meta = {
+            "packages": [
+                {"name": "a", "version": "1.1.0", "license": "MIT", "source": "registry+x"},
+            ] + common_meta["packages"],
+            "resolve": {"nodes": [
+                {"id": "registry+https://example/#a@1.1.0", "features": ["std"]},
+                {"id": "registry+https://example/#a@1.1.0", "features": []},
+            ] + common_meta["resolve"]["nodes"]},
+        }
+        duplicate_node_p = write("meta-duplicate-node.json", json.dumps(duplicate_node_meta))
+        result, rc = run(before_p, after_p, duplicate_node_p, adv_p)
+        expect(
+            rc == 1
+            and any("duplicate name@version in metadata" in item["reasons"] for item in result["entries"]),
+            "duplicate resolve nodes fail",
+        )
+        path_only_node_meta = {
+            "packages": [
+                {"name": "a", "version": "1.1.0", "license": "MIT", "source": "registry+x"},
+            ] + common_meta["packages"],
+            "resolve": {"nodes": [
+                {"id": "path+file:///repo#a@1.1.0", "features": ["std"]},
+            ] + common_meta["resolve"]["nodes"]},
+        }
+        path_only_node_p = write("meta-path-node.json", json.dumps(path_only_node_meta))
+        result, rc = run(before_p, after_p, path_only_node_p, adv_p)
+        expect(
+            rc == 1
+            and any("resolve node missing" in item["reasons"] for item in result["entries"]),
+            "a registry package is not filled by a path resolve node",
+        )
+        duplicate_package_meta = {
+            "packages": [
+                {"name": "a", "version": "1.1.0", "license": "MIT", "source": "registry+x"},
+                {"name": "a", "version": "1.1.0", "license": "MIT", "source": "path+file:///repo"},
+                {"name": "newcrate", "version": "2.0.0", "license": "Apache-2.0", "source": "registry+x"},
+                {"name": "local", "version": "0.1.0", "license": "MIT", "source": None},
+            ],
+            "resolve": {"nodes": [
+                {"id": "registry+https://example/#a@1.1.0", "features": ["std"]},
+                {"id": "registry+https://example/#newcrate@2.0.0", "features": []},
+                {"id": "path+file:///repo#local@0.1.0", "features": []},
+            ]},
+        }
+        duplicate_package_p = write("meta-duplicate-package.json", json.dumps(duplicate_package_meta))
+        result, rc = run(before_p, after_p, duplicate_package_p, adv_p)
+        expect(
+            rc == 1
+            and any("duplicate name@version in metadata" in item["reasons"] for item in result["entries"]),
+            "duplicate package entries fail",
         )
 
         cookie_before = write(
