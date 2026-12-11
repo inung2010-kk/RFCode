@@ -212,9 +212,13 @@ def run(before_path, after_path, metadata_path, advisory_path):
             key = _key(pkg["name"], pkg["version"])
             info = meta.get(key, {})
             reasons = []
-            source = pkg.get("source") or info.get("source") or ""
+            lock_source = pkg.get("source")
+            meta_source = info.get("source")
+            source = lock_source or meta_source or ""
             registry = source.startswith(("registry+", "sparse+"))
             unsupported = bool(source) and not registry and not source.startswith("path+")
+            if lock_source and meta_source and lock_source != meta_source:
+                reasons.append("lock source does not match metadata source")
             if unsupported:
                 reasons.append("unsupported non-registry source")
             if registry:
@@ -533,6 +537,45 @@ def self_test():
             rc == 1
             and any("unsupported non-registry source" in item["reasons"] for item in result["entries"]),
             "git source fails closed",
+        )
+
+        # L-2 r14: a sparse+ package source must match the resolve node id.
+        sparse_after_one = _lock(
+            after
+            + [{"name": "sp", "version": "5.0.0", "source": "sparse+https://one.example/index", "checksum": "s"}]
+        )
+        sparse_one_p = write("sparse-one.lock", sparse_after_one)
+        sparse_resolve_mismatch = {
+            "packages": meta["packages"] + [
+                {"name": "sp", "version": "5.0.0", "license": "MIT", "source": "sparse+https://one.example/index"},
+            ],
+            "resolve": {"nodes": meta["resolve"]["nodes"] + [
+                {"id": "sparse+https://two.example/index#sp@5.0.0", "features": []},
+            ]},
+        }
+        sparse_resolve_p = write("meta-sparse-resolve.json", json.dumps(sparse_resolve_mismatch))
+        result, rc = run(before_p, sparse_one_p, sparse_resolve_p, adv_p)
+        expect(
+            rc == 1
+            and any("registry source does not match resolve node" in item["reasons"] for item in result["entries"]),
+            "sparse package source must match its resolve node",
+        )
+
+        # L-1 r14: the Cargo.lock source must match the metadata package source.
+        sparse_lock_meta_mismatch = {
+            "packages": meta["packages"] + [
+                {"name": "sp", "version": "5.0.0", "license": "MIT", "source": "sparse+https://two.example/index"},
+            ],
+            "resolve": {"nodes": meta["resolve"]["nodes"] + [
+                {"id": "sparse+https://two.example/index#sp@5.0.0", "features": []},
+            ]},
+        }
+        sparse_lock_p = write("meta-sparse-lock.json", json.dumps(sparse_lock_meta_mismatch))
+        result, rc = run(before_p, sparse_one_p, sparse_lock_p, adv_p)
+        expect(
+            rc == 1
+            and any("lock source does not match metadata source" in item["reasons"] for item in result["entries"]),
+            "lock source must match metadata source",
         )
 
         cookie_before = write(

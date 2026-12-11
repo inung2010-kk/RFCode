@@ -47,6 +47,10 @@ EXPLICIT_KEY = re.compile(r"^\s*(?:-\s+)*\?(?:\s|$)")
 YAML_QUOTED_KEY = re.compile(
     r"^\s*(?:-\s+)*(\"(?:[^\"\\]|\\.)*\"|'(?:[^']|'')*')\s*:"
 )
+FLOW_STEP_START = re.compile(r"^\s*(?:-\s+)+([\[{])")
+FLOW_KEY_START = re.compile(
+    r"^\s*(?:-\s+)*(?:\"([^\"]+)\"|'([^']+)'|([A-Za-z0-9_.-]+))\s*:\s*([\[{])"
+)
 CI_DIR_NAMES = (".github", ".circleci", ".buildkite", ".husky", ".devcontainer", ".gitlab")
 
 
@@ -672,6 +676,67 @@ def _yaml_quoted_key_problem(lines):
     return None, None
 
 
+def _flow_depth_after(raw):
+    """Return the flow-collection nesting depth after a YAML line."""
+    depth = 0
+    quote = None
+    escape = False
+    for position, ch in enumerate(raw):
+        if quote == '"':
+            if escape:
+                escape = False
+            elif ch == "\\":
+                escape = True
+            elif ch == '"':
+                quote = None
+            continue
+        if quote == "'":
+            if ch == "'":
+                quote = None
+            continue
+        if ch in "\"'":
+            quote = ch
+            continue
+        if ch == "#" and (position == 0 or raw[position - 1].isspace()):
+            break
+        if ch in "[{":
+            depth += 1
+        elif ch in "]}":
+            depth = max(0, depth - 1)
+    return depth
+
+
+def _yaml_flow_collection_problem(lines):
+    """Return (line, reason) for an executable or multi-line flow collection.
+
+    One-line flow values in harmless places (``branches: [main]``,
+    ``os: [ubuntu-latest]``) are allowed. A flow collection that starts at a
+    step, at a ``steps``/``jobs``/``runs`` value, or that spans more than one
+    line cannot provide evidence.
+    """
+    content = _yaml_block_content(lines)
+    depth = 0
+    for index, raw in enumerate(lines):
+        if content[index]:
+            continue
+        if depth > 0:
+            depth = _flow_depth_after(raw)
+            continue
+        step_match = FLOW_STEP_START.match(raw)
+        key_match = FLOW_KEY_START.match(raw)
+        if not step_match and not key_match:
+            continue
+        key = None
+        if key_match:
+            key = key_match.group(1) or key_match.group(2) or key_match.group(3)
+        if step_match or key in ("steps", "jobs", "runs"):
+            return index + 1, "flow collection in a step or steps/jobs/runs position"
+        depth = _flow_depth_after(raw)
+        if depth > 0:
+            return index + 1, "multi-line YAML flow collection is not allowed"
+    return None, None
+
+
 def _yaml_document_problem(text):
     lines = text.split("\n")
     content = _yaml_block_content(lines)
@@ -944,13 +1009,15 @@ def _install_evidence(repo_root):
     indented than the run key. Every other npm or ignore-scripts line is a
     finding. A step or defaults.run.shell value other than exactly ``bash`` is
     a finding. jobs must be a top-level workflow mapping; runs is accepted only
-    in action.yml/action.yaml. Any explicit YAML key (``? key``) is a finding.
-    YAML anchors, aliases and tags fail the whole file, as do CR, non-ASCII
-    whitespace, control characters and the fixed Cf/Co/Cn tables. Word
-    detection is case-insensitive; the allowed lines themselves are lowercase
-    only. CI folder names compare case-insensitively. A symlink that is itself
-    a scanned path or reaches a candidate file fails; unrelated dangling links
-    and loops are ignored.
+    in action.yml/action.yaml. Any explicit YAML key (``? key``) is a finding,
+    as is a flow collection that is a step, a steps/jobs/runs value, or spans
+    multiple lines. YAML anchors, aliases and tags fail the whole file, as do
+    CR, non-ASCII whitespace, control characters and the fixed Cf/Co/Cn tables.
+    Word detection is case-insensitive; the allowed lines themselves are
+    lowercase only. CI folder names compare case-insensitively for scanning;
+    positive evidence requires the exact canonical root `.github`/`.husky`
+    names. A symlink that is itself a scanned path or reaches a candidate file
+    fails; unrelated dangling links and loops are ignored.
     """
     root = Path(repo_root)
     evidence, forbidden = [], []
@@ -970,11 +1037,11 @@ def _install_evidence(repo_root):
     def evidence_allowed_for(path, yaml_mode):
         parts = path.relative_to(root).parts
         if yaml_mode:
-            return any(part == ".github" for part in parts) or path.name in (
+            return (bool(parts) and parts[0] == ".github") or path.name in (
                 "action.yml",
                 "action.yaml",
             )
-        if any(part == ".husky" for part in parts) or path in shebang_paths:
+        if (bool(parts) and parts[0] == ".husky") or path in shebang_paths:
             return True
         lower = path.name.casefold()
         if lower.endswith((".sh", ".bash", ".zsh", ".mk", ".ps1", ".fish")):
@@ -1341,6 +1408,12 @@ def _install_evidence(repo_root):
             if quoted_line is not None:
                 forbidden.append(
                     _finding(path, root, quoted_line, quoted_reason, text.split("\n")[quoted_line - 1])
+                )
+                continue
+            flow_line, flow_reason = _yaml_flow_collection_problem(text.split("\n"))
+            if flow_line is not None:
+                forbidden.append(
+                    _finding(path, root, flow_line, flow_reason, text.split("\n")[flow_line - 1])
                 )
                 continue
             duplicate_line, duplicate_key = _yaml_duplicate_key(text.split("\n"))
@@ -2205,6 +2278,83 @@ def self_test():
             },
             "FAIL",
             "nested sequence explicit key fails",
+        )
+
+        # M-1 r14: executable and multi-line flow collections cannot provide
+        # evidence, even when the exact install line is on its own line.
+        flow_cases = (
+            (
+                "multi-line flow step with escaped shell",
+                "jobs:\n  b:\n    runs-on: x\n    steps:\n      - {\n        run: npm ci --ignore-scripts\n        , \"sh\\x65ll\": \"sh {0}\" }\n",
+            ),
+            (
+                "multi-line flow step with plain shell",
+                "jobs:\n  b:\n    runs-on: x\n    steps:\n      - {\n        run: npm ci --ignore-scripts\n        , shell: \"sh {0}\" }\n",
+            ),
+            (
+                "multi-line flow step with if false",
+                "jobs:\n  b:\n    runs-on: x\n    steps:\n      - {\n        run: npm ci --ignore-scripts\n        , if: false }\n",
+            ),
+            (
+                "multi-line flow step with base64 shell",
+                "jobs:\n  b:\n    runs-on: x\n    steps:\n      - {\n        run: npm ci --ignore-scripts\n        , shell: \"bash -c 'eval $(echo bnBtIGluc3RhbGwK | base64 -d)' {0}\" }\n",
+            ),
+            (
+                "multi-line flow step with a comment",
+                "jobs:\n  b:\n    runs-on: x\n    steps:\n      - { # x\n        run: npm ci --ignore-scripts\n        , if: false }\n",
+            ),
+            (
+                "job flow mapping",
+                "jobs:\n  b: {\n    runs-on: x,\n    steps:\n      - run: npm ci --ignore-scripts\n      }\n",
+            ),
+            (
+                "steps flow sequence",
+                "jobs:\n  b:\n    runs-on: x\n    steps: [ {\n        run: npm ci --ignore-scripts\n        } ]\n",
+            ),
+        )
+        for label, content in flow_cases:
+            found = evidence_fixture({".github/workflows/ci.yml": content})
+            expect(
+                found["status"] == "FAIL"
+                and not found["evidence"]
+                and any("flow collection" in item["reason"] for item in found["forbidden"]),
+                "flow collection fails without evidence: " + label,
+            )
+        found = evidence_fixture(
+            {
+                "action.yml": (
+                    "runs:\n  using: composite\n  steps:\n    - {\n"
+                    "      run: npm ci --ignore-scripts\n      , shell: \"sh {0}\" }\n"
+                )
+            }
+        )
+        expect(
+            found["status"] == "FAIL"
+            and not found["evidence"]
+            and any("flow collection" in item["reason"] for item in found["forbidden"]),
+            "action flow collection fails without evidence",
+        )
+        expect_evidence(
+            {
+                ".github/workflows/ci.yml": (
+                    "on:\n  push:\n    branches: [main]\n"
+                    "jobs:\n  b:\n    strategy:\n      matrix:\n"
+                    "        os: [ubuntu-latest, macos-latest]\n"
+                    "    steps:\n      - run: npm ci --ignore-scripts\n"
+                )
+            },
+            "PASS",
+            "one-line flow values in harmless positions are allowed",
+        )
+        expect_evidence(
+            {"sub/.github/workflows/ci.yml": inline},
+            "MISSING",
+            "a nested .github folder is scanned but not positive evidence",
+        )
+        expect_evidence(
+            {"sub/.husky/pre-commit": "npm ci --ignore-scripts\n"},
+            "MISSING",
+            "a nested .husky folder is scanned but not positive evidence",
         )
 
         # M-2: a compact step's own if: is not the job if, but a job-level

@@ -81,6 +81,11 @@ general YAML parser. Install evidence is an exact-line allowlist:
   top-level `runs:` key (indent 0). A `steps:` under `env:`, `with:`, `matrix:`,
   a nested `jobs:` or a workflow `runs:` is not a step list and cannot provide
   evidence.
+- A flow collection (`{ ... }` or `[ ... ]`) that is a step, a `steps`, `jobs`
+  or `runs` value, or that spans more than one line is `FAIL` and cannot
+  provide evidence. This includes the multi-line `- {` / exact install line /
+  `, shell: ... }` form. One-line flow values in harmless positions such as
+  `branches: [main]` or `os: [ubuntu-latest, macos-latest]` are allowed.
 - A file with more than one YAML document, a `...` document end, or a duplicate
   mapping key is `FAIL`. A single leading `---` is allowed. A `---` line inside
   a block scalar (`run: |`, `run: >`, or another block header) is block content,
@@ -160,7 +165,10 @@ fails when the link itself is a scanned path (for example a `.github`, `.husky`
 or `.devcontainer` folder name, even if its target is empty), when any
 component of a scanned path is a link, or when a candidate file is reachable
 through a linked folder. Unrelated links are ignored; a dangling link or a link
-loop that does not reach a candidate file is ignored. Only the `.github` YAML,
+loop that does not reach a candidate file is ignored. Only a repository-root
+`.github` (the first path component) or `.husky` can provide positive evidence;
+a nested `sub/.github` or `sub/.husky` is still scanned but is `MISSING`, not
+evidence. Only the `.github` YAML,
 `action.yml` or `action.yaml`, shell, Makefile/justfile and package.json forms
 above can provide positive evidence; other CI files are scan-only and cannot
 satisfy `--require-install-evidence`.
@@ -193,8 +201,9 @@ Added/changed registry crates must have a checksum, license, a `registry+` or
 `sparse+` resolve node whose registry source equals the package `source`, and a
 present `features` key whose elements are all strings. An empty `features`
 array is valid. A missing `features` key, a non-list `features` value, a list
-with a non-string element, a missing registry resolve node, or a registry source
-that does not match the node id is `FAIL`; the cases are reported separately. A
+with a non-string element, a missing registry resolve node, a registry source
+that does not match the node id, or a `Cargo.lock` source that does not match
+the metadata package source is `FAIL`; the cases are reported separately. A
 registry package is never filled from a `path+` node. A `sparse+` source is
 treated as a registry and gets the same checksum, advisory, feature and source
 checks. A `path+` or missing source is a local package and needs a license but

@@ -749,14 +749,14 @@ MUTATIONS = [
     (
         ".github evidence casefold restored",
         HERE / "g5_npm_lock_check.py",
+        '''            return (bool(parts) and parts[0] == ".github") or path.name in (''',
         '''            return any(part == ".github" for part in parts) or path.name in (''',
-        '''            return any(part.casefold() == ".github" for part in parts) or path.name in (''',
     ),
     (
         ".husky evidence casefold restored",
         HERE / "g5_npm_lock_check.py",
+        '''        if (bool(parts) and parts[0] == ".husky") or path in shebang_paths:''',
         '''        if any(part == ".husky" for part in parts) or path in shebang_paths:''',
-        '''        if any(part.casefold() == ".husky" for part in parts) or path in shebang_paths:''',
     ),
     (
         "package.json evidence casefold restored",
@@ -795,6 +795,26 @@ MUTATIONS = [
         HERE / "g5_cargo_lock_diff.py",
         '''        if ident.startswith(("registry+", "sparse+")):''',
         '''        if ident.startswith("registry+"):''',
+    ),
+    (
+        "flow collection check removed",
+        HERE / "g5_npm_lock_check.py",
+        '''            if flow_line is not None:''',
+        '''            if False:''',
+    ),
+    (
+        "cargo lock source comparison removed",
+        HERE / "g5_cargo_lock_diff.py",
+        '''            if lock_source and meta_source and lock_source != meta_source:''',
+        '''            if False:''',
+    ),
+    (
+        "cargo sparse registry helper narrowed",
+        HERE / "g5_cargo_lock_diff.py",
+        '''def _is_registry_source(source):
+    return isinstance(source, str) and source.startswith(("registry+", "sparse+"))''',
+        '''def _is_registry_source(source):
+    return isinstance(source, str) and source.startswith("registry+")''',
     ),
 ]
 
