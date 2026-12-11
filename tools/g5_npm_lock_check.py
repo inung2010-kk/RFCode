@@ -43,7 +43,14 @@ YAML_BLOCK_HEADER = re.compile(
     r"^(\s*)(?:-\s+)?(?:\"([^\"]+)\"|'([^']+)'|([A-Za-z0-9_.-]+))\s*:\s*([>|&*!].*)$"
 )
 EXPLICIT_IF = re.compile(r"^\s*(?:-\s+)?\?\s*if\b")
+EXPLICIT_KEY = re.compile(r"^\s*(?:-\s+)?\?(?:\s|$)")
 CI_DIR_NAMES = (".github", ".circleci", ".buildkite", ".husky", ".devcontainer", ".gitlab")
+
+
+def _is_ci_dir_part(part):
+    """True for a CI folder name, compared case-insensitively."""
+    folded = part.casefold()
+    return any(folded == name for name in CI_DIR_NAMES)
 CI_FILE_NAMES = {
     ".gitlab-ci.yml",
     ".travis.yml",
@@ -506,6 +513,8 @@ def _yaml_block_content(lines):
 
 
 def _previous_key(lines, content, start, max_indent):
+    if start is None or max_indent is None:
+        return None, None, None
     for index in range(start - 1, -1, -1):
         if content[index]:
             continue
@@ -624,6 +633,17 @@ def _steps_block_context(lines, content, index, steps_indent, is_action):
                 if not _shell_line_allowed(raw):
                     job_shell = True
     return True, job_if, job_shell
+
+
+def _yaml_explicit_key(lines):
+    """Return the 1-based line of the first YAML explicit key, else None."""
+    content = _yaml_block_content(lines)
+    for index, raw in enumerate(lines):
+        if content[index]:
+            continue
+        if EXPLICIT_KEY.match(raw):
+            return index + 1
+    return None
 
 
 def _yaml_document_problem(text):
@@ -795,11 +815,11 @@ def _has_shebang(path):
 
 
 def _candidate_name_parts(name, rel_parts, real_path):
-    lower = name.lower()
-    if any(part in CI_DIR_NAMES for part in rel_parts):
+    lower = name.casefold()
+    if any(_is_ci_dir_part(part) for part in rel_parts):
         return True
     if (
-        name == "package.json"
+        lower == "package.json"
         or lower in ("makefile", "gnumakefile", ".pre-commit-config.yaml", "action.yml", "action.yaml")
         or lower.startswith("makefile.")
         or (lower.startswith("compose") and lower.endswith((".yml", ".yaml")))
@@ -857,7 +877,7 @@ def _symlink_target_has_candidate(path, root, prefix_parts=()):
             child = current / name
             if child.is_symlink():
                 child_virtual = virtual + (name,)
-                if any(part in CI_DIR_NAMES for part in child_virtual) or _symlink_target_has_candidate(
+                if any(_is_ci_dir_part(part) for part in child_virtual) or _symlink_target_has_candidate(
                     child, root, child_virtual
                 ):
                     return True
@@ -898,43 +918,46 @@ def _install_evidence(repo_root):
     indented than the run key. Every other npm or ignore-scripts line is a
     finding. A step or defaults.run.shell value other than exactly ``bash`` is
     a finding. jobs must be a top-level workflow mapping; runs is accepted only
-    in action.yml/action.yaml. YAML anchors, aliases and tags fail the whole
-    file, as do CR, non-ASCII whitespace, control characters and the fixed
-    Cf/Co/Cn tables. Word detection is case-insensitive; the allowed lines
-    themselves are lowercase only. Any symlink on a scanned path fails.
+    in action.yml/action.yaml. Any explicit YAML key (``? key``) is a finding.
+    YAML anchors, aliases and tags fail the whole file, as do CR, non-ASCII
+    whitespace, control characters and the fixed Cf/Co/Cn tables. Word
+    detection is case-insensitive; the allowed lines themselves are lowercase
+    only. CI folder names compare case-insensitively. A symlink that is itself
+    a scanned path or reaches a candidate file fails; unrelated dangling links
+    and loops are ignored.
     """
     root = Path(repo_root)
     evidence, forbidden = [], []
     shebang_paths = set()
 
     def yaml_mode_for(path):
-        lower = path.name.lower()
+        lower = path.name.casefold()
         if not lower.endswith((".yml", ".yaml")):
             return False
         parts = path.relative_to(root).parts[:-1]
         return (
-            any(part in CI_DIR_NAMES for part in parts)
+            any(_is_ci_dir_part(part) for part in parts)
             or lower in CI_FILE_NAMES
             or lower in ("action.yml", "action.yaml")
         )
 
     def evidence_allowed_for(path, yaml_mode):
+        parts = path.relative_to(root).parts
         if yaml_mode:
-            return ".github" in path.relative_to(root).parts or path.name.lower() in (
+            return any(part.casefold() == ".github" for part in parts) or path.name.casefold() in (
                 "action.yml",
                 "action.yaml",
             )
-        parts = path.relative_to(root).parts
-        if ".husky" in parts or path in shebang_paths:
+        if any(part.casefold() == ".husky" for part in parts) or path in shebang_paths:
             return True
-        lower = path.name.lower()
+        lower = path.name.casefold()
         if lower.endswith((".sh", ".bash", ".zsh", ".mk", ".ps1", ".fish")):
             return True
         if lower in ("makefile", "gnumakefile") or lower.startswith("makefile."):
             return True
         if lower in ("justfile", ".justfile") or lower.startswith("taskfile."):
             return True
-        if path.name == "package.json":
+        if lower == "package.json":
             return True
         return lower in (
             ".bashrc",
@@ -949,7 +972,7 @@ def _install_evidence(repo_root):
     def scan_lines(path, text, script=None, yaml_mode=False, evidence_allowed=True):
         lines = text.split("\n")
         if yaml_mode:
-            is_action = path.name.lower() in ("action.yml", "action.yaml")
+            is_action = path.name.casefold() in ("action.yml", "action.yaml")
             layout, step_if, step_invalid, step_job_if, step_job_shell = _yaml_step_layout(
                 lines, is_action=is_action
             )
@@ -1240,7 +1263,7 @@ def _install_evidence(repo_root):
             path = current / name
             if path.is_symlink():
                 rel_parts = path.relative_to(root).parts
-                if any(part in CI_DIR_NAMES for part in rel_parts) or _symlink_target_has_candidate(
+                if any(_is_ci_dir_part(part) for part in rel_parts) or _symlink_target_has_candidate(
                     path, root, rel_parts
                 ):
                     forbidden.append(_finding(path, root, 1, "symbolic link reaches a scanned file"))
@@ -1282,6 +1305,12 @@ def _install_evidence(repo_root):
             if document_problem:
                 forbidden.append(_finding(path, root, 1, document_problem))
                 continue
+            explicit_line = _yaml_explicit_key(text.split("\n"))
+            if explicit_line is not None:
+                forbidden.append(
+                    _finding(path, root, explicit_line, "YAML explicit key is not allowed", text.split("\n")[explicit_line - 1])
+                )
+                continue
             duplicate_line, duplicate_key = _yaml_duplicate_key(text.split("\n"))
             if duplicate_line is not None:
                 forbidden.append(
@@ -1294,7 +1323,7 @@ def _install_evidence(repo_root):
                 forbidden.append(_finding(path, root, line, "YAML anchor, alias or tag is not allowed", character=ch))
                 continue
         allowed = evidence_allowed_for(path, yaml_mode)
-        if path.name == "package.json":
+        if path.name.casefold() == "package.json":
             try:
                 body = json.loads(text)
             except json.JSONDecodeError:
@@ -2049,6 +2078,39 @@ def self_test():
         )
         expect(found["status"] == "FAIL" and not found["evidence"], "jobs in an action file are not evidence")
 
+        # M-1 / L-1: every YAML explicit key is a structured FAIL, regardless
+        # of the key name, including top-level "? jobs" (no crash).
+        explicit_cases = (
+            (
+                "step ? shell",
+                "jobs:\n  b:\n    steps:\n      - run: npm ci --ignore-scripts\n        ? shell\n        : sh\n",
+            ),
+            (
+                "workflow ? defaults",
+                "? defaults\n: run:\n    shell: sh\njobs:\n  b:\n    steps:\n      - run: npm ci --ignore-scripts\n",
+            ),
+            (
+                "job ? defaults",
+                "jobs:\n  b:\n    ? defaults\n    : run:\n        shell: sh\n    steps:\n      - run: npm ci --ignore-scripts\n",
+            ),
+            (
+                "compact - ? shell",
+                "jobs:\n  b:\n    steps:\n      - ? shell\n        : sh\n        run: npm ci --ignore-scripts\n",
+            ),
+            (
+                "top-level ? jobs",
+                "? jobs\n: b:\n    runs-on: x\n    steps:\n      - run: npm ci --ignore-scripts\n",
+            ),
+        )
+        for label, content in explicit_cases:
+            found = evidence_fixture({".github/workflows/ci.yml": content})
+            expect(
+                found["status"] == "FAIL"
+                and not found["evidence"]
+                and any("explicit key" in item["reason"] for item in found["forbidden"]),
+                "explicit YAML key fails structurally: " + label,
+            )
+
         # M-2: a compact step's own if: is not the job if, but a job-level
         # if: at the same indentation (without the list dash) still fails.
         expect_evidence(
@@ -2196,6 +2258,12 @@ def self_test():
         for label, content, status in boundary_cases:
             expect_evidence({".github/workflows/ci.yml": content}, status, "inline boundary: " + label)
 
+        # L-1 guard: a missing start position must not raise.
+        expect(
+            _previous_key(["jobs:\n"], [False], None, None) == (None, None, None),
+            "previous key lookup with no start position is safe",
+        )
+
         # L-2: expanded names, shebang scripts and symlinks.
         scope_more_fail = (
             ("Containerfile", {"Containerfile": "FROM node:24\nRUN npm install\n"}),
@@ -2303,6 +2371,43 @@ def self_test():
         expect(
             found["status"] == "FAIL" and any("symbolic link" in item["reason"] for item in found["forbidden"]),
             "a link to a tree containing a CI folder fails",
+        )
+
+        # H-1 case variants: CI folder names are matched case-insensitively,
+        # both as real directories and as symbolic links.
+        for case_index, ci_name in enumerate((".HUSKY", ".Husky", ".DevContainer", ".GitHub", ".GitLab")):
+            real_root = root / ("real-case-%02d" % case_index)
+            (real_root / ci_name).mkdir(parents=True)
+            (real_root / ci_name / "pre-commit").write_text("npm install\n", encoding="utf-8")
+            found = _install_evidence(real_root)
+            expect(found["status"] == "FAIL", "case-variant real CI folder fails: " + ci_name)
+            link_root = root / ("link-case-%02d" % case_index)
+            link_root.mkdir()
+            target = link_root / "hooks"
+            target.mkdir()
+            (target / "pre-commit").write_text("npm install\n", encoding="utf-8")
+            os.symlink(target, link_root / ci_name)
+            found = _install_evidence(link_root)
+            expect(found["status"] == "FAIL", "case-variant CI folder link fails: " + ci_name)
+        expect_evidence(
+            {".GitHub/workflows/ci.yml": inline},
+            "PASS",
+            "case-variant .GitHub YAML exact line is evidence",
+        )
+        expect_evidence(
+            {".HUSKY/pre-commit": "npm ci --ignore-scripts\n"},
+            "PASS",
+            "case-variant .HUSKY hook exact line is evidence",
+        )
+        expect_evidence(
+            {"Package.JSON": json.dumps({"scripts": {"ci": "npm ci --ignore-scripts"}})},
+            "PASS",
+            "package.json name comparison is case-insensitive",
+        )
+        expect_evidence(
+            {"Package.JSON": json.dumps({"scripts": {"postinstall": "npm install"}})},
+            "FAIL",
+            "case-variant package.json npm line fails",
         )
 
         # L-4: Cf format characters and a BOM at the file start.

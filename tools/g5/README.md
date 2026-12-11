@@ -61,15 +61,17 @@ general YAML parser. Install evidence is an exact-line allowlist:
   under `matrix:`, `with:`, `env:` or another non-job mapping is not a steps
   list and cannot provide evidence.
 - An `if:` condition on the step or on its job is `FAIL`, even when the
-  condition is expected to be true. The explicit key form `? if` is also
-  `FAIL`. In a compact `steps:` list, a `- if:` on a different step is that
-  step's own condition, not the job `if:`; a job-level `if:` without the list
-  dash still fails. A step `shell:` value other than exactly `bash`, a job
-  `defaults.run.shell` value other than exactly `bash`, and a workflow-level
-  `defaults.run.shell` value other than exactly `bash` are `FAIL`. `shell:
-  bash` matches GitHub's default shell and is accepted, including in composite
-  actions. `shell: sh`, `shell: bash {0}`, `shell: "bash"`, `shell:` with no
-  value and every other value fail closed.
+  condition is expected to be true. An explicit YAML key (`? key`) anywhere in
+  a workflow or action file is `FAIL`, regardless of the key name: `? if`,
+  `? shell`, `? defaults`, `? jobs`, `? run` and the compact `- ? shell` form
+  are all findings. In a compact `steps:` list, a `- if:` on a different step
+  is that step's own condition, not the job `if:`; a job-level `if:` without
+  the list dash still fails. A step `shell:` value other than exactly `bash`,
+  a job `defaults.run.shell` value other than exactly `bash`, and a
+  workflow-level `defaults.run.shell` value other than exactly `bash` are
+  `FAIL`. `shell: bash` matches GitHub's default shell and is accepted,
+  including in composite actions. `shell: sh`, `shell: bash {0}`, `shell:
+  "bash"`, `shell:` with no value and every other value fail closed.
 - `steps:` is a job's step list only under a top-level `jobs:` mapping
   (indent 0). In `action.yml` or `action.yaml`, it is a step list only under a
   top-level `runs:` key (indent 0). A `steps:` under `env:`, `with:`, `matrix:`,
@@ -143,20 +145,24 @@ every `package.json` outside generated directories; every `*.sh`, `*.bash`,
 `.lefthook*.yml`, `.lefthook*.yaml`, `.lefthook*.json` and `.lefthook*.toml`;
 and extensionless files whose first two bytes are `#!`. Generated directories
 (`.git`, `node_modules`, `target`, `dist`, `build`, `.venv`, `venv`) are not
-scanned. Symbolic links are not followed. A link fails when the link itself is
-a scanned file or path, when any component of a scanned path is a link (for
-example a `.github`, `.husky` or `.devcontainer` folder whose name is a link),
-or when a scanned file is reachable through a linked folder. Unrelated
-documentation and build links are ignored. Only the `.github` YAML, `action.yml`
-or `action.yaml`, shell, Makefile/justfile and package.json forms above can
-provide positive evidence; other CI files are scan-only and cannot satisfy
-`--require-install-evidence`.
+scanned. CI folder and file names are matched case-insensitively, so `.HUSKY`,
+`.Husky`, `.DevContainer` and `.GitHub` are scanned exactly like their lowercase
+forms. Symbolic links are not followed. A link fails when the link itself is a
+scanned path (for example a `.github`, `.husky` or `.devcontainer` folder name,
+even if its target is empty), when any component of a scanned path is a link,
+or when a candidate file is reachable through a linked folder. Unrelated links
+are ignored; a dangling link or a link loop that does not reach a candidate file
+is ignored. Only the `.github` YAML, `action.yml` or `action.yaml`, shell,
+Makefile/justfile and package.json forms above can provide positive evidence;
+other CI files are scan-only and cannot satisfy `--require-install-evidence`.
 
 Documented limits: extensionless files without a `#!` line, and `.sh` or
 package.json files under `build/` or `dist/`, are not scanned; package.json
 fields other than `scripts` are not judged for npm lines (but the whole file
 still gets the hidden-character check); duplicate keys inside a flow mapping
-(`{a: 1, a: 2}`) are not detected; `.gitlab-ci.yml` include targets outside
+(`{a: 1, a: 2}`) are not detected; an explicit key inside a flow mapping
+(`{? key: value}`) is not parsed, though a flow line with npm is still a
+finding; `.gitlab-ci.yml` include targets outside
 `.gitlab/**` are not followed; indirect execution (writing an npm command to a
 file and running that file later) is not detected; spelling variants
 (`n''pm`, `n\pm`, `${N}pm`, a YAML double-quoted `"n\x70m"`), a backslash
@@ -175,15 +181,16 @@ silently treated as proof. A lifecycle allowlist outside this protected
 and combines the after side with a
 `cargo metadata --filter-platform aarch64-apple-darwin --locked --offline` JSON.
 Added/changed registry crates must have a checksum, license, a `registry+`
-resolve node and a present `features` key whose elements are all strings. An
-empty `features` array is valid. A missing `features` key, a non-list `features`
-value, a list with a non-string element, or a missing registry resolve node is
-`FAIL`; the cases are reported separately. A registry package is never filled
-from a `path+` node. If the same name@version appears more than once among
-metadata packages or resolve nodes, the entry is `FAIL` (`duplicate
-name@version in metadata`). Advisory data is required for a non-empty diff;
-missing data is `INCOMPLETE`. The tool records the crypto-related set separately
-and never calls cargo itself.
+resolve node whose registry source equals the package `source`, and a present
+`features` key whose elements are all strings. An empty `features` array is
+valid. A missing `features` key, a non-list `features` value, a list with a
+non-string element, a missing registry resolve node, or a registry source that
+does not match the node id is `FAIL`; the cases are reported separately. A
+registry package is never filled from a `path+` node. If the same name@version
+appears more than once among metadata packages or resolve nodes, the entry is
+`FAIL` (`duplicate name@version in metadata`). Advisory data is required for a
+non-empty diff; missing data is `INCOMPLETE`. The tool records the
+crypto-related set separately and never calls cargo itself.
 
 ## G5-PRO-PUBLIC-ZERO v2
 

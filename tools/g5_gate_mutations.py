@@ -256,7 +256,7 @@ MUTATIONS = [
     (
         "package.json scripts not isolated",
         HERE / "g5_npm_lock_check.py",
-        '''        if path.name == "package.json":
+        '''        if path.name.casefold() == "package.json":
             try:''',
         '''        if False:
             try:''',
@@ -395,7 +395,7 @@ MUTATIONS = [
             ch, line, _column = hidden
             forbidden.append(_finding(path, root, line, "hidden or control character", character=ch))
             continue''',
-        '''        hidden = None if path.name == "package.json" else _hidden_character(text)
+        '''        hidden = None if path.name.casefold() == "package.json" else _hidden_character(text)
         if hidden:
             ch, line, _column = hidden
             forbidden.append(_finding(path, root, line, "hidden or control character", character=ch))
@@ -454,7 +454,7 @@ MUTATIONS = [
     (
         ".github only scanned inside CI dirs",
         HERE / "g5_npm_lock_check.py",
-        '''    if any(part in CI_DIR_NAMES for part in rel_parts):
+        '''    if any(_is_ci_dir_part(part) for part in rel_parts):
         return True''',
         '''    if False:
         return True''',
@@ -532,14 +532,14 @@ MUTATIONS = [
         HERE / "g5_npm_lock_check.py",
         '''            if path.is_symlink():
                 rel_parts = path.relative_to(root).parts
-                if any(part in CI_DIR_NAMES for part in rel_parts) or _symlink_target_has_candidate(
+                if any(_is_ci_dir_part(part) for part in rel_parts) or _symlink_target_has_candidate(
                     path, root, rel_parts
                 ):
                     forbidden.append(_finding(path, root, 1, "symbolic link reaches a scanned file"))
                 continue''',
         '''            if False:
                 rel_parts = path.relative_to(root).parts
-                if any(part in CI_DIR_NAMES for part in rel_parts) or _symlink_target_has_candidate(
+                if any(_is_ci_dir_part(part) for part in rel_parts) or _symlink_target_has_candidate(
                     path, root, rel_parts
                 ):
                     forbidden.append(_finding(path, root, 1, "symbolic link reaches a scanned file"))
@@ -579,14 +579,6 @@ MUTATIONS = [
                     job_if = True''',
         '''                if False:
                     job_if = True''',
-    ),
-    (
-        "explicit step if ignored",
-        HERE / "g5_npm_lock_check.py",
-        '''        elif EXPLICIT_IF.match(raw):
-            step_if[step] = True''',
-        '''        elif False:
-            step_if[step] = True''',
     ),
     (
         "matrix steps accepted",
@@ -655,15 +647,15 @@ MUTATIONS = [
     (
         "symlink target not inspected",
         HERE / "g5_npm_lock_check.py",
-        '''                if any(part in CI_DIR_NAMES for part in rel_parts) or _symlink_target_has_candidate(
+        '''                if any(_is_ci_dir_part(part) for part in rel_parts) or _symlink_target_has_candidate(
                     path, root, rel_parts
                 ):''',
-        '''                if any(part in CI_DIR_NAMES for part in rel_parts):''',
+        '''                if any(_is_ci_dir_part(part) for part in rel_parts):''',
     ),
     (
         "unrelated symlinks rejected",
         HERE / "g5_npm_lock_check.py",
-        '''                if any(part in CI_DIR_NAMES for part in rel_parts) or _symlink_target_has_candidate(
+        '''                if any(_is_ci_dir_part(part) for part in rel_parts) or _symlink_target_has_candidate(
                     path, root, rel_parts
                 ):''',
         '''                if True:''',
@@ -725,6 +717,52 @@ MUTATIONS = [
         HERE / "g5_cargo_lock_diff.py",
         '''            if isinstance(raw_features, list) and all(isinstance(value, str) for value in raw_features):''',
         '''            if isinstance(raw_features, list) and True:''',
+    ),
+    (
+        "CI folder casefold removed",
+        HERE / "g5_npm_lock_check.py",
+        '''    folded = part.casefold()''',
+        '''    folded = part''',
+    ),
+    (
+        "explicit YAML key check removed",
+        HERE / "g5_npm_lock_check.py",
+        '''        if EXPLICIT_KEY.match(raw):
+            return index + 1''',
+        '''        if False:
+            return index + 1''',
+    ),
+    (
+        "previous key guard removed",
+        HERE / "g5_npm_lock_check.py",
+        '''    if start is None or max_indent is None:
+        return None, None, None''',
+        '''    if False:
+        return None, None, None''',
+    ),
+    (
+        "candidate file name casefold removed",
+        HERE / "g5_npm_lock_check.py",
+        '''    lower = name.casefold()''',
+        '''    lower = name''',
+    ),
+    (
+        ".github evidence casefold removed",
+        HERE / "g5_npm_lock_check.py",
+        '''            return any(part.casefold() == ".github" for part in parts) or path.name.casefold() in (''',
+        '''            return any(part == ".github" for part in parts) or path.name.casefold() in (''',
+    ),
+    (
+        ".husky evidence casefold removed",
+        HERE / "g5_npm_lock_check.py",
+        '''        if any(part.casefold() == ".husky" for part in parts) or path in shebang_paths:''',
+        '''        if any(part == ".husky" for part in parts) or path in shebang_paths:''',
+    ),
+    (
+        "cargo registry source match removed",
+        HERE / "g5_cargo_lock_diff.py",
+        '''            if isinstance(source, str) and source.startswith("registry+") and source != node_source:''',
+        '''            if False:''',
     ),
 ]
 

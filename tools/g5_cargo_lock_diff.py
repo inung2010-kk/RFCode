@@ -89,6 +89,8 @@ def metadata_map(metadata):
             "features_invalid": False,
             "resolve_present": False,
             "registry_resolve_present": False,
+            "source_mismatch": False,
+            "node_source": None,
             "duplicate": False,
         }
 
@@ -120,6 +122,11 @@ def metadata_map(metadata):
         slot["resolve_present"] = True
         if ident.startswith("registry+"):
             slot["registry_resolve_present"] = True
+            node_source = ident.rsplit("#", 1)[0]
+            slot["node_source"] = node_source
+            source = slot.get("source")
+            if isinstance(source, str) and source.startswith("registry+") and source != node_source:
+                slot["source_mismatch"] = True
             raw_features = node.get("features")
             if isinstance(raw_features, list) and all(isinstance(value, str) for value in raw_features):
                 slot["features"] = sorted(raw_features)
@@ -217,6 +224,8 @@ def run(before_path, after_path, metadata_path, advisory_path):
             features_present = bool(info.get("features_present"))
             if info.get("duplicate"):
                 reasons.append("duplicate name@version in metadata")
+            if info.get("source_mismatch"):
+                reasons.append("registry source does not match resolve node")
             if registry:
                 if not info.get("registry_resolve_present"):
                     reasons.append("resolve node missing")
@@ -266,7 +275,10 @@ def _lock(packages):
 def _metadata(packages):
     body = {"packages": [], "resolve": {"nodes": []}}
     for pkg in packages:
-        ident = "registry+https://github.com/rust-lang/crates.io-index#%s@%s" % (pkg["name"], pkg["version"])
+        source = pkg.get("source") or "path+file:///repo"
+        if "#" in source:
+            source = source.split("#", 1)[0]
+        ident = "%s#%s@%s" % (source, pkg["name"], pkg["version"])
         body["packages"].append(
             {
                 "name": pkg["name"],
@@ -455,6 +467,24 @@ def self_test():
             rc == 1
             and any("duplicate name@version in metadata" in item["reasons"] for item in result["entries"]),
             "duplicate package entries fail",
+        )
+
+        # L-2: a registry package source must match the registry part of the
+        # resolve node id.
+        mismatched_source_meta = {
+            "packages": [
+                {"name": "a", "version": "1.1.0", "license": "MIT", "source": "registry+https://one.example/index"},
+            ] + common_meta["packages"],
+            "resolve": {"nodes": [
+                {"id": "registry+https://two.example/index#a@1.1.0", "features": ["std"]},
+            ] + common_meta["resolve"]["nodes"]},
+        }
+        mismatched_source_p = write("meta-mismatched-source.json", json.dumps(mismatched_source_meta))
+        result, rc = run(before_p, after_p, mismatched_source_p, adv_p)
+        expect(
+            rc == 1
+            and any("registry source does not match resolve node" in item["reasons"] for item in result["entries"]),
+            "registry source and resolve node source must match",
         )
 
         cookie_before = write(
