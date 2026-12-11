@@ -6,11 +6,17 @@ The fallback preserves message text and the existing composer, and hides optiona
 It does not attest that licensed components were tested.
 
 The public Vite configuration resolves the alias name `@rf/pro` to the RF stub.
-The type-only alias name `@rf/pro-contracts` names `contracts.ts`.
-The licensed builder, private alias configuration and path checks live entirely
-outside this checkout. It reads only `RF_PRIVATE_VENDOR_ROOT` to select existing
-local private sources. No download, registry access, token, or runtime environment
-exposure is supported. A licensed build must fail when its private root is absent.
+There is only one application alias. Contracts are RF-authored and contain no
+supplier types or comments. The default mode ignores private environment values.
+
+The Vite owner calls `rfProBoundary({checkoutRoot, uiRoot, licensed})` from
+`../../build/rf-pro-boundary.mjs`, uses `boundary.entry` for the alias, and installs
+`rfProGuard(boundary, checkoutRoot)` after the other plugins. Licensed mode reads
+only the environment variable `RF_PRIVATE_VENDOR_ROOT`. The existing private root
+contains its own private manifest naming the local entry. This public helper has
+no private source filename or local vendor location. Licensed mode rejects a
+missing root, overlapping paths, or an entry/manifest escaping through symlinks.
+No download, registry access, token or runtime environment exposure is supported.
 
 Private sources, adapters, source manifests, patches, caches, intermediate assets,
 and build output must stay outside the checkout, including ignored directories.
