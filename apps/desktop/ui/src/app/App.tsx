@@ -4,6 +4,7 @@ import type { Commands } from "@/bridge/commands";
 import type { Snapshot } from "@/bridge/dto";
 import { S } from "@/strings";
 import { Conversation, ConversationContent } from "@/vendor/chatcn/ui/conversation";
+import { SendButton } from "@/vendor/chatcn/ui/send-button";
 import { textOf } from "./display";
 import {
   ApprovalCard, ChangesPanel, Composer, ConnectionCard, ControlNote, ItemView, MessageView, NoFolder, TurnStatus,
@@ -56,11 +57,20 @@ function Sidebar({ snapshot, controls, commands }: { snapshot: Snapshot; control
 /**
  * Contract v3.1 replaceRequired: no web command can bring this window back. The only way is the
  * native View > "Recover Display" menu item (or Rust's one automatic replacement); nothing is retried here.
+ * ATLAS L-3: a running turn can still be stopped. rf_turn_stop is a safety command outside the channel
+ * credit, so the same Stop button and the same Commands.stopTurn path stay; hidden with no running turn.
  */
-function RecoverScreen() {
-  return <main className="grid h-full place-content-center gap-2 text-center" role="alert">
-    <p className="font-semibold">{S.recoverTitle}</p>
-    <p className="text-fg-muted">{S.recoverHint}</p>
+function RecoverScreen({ snapshot, commands }: { snapshot: Snapshot | null; commands: Commands }) {
+  const turn = snapshot?.turn ?? null;
+  return <main className="grid h-full place-content-center gap-2 text-center">
+    <div role="alert">
+      <p className="font-semibold">{S.recoverTitle}</p>
+      <p className="text-fg-muted">{S.recoverHint}</p>
+    </div>
+    {turn && <div className="flex justify-center">
+      <SendButton canSend={false} running onStop={() => commands.stopTurn()} />
+    </div>}
+    {turn?.stopping && <p className="text-fg-muted" role="status">{S.stopping}</p>}
   </main>;
 }
 
@@ -84,7 +94,7 @@ export function App({ client, commands }: { client: BridgeClient; commands: Comm
   const announcement = useReplyAnnouncement(snapshot);
   const [panelOpen, setPanelOpen] = React.useState(false);
   const [selectedFile, setSelectedFile] = React.useState<string | null>(null);
-  if (view.channelState === "replaceRequired") return <RecoverScreen />;
+  if (view.channelState === "replaceRequired") return <RecoverScreen snapshot={snapshot} commands={commands} />;
   if (!snapshot) {
     return <main className="grid h-full place-content-center">
       {phase === "unavailable" && <p role="status">{S.ipcTimeout}</p>}

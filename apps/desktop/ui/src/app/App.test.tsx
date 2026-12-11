@@ -360,6 +360,38 @@ describe("contract v3.1 channel states", () => {
     expect(screen.queryByRole("button")).toBeNull();
     expect(transport.commands("rf_ui_resync")).toHaveLength(0);
   });
+  it("ATLAS L-3: replaceRequired with a running turn keeps the same Stop button and rf_turn_stop path", async () => {
+    const running = snapshot({ badge: "running", turn: { handle: "t1", stopping: false } });
+    const { transport } = await mount(running);
+    await act(async () => {
+      transport.attaches[0]!.send(channelMsg("1", "1", { type: "snapshot", snapshot: running }, "replaceRequired"));
+      await flush();
+    });
+    expect(screen.getByRole("alert").textContent).toBe(S.recoverTitle + S.recoverHint);
+    expect(screen.getAllByRole("button").map(b => b.textContent)).toEqual(["Stop"]);
+    fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+    const stops = transport.commands("rf_turn_stop");
+    expect(stops).toHaveLength(1);
+    expect(stops[0]!.request.context.targetHandle).toBe("t1");
+    expect(stops[0]!.request.context.clientActionId).toMatch(/^[^.]+\.safety\.1$/);
+    expect(transport.commands("rf_ui_resync")).toHaveLength(0);
+  });
+  it("ATLAS L-3: replaceRequired shows Stopping… while the turn stops, and no Stop once it ended", async () => {
+    const { transport } = await mount(snapshot());
+    await act(async () => {
+      transport.attaches[0]!.send(channelMsg("1", "1", { type: "snapshot",
+        snapshot: snapshot({ badge: "running", turn: { handle: "t1", stopping: true } }) }, "replaceRequired"));
+      await flush();
+    });
+    expect(screen.getByText(S.stopping).getAttribute("role")).toBe("status");
+    await act(async () => {
+      transport.attaches[0]!.send(channelMsg("1", "2", { type: "snapshot", snapshot: snapshot({ badge: null, turn: null }) }));
+      await flush();
+    });
+    expect(screen.getByRole("alert")).toBeTruthy();
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(screen.queryByText(S.stopping)).toBeNull();
+  });
   it("an attach answering replaceRequired shows the recovery screen, not the timeout text", async () => {
     const transport = new FakeTransport();
     const client = new BridgeClient(transport, new FakeClock());
