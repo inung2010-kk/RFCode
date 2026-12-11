@@ -134,6 +134,34 @@ fn texts(events: &[Value]) -> String {
 }
 
 #[test]
+fn capabilities_report_the_synthetic_fixture_policy() {
+    let mut p = Proc::new("caps");
+    p.init();
+    let caps = p.request("_rf/connection/capabilities", json!({}));
+    let rows = caps["result"]["kinds"].as_array().unwrap();
+    let row = |kind: &str| rows.iter().find(|row| row["kind"] == kind).unwrap();
+    for kind in ["byok", "preset"] {
+        assert_eq!(row(kind)["canLogin"], false, "{kind}");
+        assert_eq!(row(kind)["canChat"], true, "{kind}");
+        assert_eq!(row(kind)["executionPolicy"], "fixture", "{kind}");
+        assert!(row(kind).get("tools").is_none(), "{kind}");
+    }
+    for kind in ["claude_code", "codex_app_server"] {
+        assert_eq!(row(kind)["canChat"], false, "{kind}");
+        assert_eq!(row(kind)["executionPolicy"], "disabled", "{kind}");
+    }
+    // BUG-G4C1-3: the synthetic byok connection is ready, so the app may send.
+    let list = p.request("_rf/listConnections", json!({}));
+    assert_eq!(list["result"]["active"]["state"], "ready");
+    assert_eq!(list["result"]["active"]["kind"], "byok");
+    let bad = p.request("_rf/connection/capabilities", json!({"extra": 1}));
+    assert_eq!(
+        (bad["error"]["code"].as_i64(), bad["error"]["data"]["code"].as_str()),
+        (Some(-32602), Some("invalid_params"))
+    );
+}
+
+#[test]
 fn session_new_is_repeatable_with_strict_cwd_validation() {
     let mut p = Proc::new("session");
     // Before initialize.

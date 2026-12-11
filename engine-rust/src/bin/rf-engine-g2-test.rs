@@ -20,6 +20,8 @@ fn main() {
     use rf_engine::test_provider::TestOpener;
 
     let connections = Connections::with_presets(Box::new(TestOpener), None, None);
+    // BUG-G4C1-3: the app blocks Send unless capabilities say this synthetic connection can chat.
+    connections.use_fixture_capabilities();
     let (status, _, _) = connections.set(Some(json!({
         "kind": "byok",
         "params": {"baseUrl": "https://synthetic.invalid/v1", "model": "g2-synthetic"}

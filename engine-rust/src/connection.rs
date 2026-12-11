@@ -162,12 +162,34 @@ pub struct Connections {
     presets: Option<PathBuf>,
     seq: Cell<u64>,
     active: RefCell<Option<Active>>,
+    /// Debug test-provider binaries may advertise their synthetic policy; compiled out of release.
+    #[cfg(feature = "test-provider")]
+    fixture_policy: Cell<bool>,
 }
 
 /// `~/Library/Application Support/RF Code/engine/connection.json`: kind and params only, never a secret.
 pub fn default_store() -> Option<PathBuf> {
     let home = std::env::var_os("HOME").filter(|h| !h.is_empty())?;
     Some(PathBuf::from(home).join("Library/Application Support/RF Code/engine/connection.json"))
+}
+
+/// G2 test engine policy: the local synthetic connection can chat under `fixture`; login kinds
+/// stay closed. Only compiled with `test-provider`, so release `capabilities` is unchanged.
+#[cfg(feature = "test-provider")]
+fn fixture_capabilities() -> Value {
+    let kinds: Vec<Value> = Kind::ALL
+        .iter()
+        .map(|&kind| {
+            let chat = matches!(kind, Kind::Byok | Kind::Preset);
+            json!({
+                "kind": kind.name(),
+                "canLogin": false,
+                "canChat": chat,
+                "executionPolicy": if chat { "fixture" } else { "disabled" }
+            })
+        })
+        .collect();
+    json!({"version": 1, "kinds": kinds})
 }
 
 /// `(Status, changed, refusal)`: the refusal code is `Some` only when nothing ran. A no-op
@@ -184,7 +206,15 @@ impl Connections {
 
     /// `new` with the presets file given (tests, and an engine that is not in a `.app`).
     pub fn with_presets(opener: Box<dyn Opener>, store: Option<PathBuf>, presets: Option<PathBuf>) -> Rc<Self> {
-        let c = Connections { opener, store, presets, seq: Cell::new(0), active: RefCell::new(None) };
+        let c = Connections {
+            opener,
+            store,
+            presets,
+            seq: Cell::new(0),
+            active: RefCell::new(None),
+            #[cfg(feature = "test-provider")]
+            fixture_policy: Cell::new(false),
+        };
         if let Some((kind, params)) = c.load() {
             if let Ok(o) = c.open_kind(kind) {
                 let state = c.build(&o, &params).map(drop);
@@ -256,6 +286,10 @@ impl Connections {
     /// G4-C1 `_rf/connection/capabilities`: a build/policy snapshot, never a Ready claim.
     /// `executionPolicy` is one of `disabled|fixture|text_only`; no `tools` value is issued.
     pub fn capabilities(&self) -> Value {
+        #[cfg(feature = "test-provider")]
+        if self.fixture_policy.get() {
+            return fixture_capabilities();
+        }
         let kinds: Vec<Value> = Kind::ALL
             .iter()
             .map(|&kind| {
@@ -270,6 +304,13 @@ impl Connections {
             })
             .collect();
         json!({"version": 1, "kinds": kinds})
+    }
+
+    /// Debug `rf-engine-g2-test` only: the synthetic byok connection can chat, under `fixture`.
+    /// Never settable in a release build (the method and field are compiled out).
+    #[cfg(feature = "test-provider")]
+    pub fn use_fixture_capabilities(&self) {
+        self.fixture_policy.set(true);
     }
 
     /// A refused request: nothing ran, the active connection and `seq` are unchanged.
