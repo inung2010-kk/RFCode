@@ -882,6 +882,11 @@ mod tests {
         assert!(server_request(RequestId::Int(1), Some(&unknown)).is_none());
         let dup = r#"{"sessionId":"s","sessionId":"t","rootThreadId":"r","method":"m","params":{}}"#;
         assert!(notification(Some(dup)).is_none());
+        // A repeated key inside `params` (free JSON) is caught too, not silently last-wins.
+        let nested = r#"{"sessionId":"s","rootThreadId":"r","method":"item/fileChange/requestApproval","params":{"threadId":"a","threadId":"b","turnId":"t","itemId":"i"}}"#;
+        assert!(server_request(RequestId::Int(1), Some(nested)).is_none());
+        let nested_note = r#"{"sessionId":"s","rootThreadId":"r","method":"thread/started","params":{"x":1,"x":2}}"#;
+        assert!(notification(Some(nested_note)).is_none());
         let missing = json!({"sessionId": "s", "method": "m", "params": {}}).to_string();
         assert!(notification(Some(&missing)).is_none());
         let control = json!({"sessionId": "s\n", "rootThreadId": "r", "method": "m", "params": {}}).to_string();
