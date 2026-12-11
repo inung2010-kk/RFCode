@@ -772,6 +772,42 @@ fn g4b_fake_workspace_error_code_loses_the_folder_and_stops_the_engine() {
 }
 
 #[test]
+fn g4b1_fake_send_into_a_replaced_folder_loses_it() {
+    // G4B-H2 (app side): the engine re-checks the root at session/prompt and answers with a
+    // workspace code; the app marks the folder lost, stops the engine and blocks Send.
+    for (code, error) in
+        [("workspace_changed", WorkspaceError::Changed), ("workspace_missing", WorkspaceError::Missing)]
+    {
+        let body = RECORDING.replacen(
+            "case \"$line\" in",
+            &format!(
+                r#"case "$line" in
+    *'"method":"session/prompt"'*)
+      id=$(printf '%s' "$line" | /usr/bin/sed -E 's/.*"id":([0-9]+).*/\1/')
+      printf '{{"jsonrpc":"2.0","id":%s,"error":{{"code":-32602,"message":"Invalid params","data":{{"code":"{code}"}}}}}}\n' "$id"
+      ;;"#
+            ),
+            1,
+        );
+        let mut harness = Harness::start(&format!("g4b1-send-{code}"), &body, EngineLimits::default());
+        harness.pump_until(Duration::from_secs(3), idle);
+        harness.send_input(Input::SetDraft("q".into()));
+        assert!(harness.state.can_send(), "block={:?}", harness.state.send_block());
+        harness.send_input(Input::Submit { now_ms: 5 });
+        harness.pump_until(Duration::from_secs(3), |state| matches!(state.phase(), EnginePhase::Failed(_)));
+        assert_eq!(harness.state.phase(), &EnginePhase::Failed(Failure::Workspace(error)));
+        assert_eq!(harness.state.folder().map(|f| &f.status), Some(&FolderStatus::Lost(error)));
+        assert_eq!(harness.state.send_block(), Some(SendBlock::FolderChanged));
+        assert!(harness.state.turn().is_none());
+        harness.send_input(Input::SetDraft("again".into()));
+        assert!(!harness.state.can_send());
+        let methods: Vec<String> =
+            wire(&harness).iter().filter_map(|l| l["method"].as_str().map(str::to_owned)).collect();
+        assert_eq!(methods, ["initialize", "_rf/workspace/open", "session/new", "session/prompt"]);
+    }
+}
+
+#[test]
 fn g4b_fake_unavailable_needs_its_own_rpc_code() {
     let body = |rpc: i64| {
         RECORDING.replacen(

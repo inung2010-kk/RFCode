@@ -124,6 +124,12 @@ impl WorkspaceError {
         }
     }
 
+    /// About the open folder itself, not one path inside it: after it the folder is not the
+    /// chosen one any more (G4B-H2). `path_*` codes only fail the one action.
+    pub fn is_root(self) -> bool {
+        matches!(self, Self::Forbidden | Self::Missing | Self::Changed | Self::NotBound | Self::Unavailable)
+    }
+
     /// The JSON-RPC code this `data.code` must come with: `-32603` for `workspace_unavailable`,
     /// `-32602` for the rest.
     pub fn rpc_code(self) -> i64 {

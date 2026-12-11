@@ -385,6 +385,40 @@ fn g4b1_a_failed_save_before_the_switch_is_written_by_it() {
 }
 
 #[test]
+fn g4b1_send_into_a_replaced_folder_loses_it() {
+    // G4B-H2 (app side): the engine checks the root at Send; its workspace_changed or
+    // workspace_missing answer marks the folder lost and blocks Send.
+    for error in [WorkspaceError::Changed, WorkspaceError::Missing] {
+        let mut state = ready_in(&a(), "s0");
+        let op = ask(&mut state, "q");
+        let out = reply(&mut state, op, Err(ReplyError::Workspace(error)));
+        assert!(out.contains(&Command::ShutdownEngine { generation: Generation(1) }), "{out:?}");
+        assert!(state.turn().is_none());
+        assert_eq!(state.folder().map(|f| &f.status), Some(&FolderStatus::Lost(error)));
+        assert_eq!(state.phase(), &EnginePhase::Failed(Failure::Workspace(error)));
+        assert_eq!(state.send_block(), Some(SendBlock::FolderChanged));
+        state.reduce(Input::SetDraft("again".into()));
+        assert!(!state.can_send());
+        assert!(state.reduce(Input::Submit { now_ms: 30 }).is_empty());
+        assert!(state.reduce(Input::RestartEngine).is_empty(), "only a new choice continues");
+        assert!(matches!(state.messages().first(), Some(Message::User { .. })), "the text stays");
+    }
+}
+
+#[test]
+fn g4b1_a_path_error_in_a_turn_fails_only_that_turn() {
+    // A path_* code is about one path inside the folder, not the folder.
+    let mut state = ready_in(&a(), "s0");
+    let op = ask(&mut state, "q");
+    let out = reply(&mut state, op, Err(ReplyError::Workspace(WorkspaceError::PathRace)));
+    assert!(!out.iter().any(|c| matches!(c, Command::ShutdownEngine { .. })), "{out:?}");
+    assert_eq!(state.folder().map(|f| &f.status), Some(&FolderStatus::Bound));
+    assert_eq!(state.phase(), &EnginePhase::Ready);
+    state.reduce(Input::SetDraft("again".into()));
+    assert!(state.can_send());
+}
+
+#[test]
 fn g4b_newest_choice_wins_during_a_switch() {
     let mut state = ready_in(&a(), "s0");
     state.reduce(Input::OpenFolder { folder: b(), now_ms: 50 });

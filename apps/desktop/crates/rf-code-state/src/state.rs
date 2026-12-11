@@ -1123,6 +1123,12 @@ impl AppState {
                     self.end_turn(id, notice, out);
                 }
                 Ok(_) => self.fail(Failure::UnexpectedReply, out),
+                Err(ReplyError::Workspace(error)) if error.is_root() => {
+                    // G4B-H2: the engine checked the root before this Send and it is not the
+                    // chosen folder any more. The folder is lost: everything in it stops and
+                    // Send stays blocked until a new ⌘O choice.
+                    self.lose(error, out);
+                }
                 Err(error) => self.end_turn(id, Some(Notice::TurnFailed(error)), out),
             }
         }
