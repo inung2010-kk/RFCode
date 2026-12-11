@@ -9,7 +9,23 @@ function requireCacheDir(cacheDir) {
 
 function inside(parent, child) {
   const path = relative(parent, child);
-  return path === '' || (!isAbsolute(path) && path !== '..' && !path.startsWith(`..${sep}`));
+  if (path === '' || (!isAbsolute(path) && path !== '..' && !path.startsWith(`..${sep}`))) return true;
+  // Native realpath does not collapse every filesystem alias (for example firmlinks).
+  // Compare the existing parent's identity with each existing ancestor of the child.
+  // Missing output/cache suffixes are allowed; other filesystem failures stay fatal.
+  let identity;
+  try { identity = statSync(parent, { bigint: true }); }
+  catch (error) { if (error.code === 'ENOENT') return false; throw error; }
+  let ancestor = child;
+  for (;;) {
+    try {
+      const candidate = statSync(ancestor, { bigint: true });
+      if (identity.dev === candidate.dev && identity.ino === candidate.ino) return true;
+    } catch (error) { if (error.code !== 'ENOENT') throw error; }
+    const next = resolve(ancestor, '..');
+    if (next === ancestor) return false;
+    ancestor = next;
+  }
 }
 
 function futurePath(path) {

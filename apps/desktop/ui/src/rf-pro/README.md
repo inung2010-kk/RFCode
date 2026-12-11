@@ -35,6 +35,8 @@ checkout and set `cacheDir` to that resolved absolute path. Vite's default
 set it in Vite config before building. The helper reports this requirement before
 Vite applies its default, and checks the final path again. Existing paths use native
 realpath casing; new output/cache paths resolve their nearest existing ancestor.
+Overlap checks also compare device and inode identities along existing ancestors,
+so filesystem aliases such as macOS firmlinks cannot hide the same folder.
 
 The build path check is a source/build aid, not the sole evidence of security
 behavior or of Pro-public-zero. The independent trusted-corpus export gate,

@@ -175,3 +175,90 @@ test('public builds retain Vite default-cache behavior', () => fixture(f => {
   const guard=rfProGuard(rfProBoundary({...options(f),licensed:false}),f.checkout);
   assert.doesNotThrow(() => guard.config({}));
 }));
+
+function firmlinkFixture(t, run) {
+  fixture(f => {
+    const alias = '/System/Volumes/Data' + f.root;
+    if (process.platform !== 'darwin' || !existsSync(alias)) {
+      t.skip('Requires macOS Data-volume firmlinks'); return;
+    }
+    const a = statSync(alias, { bigint:true });
+    const b = statSync(f.root, { bigint:true });
+    assert.equal(a.dev, b.dev); assert.equal(a.ino, b.ino);
+    assert.notEqual(realpathSync.native(alias), f.root);
+    run(f, path => join(alias, relative(f.root, path)));
+  });
+}
+test('firmlink: nested vendor and aliased checkout ancestors are rejected', t => firmlinkFixture(t, (f, alias) => {
+  const nested=join(f.ui,'vendor'); syntheticVendor(nested);
+  for (const [checkoutRoot,uiRoot,vendor] of [
+    [f.checkout,f.ui,alias(nested)],
+    [alias(f.checkout),alias(f.ui),nested],
+    [f.checkout,f.ui,alias(f.root)],
+    [f.checkout,f.ui,alias(f.checkout)],
+  ]) assert.throws(() => rfProBoundary({checkoutRoot,uiRoot,licensed:true,env:{RF_PRIVATE_VENDOR_ROOT:vendor}}), /overlaps/);
+}));
+test('firmlink: existing and future checkout output/cache are rejected', t => firmlinkFixture(t, (f, alias) => {
+  const boundary=rfProBoundary({...options(f),env:{RF_PRIVATE_VENDOR_ROOT:f.vendor}});
+  const guard=rfProGuard(boundary,f.checkout);
+  mkdirSync(join(f.ui,'existing'));
+  for(const path of [f.checkout,join(f.ui,'existing'),join(f.ui,'missing','nested')]) {
+    for(const slot of ['outDir','cacheDir']) {
+      const c=config(f);
+      if(slot==='outDir') c.build.outDir=alias(path); else c.cacheDir=alias(path);
+      assert.throws(() => guard.configResolved(c),slot==='outDir'?/separate/:/cacheDir/);
+    }
+  }
+}));
+test('firmlink: outputs containing checkout or overlapping vendor are rejected', t => firmlinkFixture(t, (f, alias) => {
+  const guard=rfProGuard(rfProBoundary({...options(f),env:{RF_PRIVATE_VENDOR_ROOT:f.vendor}}),f.checkout);
+  for(const path of [f.root,f.vendor,join(f.vendor,'missing','nested')]) {
+    for(const slot of ['outDir','cacheDir']) {
+      const c=config(f);
+      if(slot==='outDir') c.build.outDir=alias(path); else c.cacheDir=alias(path);
+      assert.throws(() => guard.configResolved(c),slot==='outDir'?/separate/:/cacheDir/);
+    }
+  }
+}));
+test('firmlink: aliased protected roots reject canonical output/cache', t => firmlinkFixture(t, (f, alias) => {
+  const boundary=rfProBoundary({...options(f),env:{RF_PRIVATE_VENDOR_ROOT:alias(f.vendor)}});
+  const guard=rfProGuard(boundary,alias(f.checkout));
+  for(const path of [join(f.ui,'new'),join(f.vendor,'new')]) {
+    const c=config(f);c.build.outDir=path;
+    assert.throws(() => guard.configResolved(c),/separate/);
+    const d=config(f);d.cacheDir=path;
+    assert.throws(() => guard.configResolved(d),/cacheDir/);
+  }
+}));
+test('firmlink: separate external paths and a UI alias remain usable', t => firmlinkFixture(t, (f, alias) => {
+  const boundary=rfProBoundary({...options(f),uiRoot:alias(f.ui),env:{RF_PRIVATE_VENDOR_ROOT:alias(f.vendor)}});
+  const guard=rfProGuard(boundary,f.checkout);
+  const c=config(f);c.build.outDir=alias(join(f.root,'output'));c.cacheDir=alias(join(f.root,'cache'));
+  assert.doesNotThrow(() => guard.config(c));
+  assert.doesNotThrow(() => guard.configResolved(c));
+}));
+test('resolved config independently requires an explicit absolute cache', () => fixture(f => {
+  const guard=rfProGuard(rfProBoundary({...options(f),env:{RF_PRIVATE_VENDOR_ROOT:f.vendor}}),f.checkout);
+  // Deliberately omit the earlier config hook: a later plugin may replace its value.
+  for(const cacheDir of [undefined,'','../external-cache']) {
+    const c=config(f);c.cacheDir=cacheDir;
+    assert.throws(() => guard.configResolved(c),/set cacheDir in Vite config/);
+  }
+}));
+test('case-varied checkout uses native canonicalization at the boundary', t => caseFixture(t, f => {
+  const checkoutRoot=caseAlias(f.checkout,f.checkout);
+  const calls=[];const native=realpathSync.native;
+  t.mock.method(realpathSync,'native',function(path,...args) { calls.push(path);return native(path,...args); });
+  assert.doesNotThrow(() => rfProBoundary({...options(f),checkoutRoot,env:{RF_PRIVATE_VENDOR_ROOT:f.vendor}}));
+  // Identity checks also catch overlap; preserve the native normalization contract itself.
+  assert.ok(calls.includes(checkoutRoot),'checkoutRoot must use native realpath');
+}));
+test('case-varied checkout uses native canonicalization at the resolved-config guard', t => caseFixture(t, f => {
+  const boundary=rfProBoundary({...options(f),env:{RF_PRIVATE_VENDOR_ROOT:f.vendor}});
+  const checkoutRoot=caseAlias(f.checkout,f.checkout);
+  const calls=[];const native=realpathSync.native;
+  t.mock.method(realpathSync,'native',function(path,...args) { calls.push(path);return native(path,...args); });
+  const guard=rfProGuard(boundary,checkoutRoot);
+  assert.doesNotThrow(() => guard.configResolved(config(f)));
+  assert.ok(calls.includes(checkoutRoot),'guard checkoutRoot must use native realpath');
+}));
