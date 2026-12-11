@@ -9,7 +9,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use rf_code_state::{
-    Command, EngineEvent, Generation, Input, OpId, PermissionOutcome, ReplyBody, ReplyError, StopReason,
+    Command, EngineEvent, Generation, Input, OpId, PermissionOutcome, ReplyBody, ReplyError, SessionActivity,
+    StopReason,
 };
 use rf_engine_client::{EngineClient, EngineConfig, EngineLimits};
 
@@ -203,6 +204,114 @@ fn g2_test_engine_slow_stream_cancels() {
     }
     client.send(Command::CancelTurn { generation: Generation(1), session_id }).unwrap();
     assert_eq!(finish(&events, 3), Ok(ReplyBody::PromptFinished { stop_reason: StopReason::Cancelled }));
+    let report = client.shutdown(Duration::from_secs(1));
+    assert_eq!(report.exit_code, Some(0), "{report:?}");
+    assert_eq!(report.joined_threads, 5, "{report:?}");
+}
+
+/// Send `command` and wait for the reply to `op`.
+fn ask(
+    client: &mut EngineClient,
+    events: &rf_engine_client::EventReceiver,
+    command: Command,
+    op: u64,
+) -> Result<ReplyBody, ReplyError> {
+    client.send(command).unwrap();
+    finish(events, op)
+}
+
+fn open(client: &mut EngineClient, events: &rf_engine_client::EventReceiver, op: u64) -> Result<String, ReplyError> {
+    match ask(client, events, Command::NewSession { generation: Generation(1), op: OpId(op) }, op)? {
+        ReplyBody::SessionCreated { session_id } => Ok(session_id),
+        other => panic!("session/new: {other:?}"),
+    }
+}
+
+/// G4-A (FORGE2 ADR 0007): two sessions in one engine, list, close cancels a running turn once,
+/// a second close is `session_not_found`, the 33rd session is `session_limit`, and the other
+/// session keeps working through all of it.
+#[test]
+#[ignore = "needs the built G4 rf-engine-g2-test; run tests/real_engine.sh"]
+fn g4a_test_engine_sessions_list_close_and_limit() {
+    let (mut client, events) = spawn(&binary("RF_ENGINE_G2_TEST_BINARY"));
+    init(&mut client, &events);
+    let a = open(&mut client, &events, 2).expect("session a");
+    let b = open(&mut client, &events, 3).expect("session b");
+    assert_ne!(a, b);
+
+    prompt(&mut client, &a, 4, "[g2:slow]");
+    loop {
+        match recv(&events, Duration::from_secs(5)) {
+            Input::Engine { event: EngineEvent::AgentChunk { session_id, .. }, .. } => {
+                assert_eq!(session_id, a);
+                break;
+            }
+            Input::Engine { .. } => {}
+            other => panic!("unexpected event before list: {other:?}"),
+        }
+    }
+    let Ok(ReplyBody::Sessions(list)) =
+        ask(&mut client, &events, Command::ListSessions { generation: Generation(1), op: OpId(5) }, 5)
+    else {
+        panic!("list")
+    };
+    let state = |id: &str| list.iter().find(|s| s.session_id == id).map(|s| s.activity);
+    assert_eq!(list.len(), 2, "{list:?}");
+    assert_eq!(state(&a), Some(SessionActivity::Running));
+    assert_eq!(state(&b), Some(SessionActivity::Idle));
+    assert!(list.iter().all(|s| s.created_ms > 1_700_000_000_000), "{list:?}");
+
+    // Close a while it streams: the prompt ends cancelled exactly once, close answers {}.
+    client.send(Command::CloseSession { generation: Generation(1), op: OpId(6), session_id: a.clone() }).unwrap();
+    let (mut prompt_end, mut closed) = (None, None);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while prompt_end.is_none() || closed.is_none() {
+        match recv(&events, deadline.saturating_duration_since(Instant::now())) {
+            Input::Engine { event: EngineEvent::Reply { op: OpId(4), result }, .. } => {
+                assert!(prompt_end.replace(result).is_none(), "prompt answered twice");
+            }
+            Input::Engine { event: EngineEvent::Reply { op: OpId(6), result }, .. } => closed = Some(result),
+            Input::Engine { .. } => {}
+            other => panic!("unexpected event during close: {other:?}"),
+        }
+    }
+    assert_eq!(prompt_end, Some(Ok(ReplyBody::PromptFinished { stop_reason: StopReason::Cancelled })));
+    assert_eq!(closed, Some(Ok(ReplyBody::SessionClosed)));
+    let again = ask(
+        &mut client,
+        &events,
+        Command::CloseSession { generation: Generation(1), op: OpId(7), session_id: a.clone() },
+        7,
+    );
+    assert!(matches!(again, Err(ReplyError::Remote { code: -32602, .. })), "{again:?}");
+    prompt(&mut client, &a, 8, "[g2:stream]");
+    let gone = finish(&events, 8);
+    assert!(matches!(gone, Err(ReplyError::Remote { code: -32602, .. })), "{gone:?}");
+
+    // b plus 31 more is the cap of 32; the next one is refused and nothing else changes.
+    for op in 10..41 {
+        open(&mut client, &events, op).unwrap_or_else(|e| panic!("session {op}: {e:?}"));
+    }
+    let over = open(&mut client, &events, 41);
+    assert!(matches!(over, Err(ReplyError::Remote { code: -32003, .. })), "{over:?}");
+
+    prompt(&mut client, &b, 42, "[g2:stream]");
+    let mut text = String::new();
+    loop {
+        match recv(&events, Duration::from_secs(10)) {
+            Input::Engine { event: EngineEvent::AgentChunk { session_id, text: chunk }, .. } => {
+                assert_eq!(session_id, b);
+                text.push_str(&chunk);
+            }
+            Input::Engine { event: EngineEvent::Reply { op: OpId(42), result }, .. } => {
+                assert_eq!(result, Ok(ReplyBody::PromptFinished { stop_reason: StopReason::EndTurn }));
+                break;
+            }
+            Input::Engine { .. } => {}
+            other => panic!("unexpected event: {other:?}"),
+        }
+    }
+    assert_eq!(text, "Hello from G2.");
     let report = client.shutdown(Duration::from_secs(1));
     assert_eq!(report.exit_code, Some(0), "{report:?}");
     assert_eq!(report.joined_threads, 5, "{report:?}");

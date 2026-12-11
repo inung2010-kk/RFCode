@@ -5,7 +5,9 @@
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../../../../.." && pwd)
-ENGINE="$ROOT/engine-rust"
+# G4-A: RF_ENGINE_SRC builds another engine tree (read only, e.g. FORGE2's branch before ATLAS
+# integrates it); the default is this checkout's engine-rust.
+ENGINE=${RF_ENGINE_SRC:-"$ROOT/engine-rust"}
 : "${RF_ENGINE_CARGO_HOME:?set RF_ENGINE_CARGO_HOME to an isolated Cargo home for engine-rust}"
 : "${RF_CLIENT_CARGO_HOME:?set RF_CLIENT_CARGO_HOME to an isolated Cargo home for apps/desktop}"
 # G2E-L3: never default to a shared /tmp path. Explicit dirs are kept; implicit ones are private
