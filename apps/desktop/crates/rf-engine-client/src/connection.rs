@@ -77,9 +77,30 @@ pub(crate) fn unique_keys(text: &str) -> bool {
     serde_json::from_str::<UniqueKeys>(text).is_ok()
 }
 
-/// Strict typed read: unique keys first, then the struct (unknown fields refused by the type).
+/// The only keys whose values are lists (`kinds` in list/capabilities, `accounts`).
+const LIST_KEYS: [&str; 2] = ["kinds", "accounts"];
+
+/// True when every record is a JSON object (G4C1-SWIFT4-4): serde's derive would also read a
+/// positional array into a struct. The root must be an object, and an array may only be the value
+/// of a [`LIST_KEYS`] key, holding objects.
+fn objects_only(value: &Value) -> bool {
+    fn object(map: &serde_json::Map<String, Value>) -> bool {
+        map.iter().all(|(key, value)| match value {
+            Value::Object(inner) => object(inner),
+            Value::Array(items) => {
+                LIST_KEYS.contains(&key.as_str())
+                    && items.iter().all(|item| item.as_object().is_some_and(object))
+            }
+            _ => true,
+        })
+    }
+    value.as_object().is_some_and(object)
+}
+
+/// Strict typed read: unique keys and object shapes first, then the struct (unknown fields
+/// refused by the type).
 fn strict<'a, T: Deserialize<'a>>(text: &'a str) -> Option<T> {
-    if !unique_keys(text) {
+    if !unique_keys(text) || !objects_only(&serde_json::from_str(text).ok()?) {
         return None;
     }
     serde_json::from_str(text).ok()

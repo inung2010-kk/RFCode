@@ -801,7 +801,6 @@ fn status_notification_requires_kind_field_even_when_no_provider_is_active() {
 }
 
 #[test]
-#[ignore = "G4C1-SWIFT4-4: typed connection result objects accept positional JSON arrays"]
 fn positional_result_arrays_cannot_replace_exact_result_objects() {
     let cases = [
         (ResultKind::List, json!([[], [0, null, "none", null, null, null, null]])),
@@ -825,7 +824,6 @@ fn positional_result_arrays_cannot_replace_exact_result_objects() {
 }
 
 #[test]
-#[ignore = "G4C1-SWIFT4-4: nested capability and status objects also accept positional JSON arrays"]
 fn nested_positional_arrays_cannot_replace_capability_or_active_status_objects() {
     let cases = [
         (ResultKind::Caps, json!({"version":1,"kinds":[["claude_code",true,true,"fixture"]]})),
@@ -843,7 +841,6 @@ fn nested_positional_arrays_cannot_replace_capability_or_active_status_objects()
 }
 
 #[test]
-#[ignore = "G4C1-SWIFT4-4: typed notification params objects accept positional JSON arrays"]
 fn positional_notification_arrays_cannot_replace_exact_params_objects() {
     let cases = [
         ("_rf/connection", json!([0, "claude_code", "ready", null, null, null, null])),
