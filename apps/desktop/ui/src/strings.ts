@@ -1,5 +1,5 @@
 // Every visible RF string. Sources: [GPUI]/[SWIFT3]/[r8.3] reuse, [new] approved by ATLAS (PIXEL list),
-// [ADR] fixed by the ADR, [pending] not yet approved and flagged in the SWIFT3 G5-1 report.
+// [ADR] fixed by the ADR, [atlas] provisionally approved by ATLAS (still on the PIXEL check list).
 export const S = {
   appTitle: "RF Code", // [GPUI]
   conversations: "Conversations", // [GPUI]
@@ -32,7 +32,7 @@ export const S = {
   hideChanges: "Hide Changes Panel", // [new]
   protectedContent: "Protected content · Review natively", // [ADR §4.3]
   ipcTimeout: "RF Code did not receive a response. The action may still be in progress.", // [ADR ui_ipc_timeout]
-  notExecuted: "Not executed.", // [pending] ADR r2.3 L-1 state; text needs ATLAS approval
+  notExecuted: "Not executed.", // [atlas] ADR r2.3 L-1 state; PIXEL check list
 } as const;
 
 /** "Edit · N files changed +a −d"; counts appear only when Rust sent them. */
