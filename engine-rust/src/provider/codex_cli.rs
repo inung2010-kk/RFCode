@@ -1530,23 +1530,57 @@ fn scratch_dir() -> Result<PathBuf, Error> {
     .ok_or(Error::Unavailable)
 }
 
+/// Serializes bounded commands and owns any pipe reader that could not be joined. If a descendant
+/// leaves our process group and keeps a pipe open, its reader stays here and new work is refused
+/// until it finishes. This bounds detached threads and FDs to one command; no other group is killed.
+static COMMAND_GATE: Mutex<CommandGate> = Mutex::new(CommandGate { detached: Vec::new() });
+
+struct CommandGate {
+    detached: Vec<std::thread::JoinHandle<()>>,
+}
+
+impl CommandGate {
+    fn reap(&mut self) -> bool {
+        if !self.detached.iter().all(|reader| reader.is_finished()) {
+            return false;
+        }
+        for reader in self.detached.drain(..) {
+            let _ = reader.join();
+        }
+        true
+    }
+
+    fn defer(&mut self, readers: Vec<std::thread::JoinHandle<()>>) {
+        self.detached.extend(readers);
+    }
+}
+
 /// Stops this command's own process group and joins both pipe readers. The group was created by
-/// `process_group(0)` on the child above; no other process group is ever signalled.
-fn cleanup_group(child: &mut std::process::Child, readers: Vec<std::thread::JoinHandle<()>>) -> bool {
+/// `process_group(0)` on the child above; no other process group is ever signalled. Readers still
+/// blocked on a pipe held by an escaped descendant are returned for the gate to track.
+fn cleanup_group(
+    child: &mut std::process::Child,
+    readers: Vec<std::thread::JoinHandle<()>>,
+) -> Vec<std::thread::JoinHandle<()>> {
     kill_group(child.id());
     let _ = child.kill();
     let _ = child.wait();
     let end = Instant::now() + Duration::from_millis(200);
     while !readers.iter().all(|reader| reader.is_finished()) {
         if Instant::now() >= end {
-            return false;
+            break;
         }
         std::thread::sleep(Duration::from_millis(5));
     }
+    let mut detached = Vec::new();
     for reader in readers {
-        let _ = reader.join();
+        if reader.is_finished() {
+            let _ = reader.join();
+        } else {
+            detached.push(reader);
+        }
     }
-    true
+    detached
 }
 
 fn run_bounded(
@@ -1556,6 +1590,10 @@ fn run_bounded(
     env: &[(OsString, OsString)],
 ) -> Result<CommandOutput, Error> {
     if time_left(deadline).is_none() {
+        return Err(Error::Unavailable);
+    }
+    let mut gate = COMMAND_GATE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if !gate.reap() {
         return Err(Error::Unavailable);
     }
     let cwd = scratch_dir()?;
@@ -1593,20 +1631,26 @@ fn run_bounded(
             Ok(Some(status)) => break status,
             Ok(None) => {
                 if time_left(deadline).is_none() {
-                    let _ = cleanup_group(&mut child, readers);
+                    let leftover = cleanup_group(&mut child, readers);
+                    gate.defer(leftover);
                     return Err(Error::Unavailable);
                 }
                 std::thread::sleep(Duration::from_millis(5));
             }
             Err(_) => {
-                let _ = cleanup_group(&mut child, readers);
+                let leftover = cleanup_group(&mut child, readers);
+                gate.defer(leftover);
                 return Err(Error::Unavailable);
             }
         }
     };
-    // Even a normal parent can leave a same-group helper holding the pipes. The group is ours, so
-    // stop it before waiting for EOF, then join the readers with a short grace.
-    let cleaned = cleanup_group(&mut child, readers);
+    // Even a normal parent can leave helpers holding the pipes. Our own group is stopped before
+    // waiting for EOF; a reader still blocked by an escaped descendant is kept for the next gate.
+    let leftover = cleanup_group(&mut child, readers);
+    if !leftover.is_empty() {
+        gate.defer(leftover);
+        return Err(Error::Unavailable);
+    }
     let mut stdout = Vec::new();
     let mut stderr = Vec::new();
     let mut truncated = false;
@@ -1624,10 +1668,15 @@ fn run_bounded(
         }
     }
     let bytes = stdout.len() + stderr.len();
-    if !cleaned || truncated || bytes > cap {
+    if truncated || bytes > cap {
         return Err(Error::Unavailable);
     }
     Ok(CommandOutput { status, stdout, stderr, bytes })
+}
+
+#[cfg(test)]
+fn detached_reader_count() -> usize {
+    COMMAND_GATE.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).detached.len()
 }
 
 fn kill_group(pid: u32) {

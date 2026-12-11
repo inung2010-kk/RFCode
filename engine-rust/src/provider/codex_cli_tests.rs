@@ -6,6 +6,20 @@ use std::cell::RefCell;
 use std::os::unix::process::ExitStatusExt;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+/// The escaped-reader test intentionally keeps the shared gate unavailable until its synthetic
+/// descendant exits. Serialize real `run_bounded` tests so that state cannot leak into another test.
+static TEST_RUN_LOCK: Mutex<()> = Mutex::new(());
+
+fn run_bounded_test(
+    command: Command,
+    budget: Duration,
+    cap: usize,
+    env: &[(OsString, OsString)],
+) -> Result<CommandOutput, Error> {
+    let _guard = TEST_RUN_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    run_bounded(command, Instant::now() + budget, cap, env)
+}
+
 fn host_cpu() -> u32 {
     if cfg!(target_arch = "aarch64") {
         0x0100_000c
@@ -716,13 +730,13 @@ fn status_env_passes_home_and_codex_home_but_version_does_not() {
 #[test]
 fn child_receives_status_env_and_missing_codex_home_is_absent() {
     let env = step_env(Step::Status, Some("/synthetic/home".into()), Some("rf-canary-codex-home-123".into()));
-    let out = run_bounded(Command::new("/usr/bin/env"), Instant::now() + Duration::from_secs(2), 8192, &env).unwrap();
+    let out = run_bounded_test(Command::new("/usr/bin/env"), Duration::from_secs(2), 8192, &env).unwrap();
     let text = String::from_utf8(out.stdout).unwrap();
     assert!(text.lines().any(|line| line == "HOME=/synthetic/home"), "{text}");
     assert!(text.lines().any(|line| line == "CODEX_HOME=rf-canary-codex-home-123"), "{text}");
 
     let env = step_env(Step::Status, Some("/synthetic/home".into()), None);
-    let out = run_bounded(Command::new("/usr/bin/env"), Instant::now() + Duration::from_secs(2), 8192, &env).unwrap();
+    let out = run_bounded_test(Command::new("/usr/bin/env"), Duration::from_secs(2), 8192, &env).unwrap();
     let text = String::from_utf8(out.stdout).unwrap();
     assert!(!text.lines().any(|line| line.starts_with("CODEX_HOME=")), "{text}");
 }
@@ -888,7 +902,7 @@ fn bounded_runner_cleans_the_group_and_caps_output() {
     let pidfile = dir.join("pid");
     let mut command = Command::new("/bin/sh");
     command.args(["-c", &format!("sleep 5 & echo $! > '{}'; exit 0", pidfile.display())]);
-    let out = run_bounded(command, Instant::now() + Duration::from_secs(2), 1024, &[]);
+    let out = run_bounded_test(command, Duration::from_secs(2), 1024, &[]);
     assert!(out.is_ok(), "{out:?}");
     let pid = fs::read_to_string(&pidfile).unwrap().trim().to_owned();
     let mut dead = false;
@@ -910,7 +924,155 @@ fn bounded_runner_cleans_the_group_and_caps_output() {
     let _ = fs::remove_dir_all(&dir);
 
     let command = Command::new("/usr/bin/yes");
-    assert!(run_bounded(command, Instant::now() + Duration::from_millis(150), 1024, &[]).is_err());
+    assert!(run_bounded_test(command, Duration::from_millis(150), 1024, &[]).is_err());
+}
+
+fn process_alive(pid: &str) -> bool {
+    Command::new("/bin/kill")
+        .args(["-0", "--", pid])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+#[test]
+fn escaped_group_reader_is_refused_until_reaped() {
+    let _guard = TEST_RUN_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    assert_eq!(detached_reader_count(), 0);
+    let dir = temp("escaped-reader");
+    let pidfile = dir.join("pid");
+    let marker = dir.join("marker");
+    // The child calls setsid and inherits both command pipes. The parent only exits after the
+    // child acknowledges, so the escaped descendant is guaranteed to be outside our group.
+    let script = r#"
+import os, sys, time
+r, w = os.pipe()
+pid = os.fork()
+if pid == 0:
+    os.close(r)
+    os.setsid()
+    with open(sys.argv[1], "w") as f:
+        f.write(str(os.getpid()))
+    os.write(w, b"x")
+    time.sleep(2.5)
+    os._exit(0)
+os.close(w)
+os.read(r, 1)
+os.close(r)
+os._exit(0)
+"#;
+    let mut command = Command::new("/usr/bin/python3");
+    command.args(["-c", script, pidfile.to_str().unwrap()]);
+    let first = run_bounded(command, Instant::now() + Duration::from_secs(3), 4096, &[]);
+    assert_eq!(first.err(), Some(Error::Unavailable), "escaped pipe must fail the call");
+    let detached = detached_reader_count();
+    assert!((1..=2).contains(&detached), "detached readers: {detached}");
+
+    let pid = fs::read_to_string(&pidfile).expect("descendant pidfile");
+    let pid = pid.trim();
+    let mut command = Command::new("/bin/sh");
+    command.args(["-c", &format!("touch '{}'", marker.display())]);
+    assert_eq!(
+        run_bounded(command, Instant::now() + Duration::from_millis(500), 1024, &[]).err(),
+        Some(Error::Unavailable)
+    );
+    assert!(!marker.exists(), "new work ran while an old reader was unreaped");
+    for _ in 0..3 {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", &format!("touch '{}'", marker.display())]);
+        assert_eq!(
+            run_bounded(command, Instant::now() + Duration::from_millis(500), 1024, &[]).err(),
+            Some(Error::Unavailable)
+        );
+    }
+    assert!(!marker.exists());
+    assert_eq!(detached_reader_count(), detached, "refused calls must not add readers");
+
+    let mut dead = false;
+    for _ in 0..300 {
+        if !process_alive(pid) {
+            dead = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(dead, "synthetic descendant did not exit");
+
+    let mut recovered = false;
+    for _ in 0..100 {
+        if run_bounded(Command::new("/usr/bin/env"), Instant::now() + Duration::from_secs(2), 1024, &[]).is_ok() {
+            recovered = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(recovered, "gate did not recover after the reader was reaped");
+    assert_eq!(detached_reader_count(), 0);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn escaped_group_reader_on_timeout_is_refused_until_reaped() {
+    let _guard = TEST_RUN_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    assert_eq!(detached_reader_count(), 0);
+    let dir = temp("escaped-reader-timeout");
+    let pidfile = dir.join("pid");
+    let script = r#"
+import os, sys, time
+r, w = os.pipe()
+pid = os.fork()
+if pid == 0:
+    os.close(r)
+    os.setsid()
+    with open(sys.argv[1], "w") as f:
+        f.write(str(os.getpid()))
+    os.write(w, b"x")
+    time.sleep(3)
+    os._exit(0)
+os.close(w)
+os.read(r, 1)
+os.close(r)
+time.sleep(8)
+os._exit(0)
+"#;
+    let mut command = Command::new("/usr/bin/python3");
+    command.args(["-c", script, pidfile.to_str().unwrap()]);
+    let first = run_bounded(command, Instant::now() + Duration::from_millis(1500), 4096, &[]);
+    assert_eq!(first.err(), Some(Error::Unavailable), "deadline must stop the group");
+    let detached = detached_reader_count();
+    assert!((1..=2).contains(&detached), "detached readers: {detached}");
+
+    let pid = fs::read_to_string(&pidfile).expect("descendant pidfile");
+    let pid = pid.trim();
+    let mut command = Command::new("/bin/sh");
+    command.args(["-c", "exit 0"]);
+    assert_eq!(
+        run_bounded(command, Instant::now() + Duration::from_millis(500), 1024, &[]).err(),
+        Some(Error::Unavailable)
+    );
+
+    let mut dead = false;
+    for _ in 0..300 {
+        if !process_alive(pid) {
+            dead = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(dead, "synthetic descendant did not exit");
+    let mut recovered = false;
+    for _ in 0..100 {
+        if run_bounded(Command::new("/usr/bin/env"), Instant::now() + Duration::from_secs(2), 1024, &[]).is_ok() {
+            recovered = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(recovered, "gate did not recover after the timeout reader was reaped");
+    assert_eq!(detached_reader_count(), 0);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -1022,6 +1184,7 @@ fn malformed_codesign_flags_are_refused() {
 
 #[test]
 fn expired_deadline_is_refused_before_spawn() {
+    let _guard = TEST_RUN_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let out = run_bounded(Command::new("/usr/bin/env"), Instant::now() - Duration::from_millis(1), 1024, &[]);
     assert!(out.is_err());
 }
