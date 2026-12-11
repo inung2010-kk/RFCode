@@ -175,36 +175,6 @@ MUTATIONS = [
             value = _js_unescape(raw)''',
     ),
     (
-        "npm token match narrowed to command start",
-        HERE / "g5_npm_lock_check.py",
-        '''        for match in re.finditer(r"(?<![\\w-])npm(?![\\w-])", segment):''',
-        '''        for match in re.finditer(r"(?:^|[\\s;&|()])npm(?=\\s|$)", segment):''',
-    ),
-    (
-        "ignore-scripts value check removed",
-        HERE / "g5_npm_lock_check.py",
-        '''def _ignore_scripts_ok(tokens):
-    for token in tokens:
-        if token == "--no-ignore-scripts" or token.startswith("--ignore-scripts=false"):
-            return False
-    for index, token in enumerate(tokens):
-        if token == "--ignore-scripts=true":
-            return True
-        if token == "--ignore-scripts":
-            if index + 1 < len(tokens) and not tokens[index + 1].startswith("-"):
-                return False
-            return True
-    return False''',
-        '''def _ignore_scripts_ok(tokens):
-    return "--ignore-scripts" in tokens''',
-    ),
-    (
-        "shell connector split removed",
-        HERE / "g5_npm_lock_check.py",
-        '''    for segment in re.split(r"&&|\\|\\||;|\\||&|\\n", text):''',
-        '''    for segment in [text]:''',
-    ),
-    (
         "npmrc colon delimiter restored",
         HERE / "g5_npm_lock_check.py",
         '''        if "=" in line:
@@ -217,6 +187,126 @@ MUTATIONS = [
             key, value = line.split(":", 1)
         else:
             continue''',
+    ),
+    (
+        "exact install line widened to substring",
+        HERE / "g5_npm_lock_check.py",
+        '''    if line in INSTALL_EVIDENCE_LINES:
+        return line''',
+        '''    if "npm ci --ignore-scripts" in line:
+        return line''',
+    ),
+    (
+        "any npm line accepted as evidence",
+        HERE / "g5_npm_lock_check.py",
+        '''    if line in INSTALL_EVIDENCE_LINES:
+        return line
+    return None''',
+        '''    if NPM_WORD.search(line):
+        return line
+    return None''',
+    ),
+    (
+        "quoted exact line accepted",
+        HERE / "g5_npm_lock_check.py",
+        '''    if line in INSTALL_EVIDENCE_LINES:
+        return line''',
+        '''    if line.replace("'", "").replace('"', "") in INSTALL_EVIDENCE_LINES:
+        return line''',
+    ),
+    (
+        "YAML list marker no longer stripped",
+        HERE / "g5_npm_lock_check.py",
+        '''    if line[:1] == "-" and (len(line) == 1 or line[1].isspace()):
+        line = line[1:].strip()''',
+        '''    if False:
+        line = line[1:].strip()''',
+    ),
+    (
+        "exact cache line exception removed",
+        HERE / "g5_npm_lock_check.py",
+        '''            if raw.strip() == YAML_CACHE_LINE:''',
+        '''            if False:''',
+    ),
+    (
+        "cache prefix accepted as exception",
+        HERE / "g5_npm_lock_check.py",
+        '''            if raw.strip() == YAML_CACHE_LINE:''',
+        '''            if raw.strip().startswith("cache:"):''',
+    ),
+    (
+        "comment lines skipped",
+        HERE / "g5_npm_lock_check.py",
+        '''            if NPM_WORD.search(raw) or IGNORE_SCRIPTS_WORD.search(raw):''',
+        '''            if (NPM_WORD.search(raw) or IGNORE_SCRIPTS_WORD.search(raw)) and not raw.strip().startswith("#"):''',
+    ),
+    (
+        "npm word boundary ignored",
+        HERE / "g5_npm_lock_check.py",
+        '''            if NPM_WORD.search(raw) or IGNORE_SCRIPTS_WORD.search(raw):''',
+        '''            if "npm" in raw or IGNORE_SCRIPTS_WORD.search(raw):''',
+    ),
+    (
+        ".github files not scanned",
+        HERE / "g5_npm_lock_check.py",
+        '''            if in_github:
+                candidates.add(path)''',
+        '''            if False:
+                candidates.add(path)''',
+    ),
+    (
+        "shell and mk files not scanned",
+        HERE / "g5_npm_lock_check.py",
+        '''            elif name == "package.json" or name == "Makefile" or name.endswith((".sh", ".mk")):''',
+        '''            elif name == "package.json" or name == "Makefile":''',
+    ),
+    (
+        "package.json scripts not isolated",
+        HERE / "g5_npm_lock_check.py",
+        '''        if path.name == "package.json" and not in_github:''',
+        '''        if False:''',
+    ),
+    (
+        "package.json scripts skipped",
+        HERE / "g5_npm_lock_check.py",
+        '''            scripts = body.get("scripts") if isinstance(body, dict) else None
+            if isinstance(scripts, dict):''',
+        '''            scripts = body.get("scripts") if isinstance(body, dict) else None
+            if False:''',
+    ),
+    (
+        "forbidden findings ignored",
+        HERE / "g5_npm_lock_check.py",
+        '''    if forbidden:
+        status = "FAIL"''',
+        '''    if False:
+        status = "FAIL"''',
+    ),
+    (
+        "inner whitespace normalized",
+        HERE / "g5_npm_lock_check.py",
+        '''    line = raw.strip()
+    if line[:1] == "-" and (len(line) == 1 or line[1].isspace()):''',
+        '''    line = " ".join(raw.split())
+    if line[:1] == "-" and (len(line) == 1 or line[1].isspace()):''',
+    ),
+    (
+        "standalone ignore-scripts lines ignored",
+        HERE / "g5_npm_lock_check.py",
+        '''            if NPM_WORD.search(raw) or IGNORE_SCRIPTS_WORD.search(raw):''',
+        '''            if NPM_WORD.search(raw):''',
+    ),
+    (
+        "folded run header accepted",
+        HERE / "g5_npm_lock_check.py",
+        '''            if yaml_mode and FOLDED_RUN.match(raw):''',
+        '''            if False:''',
+    ),
+    (
+        "shell continuation after run accepted",
+        HERE / "g5_npm_lock_check.py",
+        '''                    if SHELL_CONTINUATION.match(lines[index + 1]):''',
+        '''                    if False:''',
     ),
 ]
 

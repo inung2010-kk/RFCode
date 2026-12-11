@@ -41,13 +41,46 @@ comment lines are ignored, the last assignment wins, and `ignore-scripts=false`
 fails. The `key: value` colon form is not an npm assignment.
 
 `--install-command` is a declaration, not an executed command. The gate never
-runs npm. It statically checks `.github/**/*.y*ml`, `script/*.sh`,
-`scripts/*.sh`, `tools/*.sh`, `Makefile` and every `package.json` outside
-generated directories: `npm install`, `npm i`, `npm add`, `npm in`,
-`npm clean-install`, and options-first forms such as
-`npm --prefix apps/desktop/ui install` fail, while
-`npm --prefix apps/desktop/ui ci --ignore-scripts` is recorded in
-`installEvidence`. Add `--require-install-evidence` when the release checklist
+runs npm, and it does not interpret shell or YAML. Install evidence is an exact
+line allowlist:
+
+- The only accepted lines are `npm ci --ignore-scripts` and
+  `run: npm ci --ignore-scripts`, ignoring surrounding whitespace and one YAML
+  list marker. A bare allowed line inside a `run: |` block is therefore
+  accepted.
+- Any line that contains the word `npm` in a scanned file and is not one of
+  those exact lines is `FAIL`, with its path and line reported. This includes a
+  comment, step name, echo text, quoted form, connector, extra option, short
+  abbreviation (`--ig`, `--ign`, `--no-ign`), and `=value` form. The only
+  non-command exception is the exact YAML key `cache: npm`; `cache: 'npm'`,
+  `cache: npm # comment`, and every other spelling are findings.
+- A line that contains the standalone token `ignore-scripts` and is not an
+  exact allowed line is also a finding. This closes the folded-block case where
+  a following line adds `--no-ignore-scripts` without containing the word
+  `npm`.
+- A folded `run: >` header is a finding: only a literal `run: |` block keeps
+  each line standalone, and the gate refuses to guess how folded text joins.
+  An exact `run:` line immediately followed by a more-indented shell
+  connector (`&&`, `||`, `|`, `;`, `&`) is also a finding. A following `env:`
+  mapping is not treated as a continuation.
+- There is no nopt normalization and no shell parsing. `--ignore-scripts` must
+  be that exact token. `--ignore-scripts=true`, `--ignore-scripts=false`,
+  `--ignore-scripts false`, `--no-ignore-scripts` and every abbreviation are
+  `FAIL`.
+- False positives are intentional and must be fixed in the workflow, not by
+  teaching the gate shell or YAML semantics. For example, a step name
+  `Install npm deps` or an echo containing `npm` now blocks the gate; remove
+  the word `npm` from that line or put it on an exact allowed line.
+
+Scanned inputs are every regular file under `.github/**`, every `package.json`
+outside generated directories (`scripts` values only), every `*.sh` and `*.mk`
+file, and `Makefile`. Generated directories (`.git`, `node_modules`, `target`,
+`dist`, `build`, `.venv`, `venv`) are not scanned. Documented limits: an
+extensionless script such as `script/bootstrap` is not scanned; package.json
+fields other than `scripts` are ignored; indirect execution (writing an npm
+command to a file and running that file later) is not detected; files are read
+as UTF-8 with replacement, so an unreadable blob that contains the byte word
+`npm` fails closed. Add `--require-install-evidence` when the release checklist
 needs a matching CI or script line; without it, a missing line is recorded as
 `MISSING`, not silently treated as proof. A lifecycle allowlist outside this
 protected `tools/g5/` directory is always `INCOMPLETE`; so is a missing or
