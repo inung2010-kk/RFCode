@@ -74,7 +74,19 @@ pub fn menu(method: &str, p: &Value) -> Result<Menu, Error> {
             if !s.is_object() || s["type"] != "object" {
                 return Err(Error::Unsupported);
             }
-            if !s["properties"].as_object().is_some_and(|p| p.is_empty()) {
+            let properties = s["properties"].as_object().ok_or(Error::Unsupported)?;
+            if let Some(required) = s.get("required").filter(|v| !v.is_null()) {
+                let required = required.as_array().ok_or(Error::Unsupported)?;
+                if required.iter().any(|id| !id.as_str().is_some_and(|id| properties.contains_key(id))) {
+                    return Err(Error::Unsupported);
+                }
+            }
+            // Empty approval uses null on the wire, but the underlying empty object schema
+            // must still be satisfiable and contain only supported assertions.
+            if properties.is_empty() && !schema::form(s, &json!({})) {
+                return Err(Error::Unsupported);
+            }
+            if !properties.is_empty() {
                 return Ok(Menu {
                     choices: vec![
                         choice("Submit", mcp("accept", None)),

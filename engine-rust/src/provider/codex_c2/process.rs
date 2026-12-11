@@ -223,7 +223,8 @@ impl OwnedProcess {
         self.tx.take();
         self.signal_tree("-KILL")
     }
-    /// Bounded reap/join. Drains frames so a blocked full-channel writer can finish after KILL.
+    /// Bounded local reap/join. Drains frames so blocked workers can finish after KILL.
+    /// Even local success returns CleanupUnverified: census is not an exhaustive ownership proof.
     pub fn join(&mut self, limit: Duration) -> Result<(), Error> {
         let end = Instant::now() + limit;
         loop {
@@ -248,7 +249,12 @@ impl OwnedProcess {
             worker.join().map_err(|_| Error::Cleanup)?;
         }
         self.closed = true;
-        Ok(())
+        // Census cannot prove that no child detached/reparented between observations.
+        // Local resources are reaped, but whole ownership cleanup is NOT established.
+        Err(Error::CleanupUnverified)
+    }
+    pub fn known_resources_reaped(&self) -> bool {
+        self.closed
     }
     /// Capture at thread/tool starts and cleanup, never with idle polling. No argv or environment
     /// columns are read. Retain start identities so a reused PID is not signalled as our child.

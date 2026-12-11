@@ -15,8 +15,16 @@ struct Record {
     tuple: ConsentTuple,
     accepted: bool,
 }
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CommitOutcome {
+    Durable,
+    PublishedUncertain,
+}
 pub struct ConsentStore {
     directory: PathBuf,
+    uncertain: std::cell::Cell<bool>,
+    #[cfg(test)]
+    sync_failure: std::cell::Cell<bool>,
 }
 impl ConsentStore {
     /// No fallback to HOME, no directory creation/search, no Codex settings or auth reads.
@@ -25,10 +33,17 @@ impl ConsentStore {
         if !rf_state_directory.is_absolute() || !m.is_dir() || m.mode() & 0o077 != 0 {
             return Err(Error::ConsentRequired);
         }
-        Ok(Self { directory: rf_state_directory.into() })
+        Ok(Self {
+            directory: rf_state_directory.into(),
+            uncertain: std::cell::Cell::new(false),
+            #[cfg(test)]
+            sync_failure: std::cell::Cell::new(false),
+        })
     }
     pub fn accepted(&self, expected: &ConsentTuple) -> bool {
-        self.load().is_ok_and(|r| r.accepted && r.tuple == *expected)
+        !self.uncertain.get()
+            && self.load().is_ok_and(|r| r.accepted && r.tuple == *expected)
+            && self.sync_directory().is_ok()
     }
     fn load(&self) -> Result<Record, Error> {
         let path = self.directory.join(NAME);
@@ -51,9 +66,12 @@ impl ConsentStore {
         let v = parse_strict_value(&bytes).map_err(|_| Error::ConsentRequired)?;
         serde_json::from_value(v).map_err(|_| Error::ConsentRequired)
     }
-    /// Explicit Continue / Keep disabled, or revocation. Commit by sync + atomic rename; a
-    /// failed/partial write never becomes acceptance. Does not persist environment/config bytes.
-    pub fn set(&self, tuple: &ConsentTuple, accepted: bool) -> Result<(), Error> {
+    /// Explicit Continue / Keep disabled, or revocation. Atomic visibility is separate from durability.
+    /// Pre-publication failures return Err. A published record with failed dirsync returns
+    /// PublishedUncertain, never an admission success. This instance stays disabled until
+    /// a subsequent durable set. A reopened store must sync the directory before admission.
+    pub fn set(&self, tuple: &ConsentTuple, accepted: bool) -> Result<CommitOutcome, Error> {
+        self.uncertain.set(true);
         let mut nonce = [0u8; 16];
         getrandom::fill(&mut nonce).map_err(|_| Error::ConsentRequired)?;
         let temp = self.directory.join(format!(".consent-{:x}", u128::from_ne_bytes(nonce)));
@@ -71,11 +89,26 @@ impl ConsentStore {
                 .and_then(|()| f.sync_all())
                 .map_err(|_| Error::ConsentRequired)?;
             fs::rename(&temp, self.directory.join(NAME)).map_err(|_| Error::ConsentRequired)?;
-            File::open(&self.directory).and_then(|f| f.sync_all()).map_err(|_| Error::ConsentRequired)
+            if self.sync_directory().is_err() {
+                return Ok(CommitOutcome::PublishedUncertain);
+            }
+            self.uncertain.set(false);
+            Ok(CommitOutcome::Durable)
         })();
         if result.is_err() {
             let _ = fs::remove_file(&temp);
         }
         result
+    }
+    fn sync_directory(&self) -> Result<(), Error> {
+        #[cfg(test)]
+        if self.sync_failure.get() {
+            return Err(Error::ConsentRequired);
+        }
+        File::open(&self.directory).and_then(|f| f.sync_all()).map_err(|_| Error::ConsentRequired)
+    }
+    #[cfg(test)]
+    pub(super) fn inject_directory_sync_failure(&self, fail: bool) {
+        self.sync_failure.set(fail);
     }
 }

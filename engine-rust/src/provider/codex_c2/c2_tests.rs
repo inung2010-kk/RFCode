@@ -606,7 +606,8 @@ fn t22_aggregate_queue_byte_cap_is_not_line_count() {
     send(&mut e, v.clone(), 0);
     send(&mut e, v.clone(), 1);
     assert_eq!(e.receive(41, &serde_json::to_vec(&v).unwrap(), 2), Err(Error::Limit));
-    assert_eq!(e.phase(), Phase::Interrupting);
+    assert_eq!(e.phase(), Phase::Killing); // hard overflow advances bounded cleanup
+    assert!(e.buffered_bytes() <= QUEUE_SHARE_MAX);
 }
 #[test]
 fn t22_cleanup_failure_never_ready_or_discarded() {
@@ -637,6 +638,8 @@ struct Fake {
     writes: Vec<Value>,
     steps: Vec<&'static str>,
     join_ok: bool,
+    join_unverified: bool,
+    receive_error: Option<Error>,
     fail_send: bool,
     clock: Option<std::rc::Rc<std::cell::Cell<u64>>>,
     receive_at: u64,
@@ -654,6 +657,9 @@ impl driver::Transport for Fake {
         if let Some(clock) = &self.clock {
             clock.set(self.receive_at);
         }
+        if let Some(error) = self.receive_error.take() {
+            return Err(error);
+        }
         Ok(self.incoming.pop_front())
     }
     fn terminate(&mut self) -> Result<(), Error> {
@@ -666,6 +672,9 @@ impl driver::Transport for Fake {
     }
     fn join(&mut self, _: Duration) -> Result<(), Error> {
         self.steps.push("JOIN");
+        if self.join_unverified {
+            return Err(Error::CleanupUnverified);
+        }
         if self.join_ok {
             Ok(())
         } else {
@@ -705,7 +714,8 @@ fn t22_owned_fake_stdio_and_process_group_cleanup() {
     let _ = p.terminate();
     std::thread::sleep(Duration::from_millis(20));
     let _ = p.kill();
-    p.join(Duration::from_secs(2)).unwrap();
+    assert_eq!(p.join(Duration::from_secs(2)), Err(Error::CleanupUnverified));
+    assert!(p.known_resources_reaped());
 }
 
 #[test]
@@ -874,7 +884,8 @@ fn t22_twenty_owned_fake_connect_disconnect_cycles() {
         let mut p = process::OwnedProcess::fake(c).unwrap();
         let _ = p.terminate();
         let _ = p.kill();
-        p.join(Duration::from_secs(2)).unwrap();
+        assert_eq!(p.join(Duration::from_secs(2)), Err(Error::CleanupUnverified));
+        assert!(p.known_resources_reaped());
     }
 }
 
@@ -897,7 +908,8 @@ fn t22_separate_process_group_descendant_collected_unowned_sibling_survives() {
     p.observe_descendants().unwrap();
     let _ = p.terminate();
     let _ = p.kill();
-    p.join(Duration::from_secs(2)).unwrap();
+    assert_eq!(p.join(Duration::from_secs(2)), Err(Error::CleanupUnverified));
+    assert!(p.known_resources_reaped());
     assert!(sibling.0.try_wait().unwrap().is_none());
 }
 #[test]
@@ -908,7 +920,8 @@ fn t22_fake_server_oversized_line_reports_limit_bounded() {
     let mut p = process::OwnedProcess::fake(c).unwrap();
     assert!(matches!(p.receive(Duration::from_secs(2)).unwrap().unwrap(), process::Frame::Fault(Error::Limit)));
     let _ = p.kill();
-    p.join(Duration::from_secs(2)).unwrap();
+    assert_eq!(p.join(Duration::from_secs(2)), Err(Error::CleanupUnverified));
+    assert!(p.known_resources_reaped());
 }
 #[test]
 fn t22_fake_stderr_flood_drains_without_log_or_deadlock() {
@@ -918,7 +931,8 @@ fn t22_fake_stderr_flood_drains_without_log_or_deadlock() {
     let frame = p.receive(Duration::from_secs(2)).unwrap().unwrap();
     assert!(matches!(frame, process::Frame::Fault(Error::Limit)));
     let _ = p.kill();
-    p.join(Duration::from_secs(2)).unwrap();
+    assert_eq!(p.join(Duration::from_secs(2)), Err(Error::CleanupUnverified));
+    assert!(p.known_resources_reaped());
 }
 #[test]
 fn t17_shell_wrapper_prefix_label_matches_pin_presentation() {
@@ -1177,4 +1191,252 @@ fn t20_driver_refreshes_monotonic_clock_after_wait_for_receipt_and_timeout() {
     let ui = d.step_with_clock(|| clock.get(), Duration::from_secs(60)).unwrap();
     assert!(ui.iter().any(|u| matches!(u, UiEvent::Closed { reason: CloseReason::Timeout, .. })));
     assert_eq!(d.engine.pending_count(), 0);
+}
+
+// GUARD3 fix1 regressions. All payloads and processes are synthetic.
+#[test]
+fn fix1_m1_unobserved_detach_is_unverified_not_clean() {
+    let dir = std::env::temp_dir().join(format!("forge-fix1-detach-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let pidfile = dir.join("pid");
+    let code = format!("import subprocess,sys\nprint('READY',flush=True)\nsys.stdin.readline()\np=subprocess.Popen(['/bin/sleep','3'],start_new_session=True,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)\nopen({:?},'w').write(str(p.pid))\n", pidfile.to_str().unwrap());
+    let mut command = std::process::Command::new("/usr/bin/python3");
+    command.args(["-u", "-c", &code]).env_clear();
+    let mut p = process::OwnedProcess::fake(command).unwrap();
+    assert!(matches!(p.receive(Duration::from_secs(2)).unwrap(), Some(process::Frame::Line(_))));
+    p.send(0, b"GO".to_vec()).unwrap();
+    for _ in 0..200 {
+        if pidfile.exists() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let pid = std::fs::read_to_string(&pidfile).unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    let _ = p.terminate();
+    let _ = p.kill();
+    let outcome = p.join(Duration::from_secs(2));
+    let alive = std::process::Command::new("/bin/kill")
+        .args(["-0", pid.trim()])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .unwrap()
+        .success();
+    // Exact PID of this synthetic child only; bounded sleep also self-exits if an assertion panics.
+    let _ = std::process::Command::new("/bin/kill")
+        .args(["-KILL", pid.trim()])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+    std::fs::remove_dir_all(dir).unwrap();
+    assert!(alive);
+    assert_eq!(outcome, Err(Error::CleanupUnverified));
+    assert!(p.known_resources_reaped());
+}
+#[test]
+fn fix1_m1_driver_blocks_discard_after_unverified_join() {
+    let mut e = active();
+    e.stop(0).unwrap();
+    let fake = Fake { join_unverified: true, ..Fake::default() };
+    let mut d = driver::Driver::new(e, fake);
+    let mut events = vec![];
+    for now in [0, 10_000, 12_000, 14_000] {
+        events.extend(d.step(now, Duration::ZERO).unwrap());
+    }
+    assert_eq!(d.engine.phase(), Phase::Failed);
+    assert!(!d.engine.can_send());
+    assert_eq!(d.engine.cleaned(true, true, 14_001), Err(Error::CleanupUnverified));
+    assert!(events.iter().any(|u| matches!(u, UiEvent::Error{code,..} if code=="codex_cleanup_unverified")));
+    assert!(!events.iter().any(|u| matches!(u, UiEvent::Discarded { .. })));
+}
+fn fix1_input_request() -> Value {
+    json!({"threadId":"root","turnId":"turn-root","itemId":"q","questions":[{"id":"q1","header":"h","question":"q","isSecret":false,"options":null}],"isBlocking":true})
+}
+#[test]
+fn fix1_m2_oversized_answer_preserves_pending_deadline_and_retry() {
+    let mut e = ready();
+    send(&mut e, req(json!(10), INPUT, fix1_input_request()), 0);
+    drain(&mut e);
+    let deadline = e.ledger[&RpcId::Number(10)].deadline;
+    assert_eq!(
+        e.answer(&key(json!(10)), 0, Some(json!({"q1":{"answers":["x".repeat(LINE_MAX)]}})), 1),
+        Err(Error::Limit)
+    );
+    assert_eq!(e.pending_count(), 1);
+    assert_eq!(e.ledger[&RpcId::Number(10)].delivery, Delivery::NotAttempted);
+    assert_eq!(e.ledger[&RpcId::Number(10)].deadline, deadline);
+    assert!(drain(&mut e).is_empty());
+    e.answer(&key(json!(10)), 0, Some(json!({"q1":{"answers":["small"]}})), 2).unwrap();
+    assert_eq!(wires(&drain(&mut e)), vec![json!({"id":10,"result":{"answers":{"q1":{"answers":["small"]}}}})]);
+}
+#[test]
+fn fix1_m2_queue_and_closed_reservation_are_atomic() {
+    let mut e = ready();
+    let id = json!("r".repeat(256));
+    send(&mut e, req(id.clone(), COMMAND, params("root")), 0);
+    drain(&mut e);
+    let available = QUEUE_SHARE_MAX - 65536 - e.buffered_bytes();
+    e.ui(UiEvent::Activity {
+        origin: ActivityOrigin::Notification,
+        generation: 41,
+        method: "synthetic".into(),
+        params: json!({"p":"x".repeat(available-200)}),
+    })
+    .unwrap();
+    let before = e.buffered_bytes();
+    assert_eq!(e.answer(&key(id.clone()), 0, None, 1), Err(Error::Limit));
+    assert_eq!(e.buffered_bytes(), before);
+    assert_eq!(e.pending_count(), 1);
+    assert_eq!(e.ledger[&RpcId::parse(&id).unwrap()].delivery, Delivery::NotAttempted);
+    assert!(wires(&drain(&mut e)).is_empty());
+    e.answer(&key(id.clone()), 0, None, 2).unwrap();
+    assert_eq!(wires(&drain(&mut e)).len(), 1);
+}
+#[test]
+fn fix1_m3_cleanup_large_requests_are_bounded_summaries() {
+    let mut e = active();
+    e.stop(0).unwrap();
+    drain(&mut e);
+    for id in 0..8 {
+        let mut p = params("root");
+        p["command"] = json!("x".repeat(700_000));
+        send(&mut e, req(json!(id), COMMAND, p), 1);
+        assert!(e.buffered_bytes() <= QUEUE_SHARE_MAX);
+    }
+    let actions = drain(&mut e);
+    assert_eq!(wires(&actions).len(), 8);
+    assert!(!actions.iter().any(|a| matches!(a, Action::Ui { event: UiEvent::Request { .. } })));
+    assert_eq!(e.pending_count(), 0);
+}
+#[test]
+fn fix1_m3_hard_cap_all_phases_and_resource_abort() {
+    for phase in [Phase::Ready, Phase::Interrupting, Phase::Terminating, Phase::Killing, Phase::Joining, Phase::Failed]
+    {
+        let mut e = ready();
+        e.phase = phase;
+        let mut limited = false;
+        for _ in 0..8 {
+            if e.ui(UiEvent::Activity {
+                origin: ActivityOrigin::Notification,
+                generation: 41,
+                method: "synthetic".into(),
+                params: json!({"p":"x".repeat(700_000)}),
+            })
+            .is_err()
+            {
+                limited = true;
+                break;
+            }
+        }
+        assert!(limited);
+        assert!(e.buffered_bytes() <= QUEUE_SHARE_MAX);
+    }
+    let mut e = active();
+    assert_eq!(e.receive(41, &vec![b'x'; LINE_MAX + 1], 1), Err(Error::Limit));
+    assert_eq!(e.phase(), Phase::Killing);
+    assert!(e.buffered_bytes() <= QUEUE_SHARE_MAX);
+    let a = drain(&mut e);
+    assert!(a.iter().any(|a| matches!(a, Action::Kill)));
+    assert!(a.iter().any(|a| matches!(a,Action::Ui{event:UiEvent::Error{code,..}} if code=="codex_resource_limit")));
+}
+#[test]
+fn fix1_m4_driver_preserves_fault_and_receive_error_reasons() {
+    for error in [Error::Limit, Error::Transport] {
+        for from_result in [false, true] {
+            let fake = if from_result {
+                Fake { receive_error: Some(error), ..Fake::default() }
+            } else {
+                Fake { incoming: VecDeque::from([process::Frame::Fault(error)]), ..Fake::default() }
+            };
+            let mut d = driver::Driver::new(active(), fake);
+            let ui = d.step(0, Duration::ZERO).unwrap();
+            assert!(ui.iter().any(|u| matches!(u,UiEvent::Error{code,..} if code==error.code())));
+            assert!(!d.engine.can_send());
+        }
+    }
+    let mut d =
+        driver::Driver::new(active(), Fake { incoming: VecDeque::from([process::Frame::Eof]), ..Fake::default() });
+    assert!(!d.step(0, Duration::ZERO).unwrap().iter().any(|u| matches!(u, UiEvent::Error { .. })));
+}
+#[test]
+fn fix1_m5_empty_mcp_required_or_unsupported_assertion_never_accepts() {
+    for schema in [
+        json!({"type":"object","properties":{},"required":["requiredToken"]}),
+        json!({"type":"object","properties":{"present":{"type":"string"}},"required":["missing"]}),
+        json!({"type":"object","properties":{},"required":["requiredToken"],"additionalProperties":false}),
+        json!({"type":"object","properties":{},"allOf":[{"required":["requiredToken"]}]}),
+        json!({"type":"object","properties":{},"not":{}}),
+    ] {
+        let mut p = mcp_params("root");
+        p["requestedSchema"] = schema;
+        // Pin decoder permits required on an otherwise empty form. Unsupported additional
+        // schema assertions are also checked directly, as pin may reject them at the wire.
+        assert!(matches!(approval::menu(MCP, &p), Err(Error::Unsupported)));
+        if Document::Requests.validate(&req(json!(19), MCP, p.clone())) {
+            let mut e = ready();
+            send(&mut e, req(json!(19), MCP, p), 0);
+            let w = wires(&drain(&mut e));
+            assert_eq!(
+                w,
+                vec![json!({"id":19,"error":{"code":-32601,"message":"RF Code does not support this request"}})]
+            );
+            assert_eq!(e.pending_count(), 0);
+        }
+    }
+    let mut p = mcp_params("root");
+    p["requestedSchema"]["required"] = json!([]);
+    let menu = approval::menu(MCP, &p).unwrap();
+    assert!(!menu.form);
+    assert_eq!(menu.choices.len(), 4);
+    assert_eq!(approval::input(MCP, &p, &menu, 1, None).unwrap()["_meta"]["persist"], "session");
+}
+#[test]
+fn fix1_l1_post_publish_sync_failure_is_uncertain_and_not_admission() {
+    use std::os::unix::fs::PermissionsExt;
+    let path = std::env::temp_dir().join(format!("forge-fix1-consent-{}", std::process::id()));
+    std::fs::create_dir_all(&path).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let store = consent::ConsentStore::new(&path).unwrap();
+    let tuple = ConsentTuple::expected("synthetic");
+    store.inject_directory_sync_failure(true);
+    assert_eq!(store.set(&tuple, true), Ok(consent::CommitOutcome::PublishedUncertain));
+    assert!(!store.accepted(&tuple));
+    let published: Value = serde_json::from_slice(&std::fs::read(path.join("codex-c2-consent.json")).unwrap()).unwrap();
+    assert_eq!(published["accepted"], true);
+    store.inject_directory_sync_failure(false);
+    assert!(!store.accepted(&tuple)); // same instance cannot turn uncertain into admission.
+    let reopened = consent::ConsentStore::new(&path).unwrap();
+    reopened.inject_directory_sync_failure(true);
+    assert!(!reopened.accepted(&tuple));
+    reopened.inject_directory_sync_failure(false);
+    assert!(reopened.accepted(&tuple)); // successful recovery barrier.
+    assert_eq!(store.set(&tuple, true), Ok(consent::CommitOutcome::Durable));
+    assert!(store.accepted(&tuple));
+    store.inject_directory_sync_failure(true);
+    assert_eq!(store.set(&tuple, false), Ok(consent::CommitOutcome::PublishedUncertain));
+    assert!(!store.accepted(&tuple));
+    store.inject_directory_sync_failure(false);
+    assert_eq!(store.set(&tuple, false), Ok(consent::CommitOutcome::Durable));
+    assert!(!store.accepted(&tuple));
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn fix1_m3_repeated_overflow_cannot_extend_cleanup_deadline() {
+    let mut e = active();
+    let _: Result<(), Error> = e.fail(Error::Limit);
+    let deadline = e.cleanup_deadline;
+    for now in [1, 500, 1500, 1999] {
+        e.receive(41, &vec![b'x'; LINE_MAX + 1], now).unwrap_err();
+        assert_eq!(e.cleanup_deadline, deadline);
+        assert!(e.buffered_bytes() <= QUEUE_SHARE_MAX);
+    }
+    e.tick(deadline).unwrap();
+    assert_eq!(e.phase(), Phase::Joining);
+    let join_deadline = e.cleanup_deadline;
+    e.receive(41, &vec![b'x'; LINE_MAX + 1], deadline + 1).unwrap_err();
+    assert_eq!(e.phase(), Phase::Joining);
+    assert_eq!(e.cleanup_deadline, join_deadline);
+    assert!(drain(&mut e).iter().any(|a| matches!(a, Action::Join)));
 }

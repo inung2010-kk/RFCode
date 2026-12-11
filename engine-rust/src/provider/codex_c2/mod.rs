@@ -59,6 +59,7 @@ pub enum Error {
     Clock,
     Transport,
     Cleanup,
+    CleanupUnverified,
     Busy,
 }
 impl Error {
@@ -74,6 +75,7 @@ impl Error {
             Self::Clock => "codex_clock_error",
             Self::Transport => "codex_transport_error",
             Self::Cleanup => "codex_cleanup_incomplete",
+            Self::CleanupUnverified => "codex_cleanup_unverified",
             Self::Busy => "connection_busy",
         }
     }
@@ -354,6 +356,7 @@ pub struct Engine {
     cwd: String,
     model: Option<String>,
     auth_valid: bool,
+    ownership_unverified: bool,
 }
 impl Engine {
     pub fn new(
@@ -393,6 +396,7 @@ impl Engine {
             cwd: cwd.into(),
             model,
             auth_valid: true,
+            ownership_unverified: false,
         };
         e.call("initialize",json!({"clientInfo":{"name":CLIENT_NAME,"version":env!("CARGO_PKG_VERSION")},"capabilities":{"experimentalApi":true,"requiredHumanApproval":true}}),Call::Initialize)?;
         Ok(e)
@@ -446,18 +450,42 @@ impl Engine {
             .min()
             .or_else(|| self.silence.map(|s| s.saturating_add(if self.noticed { ABORT_MS } else { NOTICE_MS })))
     }
-    fn emit(&mut self, a: Action) -> Result<(), Error> {
-        let n = serde_json::to_vec(&a).map_err(|_| Error::Protocol)?.len();
-        if self.queue_bytes + self.pending_bytes + n > QUEUE_SHARE_MAX - 65536
-            && !matches!(
-                self.phase,
-                Phase::Interrupting | Phase::Terminating | Phase::Killing | Phase::Joining | Phase::Failed
-            )
-        {
+    // One hard engine share in every phase; the transport owns the other share.
+    // Reserve 64KiB for small terminal/control actions, never for arbitrary data.
+    fn prepare_batch(&self, actions: Vec<Action>, releasing: usize) -> Result<Vec<(Action, usize)>, Error> {
+        let mut batch = Vec::new();
+        let mut size = 0usize;
+        let mut data = false;
+        for action in actions {
+            if let Action::Wire { message, .. } = &action {
+                if serde_json::to_vec(message).map_err(|_| Error::Protocol)?.len() > LINE_MAX {
+                    return Err(Error::Limit);
+                }
+            }
+            data |= matches!(
+                &action,
+                Action::Wire { .. } | Action::Ui { event: UiEvent::Request { .. } | UiEvent::Activity { .. } }
+            );
+            let n = serde_json::to_vec(&action).map_err(|_| Error::Protocol)?.len();
+            size = size.checked_add(n).ok_or(Error::Limit)?;
+            batch.push((action, n));
+        }
+        let cap = if data { QUEUE_SHARE_MAX - 65536 } else { QUEUE_SHARE_MAX };
+        let retained = self.buffered_bytes().checked_sub(releasing).ok_or(Error::Protocol)?;
+        if retained.checked_add(size).ok_or(Error::Limit)? > cap {
             return Err(Error::Limit);
         }
-        self.queue_bytes += n;
-        self.queue.push_back((a, n));
+        Ok(batch)
+    }
+    fn commit_batch(&mut self, batch: Vec<(Action, usize)>) {
+        for (action, n) in batch {
+            self.queue_bytes += n;
+            self.queue.push_back((action, n));
+        }
+    }
+    fn emit(&mut self, a: Action) -> Result<(), Error> {
+        let batch = self.prepare_batch(vec![a], 0)?;
+        self.commit_batch(batch);
         Ok(())
     }
     fn ui(&mut self, event: UiEvent) -> Result<(), Error> {
@@ -527,7 +555,7 @@ impl Engine {
     }
     /// Receiver runs before root startup response and remains open for all child requests.
     pub fn receive(&mut self, generation: u64, line: &[u8], now: u64) -> Result<(), Error> {
-        if generation != self.generation || self.phase == Phase::Discarded {
+        if generation != self.generation || matches!(self.phase, Phase::Discarded | Phase::Failed) {
             return Ok(());
         }
         self.tick(now)?;
@@ -586,6 +614,29 @@ impl Engine {
         if self.ledger.len() >= LEDGER_MAX {
             return Err(Error::Limit);
         }
+        if !matches!(self.phase, Phase::Ready | Phase::Initializing | Phase::Starting) {
+            self.ledger.insert(
+                id.clone(),
+                Pending {
+                    method: method.clone(),
+                    params: Value::Null,
+                    menu: approval::Menu { choices: vec![], form: false },
+                    known: false,
+                    deadline: self.now.saturating_add(REQUEST_TIMEOUT_MS),
+                    size: 0,
+                    identity,
+                    delivery: Delivery::NotAttempted,
+                },
+            );
+            let unsupported =
+                ![approval::COMMAND, approval::FILE, approval::PERMISSIONS, approval::MCP, approval::INPUT]
+                    .contains(&method.as_str());
+            let result = self.reject(&id, CloseReason::Stopping, unsupported);
+            if result.is_err() {
+                self.ledger.remove(&id);
+            }
+            return result;
+        }
         let known = p["threadId"].as_str().is_some_and(|t| self.threads.get(t).is_some_and(|s| !s.closed));
         let terminal = p["threadId"]
             .as_str()
@@ -607,7 +658,7 @@ impl Engine {
             .zip(p["itemId"].as_str())
             .and_then(|((t, u), i)| self.items.get(&(t.into(), u.into(), i.into())).cloned());
         // Unsupported requests still surface as received, not as successful fake tool calls.
-        self.ui(UiEvent::Request {
+        let request_event = UiEvent::Request {
             session_id: self.session_id.clone(),
             root_thread_id: self.root.clone(),
             key: key.clone(),
@@ -618,8 +669,15 @@ impl Engine {
             form: menu.form,
             bound_item,
             deadline_ms: self.now.saturating_add(REQUEST_TIMEOUT_MS),
-        })?;
+        };
+        if self.buffered_bytes().saturating_add(size) > QUEUE_SHARE_MAX - 65536 {
+            return Err(Error::Limit);
+        }
         self.pending_bytes += size;
+        if let Err(error) = self.ui(request_event) {
+            self.pending_bytes -= size;
+            return Err(error);
+        }
         self.ledger.insert(
             id.clone(),
             Pending {
@@ -654,34 +712,51 @@ impl Engine {
         reason: CloseReason,
         delivery: Delivery,
     ) -> Result<(), Error> {
-        let p = self.ledger.get_mut(id).ok_or(Error::Stale)?;
+        let message = result.map(|result| json!({"id":id,"result":result}));
+        self.close_message(id, message, reason, delivery)
+    }
+    fn close_message(
+        &mut self,
+        id: &RpcId,
+        message: Option<Value>,
+        reason: CloseReason,
+        delivery: Delivery,
+    ) -> Result<(), Error> {
+        let p = self.ledger.get(id).ok_or(Error::Stale)?;
         if p.delivery != Delivery::NotAttempted {
             return Err(Error::Stale);
         }
+        let key = RequestKey { generation: self.generation, id: id.clone() };
+        let mut actions = Vec::new();
+        if let Some(message) = message {
+            actions.push(Action::Wire { message, key: Some(key.clone()) });
+        }
+        actions.push(Action::Ui {
+            event: UiEvent::Closed {
+                key,
+                reason,
+                message: (reason == CloseReason::Timeout).then(|| TIMEOUT_NOTICE.into()),
+                delivery,
+            },
+        });
+        // Encode, line cap, combined queue and Closed reservation precede all ledger mutation.
+        let batch = self.prepare_batch(actions, p.size)?;
+        let p = self.ledger.get_mut(id).ok_or(Error::Stale)?;
         p.delivery = delivery;
-        self.pending_bytes = self.pending_bytes.saturating_sub(p.size);
+        self.pending_bytes -= p.size;
         p.params = Value::Null;
         p.menu.choices.clear();
-        // Keep only a fixed payload digest for replay identity; scrub request secrets after closure.
-        let key = RequestKey { generation: self.generation, id: id.clone() };
-        if let Some(result) = result {
-            self.wire(json!({"id":id,"result":result}), Some(key.clone()))?;
-        }
-        self.ui(UiEvent::Closed {
-            key,
-            reason,
-            message: (reason == CloseReason::Timeout).then(|| TIMEOUT_NOTICE.into()),
-            delivery,
-        })?;
+        self.commit_batch(batch);
         self.activity();
         Ok(())
     }
     fn reject(&mut self, id: &RpcId, reason: CloseReason, unsupported: bool) -> Result<(), Error> {
         if unsupported {
-            self.close(id, None, reason, Delivery::Queued)?;
-            self.wire(
-                json!({"id":id,"error":{"code":-32601,"message":"RF Code does not support this request"}}),
-                Some(RequestKey { generation: self.generation, id: id.clone() }),
+            self.close_message(
+                id,
+                Some(json!({"id":id,"error":{"code":-32601,"message":"RF Code does not support this request"}})),
+                reason,
+                Delivery::Queued,
             )
         } else {
             let p = self.ledger.get(id).ok_or(Error::Stale)?;
@@ -1047,6 +1122,9 @@ impl Engine {
     /// A process/tree/join adapter must provide positive completion; never inferred from silence.
     pub fn cleaned(&mut self, owned_tree_empty: bool, all_joined: bool, now: u64) -> Result<(), Error> {
         self.clock(now)?;
+        if self.ownership_unverified {
+            return Err(Error::CleanupUnverified);
+        }
         if !matches!(
             self.phase,
             Phase::Interrupting | Phase::Terminating | Phase::Killing | Phase::Joining | Phase::Failed
@@ -1068,16 +1146,58 @@ impl Engine {
         self.queue_bytes = 0;
         self.ui(UiEvent::Discarded { generation: self.generation })
     }
+    pub(super) fn report_and_stop(&mut self, error: Error, now: u64) -> Result<(), Error> {
+        self.clock(now)?;
+        let _: Result<(), Error> = self.fail(error);
+        Ok(())
+    }
+    pub(super) fn cleanup_unverified(&mut self, now: u64) -> Result<(), Error> {
+        self.clock(now)?;
+        self.ownership_unverified = true;
+        self.phase = Phase::Failed;
+        self.silence = None;
+        self.ui(UiEvent::Error { generation: self.generation, code: Error::CleanupUnverified.code().into() })
+    }
     fn fail<T>(&mut self, e: Error) -> Result<T, Error> {
         self.queue.clear();
         self.queue_bytes = 0;
+        if e == Error::Limit {
+            // Hard overflow has no room for arbitrary payloads. Scrub them and reserve only
+            // a fixed error + KILL; do not claim a terminal answer was delivered.
+            self.pending_bytes = 0;
+            self.items.clear();
+            self.item_bytes = 0;
+            for p in self.ledger.values_mut() {
+                if matches!(p.delivery, Delivery::NotAttempted | Delivery::Queued) {
+                    p.delivery = Delivery::Undelivered;
+                }
+                p.params = Value::Null;
+                p.menu.choices.clear();
+                p.size = 0;
+            }
+            let control = match self.phase {
+                Phase::Joining => Action::Join,
+                Phase::Killing | Phase::Failed => Action::Kill,
+                _ => {
+                    self.phase = Phase::Killing;
+                    self.cleanup_deadline = self.now.saturating_add(STEP_MS);
+                    Action::Kill
+                }
+            };
+            self.silence = None;
+            let _ = self.ui(UiEvent::Error { generation: self.generation, code: e.code().into() });
+            let _ = self.emit(control);
+            return Err(e);
+        }
         for p in self.ledger.values_mut() {
             if p.delivery == Delivery::Queued {
                 p.delivery = Delivery::Undelivered;
             }
         }
         let _ = self.ui(UiEvent::Error { generation: self.generation, code: e.code().into() });
-        let _ = self.stop(self.now);
+        if self.stop(self.now).is_err() {
+            return self.fail(Error::Limit);
+        }
         Err(e)
     }
 }

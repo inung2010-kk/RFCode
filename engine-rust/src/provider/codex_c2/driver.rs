@@ -59,7 +59,7 @@ impl<T: Transport> Driver<T> {
         self.engine.tick(now)?;
         let mut ui = Vec::new();
         self.flush(now, &mut ui)?;
-        if self.engine.phase() == Phase::Discarded {
+        if matches!(self.engine.phase(), Phase::Discarded | Phase::Failed) {
             return Ok(ui);
         }
         // Flush may itself have taken time; bound waiting from a fresh clock sample.
@@ -89,7 +89,10 @@ impl<T: Transport> Driver<T> {
                     self.engine.stop(now)?;
                 }
             }
-            Ok(Some(Frame::Eof | Frame::Fault(_))) | Err(_) => {
+            Ok(Some(Frame::Fault(error))) | Err(error) => {
+                self.engine.report_and_stop(error, now)?;
+            }
+            Ok(Some(Frame::Eof)) => {
                 self.engine.stop(now)?;
             }
             Ok(None) => {}
@@ -144,15 +147,27 @@ impl<T: Transport> Driver<T> {
                         self.joined = true;
                         self.engine.cleaned(true, true, now)?;
                     }
+                    Err(Error::CleanupUnverified) => {
+                        self.engine.cleanup_unverified(now)?;
+                    }
                     Err(Error::Cleanup) => {}
                     Err(e) => return Err(e),
                 },
             }
         }
         // Joining may require a later scheduler wake, but never beyond the engine's 2s join cap.
-        if self.engine.phase() == Phase::Joining && !self.joined && self.transport.join(Duration::ZERO).is_ok() {
-            self.joined = true;
-            self.engine.cleaned(true, true, now)?;
+        if self.engine.phase() == Phase::Joining && !self.joined {
+            match self.transport.join(Duration::ZERO) {
+                Ok(()) => {
+                    self.joined = true;
+                    self.engine.cleaned(true, true, now)?;
+                }
+                Err(Error::CleanupUnverified) => {
+                    self.engine.cleanup_unverified(now)?;
+                }
+                Err(Error::Cleanup) => {}
+                Err(e) => return Err(e),
+            }
             while let Some(action) = self.engine.next_action() {
                 if let Action::Ui { event } = action {
                     ui.push(event);
