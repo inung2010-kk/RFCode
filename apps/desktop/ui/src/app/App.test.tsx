@@ -112,7 +112,7 @@ describe("S3 · conversation", () => {
     await act(async () => { call.reply.resolve({ accepted: true, opId: "o1" }); await flush(); });
     expect(box.value).toBe("");
   });
-  it("shows the timeout text, and Not executed only with Rust evidence", async () => {
+  it("shows the timeout text, and The action did not run. only with Rust evidence", async () => {
     const { transport, clock } = await mount(snapshot());
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "hello" } });
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
@@ -129,7 +129,8 @@ describe("S3 · conversation", () => {
         snapshot: snapshot({ rejectedActions: [{ clientActionId: "ns.1", notExecuted: true }] }) }));
       await flush();
     });
-    expect(screen.getByText(S.notExecuted)).toBeTruthy();
+    expect(screen.getByText(S.notExecuted).getAttribute("role")).toBe("status");
+    expect(screen.queryByText("Failed")).toBeNull();
   });
   it("running: Responding…, Stop sends rf_turn_stop, then Stopping…", async () => {
     const { transport, push } = await mount(snapshot({ badge: "running", turn: { handle: "t1", stopping: false } }));
