@@ -1053,10 +1053,10 @@ fn g4c_fake_window_close_cancels_the_sign_in_and_leaves_no_child() {
     let mut harness = Harness::start("g4c-close", &sign_in_script(), EngineLimits::default());
     harness.pump_until(Duration::from_secs(3), idle);
     harness.send_input(Input::SignIn(rf_code_state::Provider::ClaudeCode));
-    harness.pump_until(Duration::from_secs(3), |s| {
-        s.connection_task() == rf_code_state::ConnectionTask::SigningIn(rf_code_state::Provider::ClaudeCode)
-    });
-    drain(&mut harness, Duration::from_millis(100));
+    // SigningIn is local intent, not the remote ACK. Closing this acknowledged attempt must
+    // send exactly one cancel; no elapsed sleep can establish that ordering.
+    harness.pump_until(Duration::from_secs(3), |s| s.current_login_attempt().is_some());
+    assert_eq!(harness.state.current_login_attempt().map(|a| a.as_str()), Some(ATTEMPT), "login ACK before close");
     let pid = harness.client.pid();
     harness.send_input(Input::WindowClosing);
     assert_eq!(harness.state.signing_in(), None);

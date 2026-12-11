@@ -121,7 +121,14 @@ impl Harness {
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
             assert!(!remaining.is_zero(), "condition not reached: phase={:?}", self.state.phase());
-            let input = self.events.recv_timeout(remaining).expect("event before deadline");
+            let input = self.events.recv_timeout(remaining).unwrap_or_else(|_| {
+                panic!(
+                    "condition not reached before deadline: phase={:?}, connection_task={:?}, login_ack={}",
+                    self.state.phase(),
+                    self.state.connection_task(),
+                    self.state.current_login_attempt().is_some(),
+                )
+            });
             // App commands (conversation files) are not for the engine.
             for command in self.state.reduce(input).into_iter().filter(|c| c.generation().is_some()) {
                 self.client.send(command).expect("send state command");
