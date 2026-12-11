@@ -1,6 +1,6 @@
 import * as React from "react";
 import type { ControlStatus } from "@/bridge/client";
-import type { Commands } from "@/bridge/commands";
+import { promptKey, type Commands } from "@/bridge/commands";
 import type { DisplayItem, Message as MessageDto, RequestPreview, Snapshot } from "@/bridge/dto";
 import { S, editSummary } from "@/strings";
 import { ChangedFiles } from "@/vendor/chatcn/ui/changed-files";
@@ -125,16 +125,17 @@ export function ChangesPanel({ items, selected, onSelectFile }:
 }
 
 // Composer: typing stays enabled; only Send follows sendEnabled. No model picker ("Codex default").
-// GUARD H-1: while a prompt is unresolved, the composer shows its original text read-only, and Send
-// retries exactly it, only in its own conversation. Rust's evidence (accepted or notExecuted) frees it.
+// GUARD H-1: while this conversation's prompt is unresolved, the composer shows its original text
+// read-only, and Send retries exactly it. Rust's evidence (accepted or notExecuted) frees it. Each
+// conversation has its own record, so another conversation's prompt never locks this one (recheck M-1).
 export function Composer({ snapshot, controls, commands }:
   { snapshot: Snapshot; controls: Controls; commands: Commands }) {
   const [draft, setDraft] = React.useState("");
   const running = snapshot.turn !== null;
-  const submit = controls["prompt.submit"];
+  const handle = snapshot.activeConversationHandle;
+  const submit = handle === null ? undefined : controls[promptKey(handle)];
   const pending = submit?.status === "pending";
-  const frozen = commands.frozenPrompt();
-  const retryHere = frozen === null || frozen.conversationHandle === snapshot.activeConversationHandle;
+  const frozen = handle === null ? null : commands.frozenPrompt(handle);
   const prevSubmit = React.useRef(submit);
   React.useEffect(() => {
     // Clear the draft only after Rust accepted it.
@@ -152,14 +153,14 @@ export function Composer({ snapshot, controls, commands }:
     {consentButton && <div className="flex justify-end">
       <button type="button" className={button} onClick={() => commands.reviewConsent()}>{S.openSettings}</button>
     </div>}
-    <PromptInput value={frozen ? frozen.text : draft} onValueChange={frozen ? keepFrozen : setDraft}
-      canSend={snapshot.sendEnabled && !pending && retryHere}
+    <PromptInput value={frozen ?? draft} onValueChange={frozen !== null ? keepFrozen : setDraft}
+      canSend={snapshot.sendEnabled && !pending}
       running={running} disabledReason={reason}
       onSend={text => { commands.submitPrompt(text); }}
       onStop={running ? () => commands.stopTurn() : undefined} />
     {snapshot.turn?.stopping && <p className="text-fg-muted" role="status">{S.stopping}</p>}
     <ControlNote status={submit} />
-    {frozen && !pending && <p className="text-fg-muted" role="status">{S.retrySendsOriginal}</p>}
+    {frozen !== null && !pending && <p className="text-fg-muted" role="status">{S.retrySendsOriginal}</p>}
     <p className="mt-2 text-center text-fg-subtle">{S.keptOnThisMac}</p>
   </div>;
 }

@@ -163,6 +163,14 @@ export class BridgeClient {
       controls[key] = resolved;
       this.records.delete(key);
     }
+    // GUARD recheck M-1: a prompt whose conversation is gone can never be retried, and Rust may
+    // never report it. Its record is let go; the control keeps "no answer" (never notExecuted).
+    for (const [key, record] of this.records) {
+      if (record.command !== "rf_prompt_submit"
+        || snapshot.conversations.some(c => c.handle === record.targetHandle)) continue;
+      this.records.delete(key);
+      if (controls[key]?.status === "pending") controls[key] = { status: "unknown" };
+    }
     for (const operation of snapshot.operations) {
       if (operation.terminal) this.queueAck(operation.terminal);
       for (const [key, control] of Object.entries(controls)) {

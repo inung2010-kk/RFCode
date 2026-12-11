@@ -79,7 +79,7 @@ describe("frozen retry", () => {
     commands.submitPrompt("hello");
     clock.advance(5000);
     await flush();
-    expect(client.getState().controls["prompt.submit"]).toEqual({ status: "timeout" });
+    expect(client.getState().controls["prompt.submit.c1"]).toEqual({ status: "timeout" });
     // The view moves to epoch 2 and revision 8 before the user clicks again.
     client.attach();
     transport.attaches[1]!.reply.resolve(envelope("2", "0", { type: "snapshot", snapshot: snapshot({ revision: "8" }) }));
@@ -96,37 +96,104 @@ describe("frozen retry", () => {
     await flush();
     expect(commands.submitPrompt("edited later")).toBe(false);
     expect(transport.commands("rf_prompt_submit")).toHaveLength(1);
-    expect(commands.frozenPrompt()).toEqual({ text: "hello", conversationHandle: "c1" });
-    client.clearControl("prompt.submit");
+    expect(commands.frozenPrompt("c1")).toBe("hello");
+    client.clearControl("prompt.submit.c1");
     expect(commands.submitPrompt("edited later")).toBe(false);
-    expect(commands.frozenPrompt()?.text).toBe("hello");
+    expect(commands.frozenPrompt("c1")).toBe("hello");
   });
   it("GUARD H-1: unknown stays frozen too, and only notExecuted evidence releases it", async () => {
     const { transport, commands, client, channel } = await attached();
     commands.submitPrompt("hello");
     transport.last("rf_prompt_submit").reply.resolve({ accepted: false, code: "staleTarget" });
     await flush();
-    expect(client.getState().controls["prompt.submit"]).toEqual({ status: "unknown" });
+    expect(client.getState().controls["prompt.submit.c1"]).toEqual({ status: "unknown" });
     transport.attaches[1]!.reply.resolve(envelope("2", "0", { type: "snapshot", snapshot: snapshot() }));
     await flush();
     expect(commands.submitPrompt("other")).toBe(false);
-    expect(commands.frozenPrompt()?.text).toBe("hello");
+    expect(commands.frozenPrompt("c1")).toBe("hello");
     transport.attaches[1]!.send(envelope("2", "1", { type: "snapshot",
       snapshot: snapshot({ rejectedActions: [{ clientActionId: "ns.1", notExecuted: true }] }) }));
-    expect(commands.frozenPrompt()).toBeNull();
+    expect(commands.frozenPrompt("c1")).toBeNull();
     expect(commands.submitPrompt("other")).toBe(true);
     expect(transport.last("rf_prompt_submit").request.text).toBe("other");
     expect(transport.last("rf_prompt_submit").request.context.clientActionId).toBe("ns.2");
     void channel;
   });
-  it("GUARD H-1: a retry to another conversation is refused", async () => {
-    const { transport, commands, clock, channel } = await attached();
+  // GUARD recheck M-1: one prompt record per conversation; a vanished conversation lets go.
+  const two = (over: Partial<Snapshot> = {}) => snapshot({
+    conversations: [
+      { handle: "c1", title: { kind: "text", text: "First" }, updatedMs: "1" },
+      { handle: "c2", title: { kind: "text", text: "Second" }, updatedMs: "2" },
+    ], ...over });
+  const onlyC2 = (over: Partial<Snapshot> = {}) => snapshot({ activeConversationHandle: "c2",
+    conversations: [{ handle: "c2", title: { kind: "text", text: "Second" }, updatedMs: "2" }], ...over });
+  it("6-1/Q1: a timed-out prompt whose conversation is deleted frees the next conversation", async () => {
+    const { transport, commands, client, clock, channel } = await attached(two());
     commands.submitPrompt("hello");
     clock.advance(5000);
     await flush();
-    channel.send(envelope("1", "1", { type: "snapshot", snapshot: snapshot({ activeConversationHandle: "c2" }) }));
+    channel.send(envelope("1", "1", { type: "snapshot", snapshot: onlyC2() }));
+    for (let i = 0; i < 3; i++) { clock.advance(60000); await flush(); }
+    expect(commands.frozenPrompt("c1")).toBeNull();
+    expect(commands.frozenPrompt("c2")).toBeNull();
+    // No answer is kept as no answer: never "not executed" without Rust evidence.
+    expect(client.getState().controls["prompt.submit.c1"]).toEqual({ status: "timeout" });
+    expect(commands.submitPrompt("new question")).toBe(true);
+    const sent = transport.last("rf_prompt_submit").request;
+    expect(sent.text).toBe("new question");
+    expect(sent.context.targetHandle).toBe("c2");
+    expect(sent.context.clientActionId).toBe("ns.2");
+  });
+  it("6-1: a prompt still in flight when its conversation vanishes becomes unknown, not pending", async () => {
+    const { transport, commands, client, channel } = await attached(two());
+    commands.submitPrompt("hello");
+    channel.send(envelope("1", "1", { type: "snapshot", snapshot: onlyC2() }));
+    expect(client.getState().controls["prompt.submit.c1"]).toEqual({ status: "unknown" });
+    transport.last("rf_prompt_submit").reply.resolve({ accepted: true, opId: "o1" });
+    await flush();
+    expect(client.getState().controls["prompt.submit.c1"]).toEqual({ status: "unknown" });
+  });
+  it("6-1: a prompt whose conversation is still listed stays frozen", async () => {
+    const { commands, clock, channel } = await attached(two());
+    commands.submitPrompt("hello");
+    clock.advance(5000);
+    await flush();
+    channel.send(envelope("1", "1", { type: "snapshot", snapshot: two({ activeConversationHandle: "c2" }) }));
+    expect(commands.frozenPrompt("c1")).toBe("hello");
+  });
+  it("6-2/Q2: while A is frozen (even with Send off), B sends; A retries only its original", async () => {
+    const { transport, commands, clock, channel } = await attached(two());
+    commands.submitPrompt("hello");
+    clock.advance(5000);
+    await flush();
+    channel.send(envelope("1", "1", { type: "snapshot", snapshot: two({ sendEnabled: false }) }));
     expect(commands.submitPrompt("hello")).toBe(false);
-    expect(transport.commands("rf_prompt_submit")).toHaveLength(1);
+    channel.send(envelope("1", "2", { type: "snapshot", snapshot: two({ activeConversationHandle: "c2" }) }));
+    expect(commands.frozenPrompt("c2")).toBeNull();
+    expect(commands.submitPrompt("for B")).toBe(true);
+    expect(transport.last("rf_prompt_submit").request.context.targetHandle).toBe("c2");
+    channel.send(envelope("1", "3", { type: "snapshot", snapshot: two() }));
+    expect(commands.submitPrompt("edited")).toBe(false);
+    expect(commands.submitPrompt("hello")).toBe(true);
+    const sends = transport.commands("rf_prompt_submit");
+    expect(sends.map(c => [c.request.context.targetHandle, c.request.text, c.request.context.clientActionId]))
+      .toEqual([["c1", "hello", "ns.1"], ["c2", "for B", "ns.2"], ["c1", "hello", "ns.1"]]);
+  });
+  it("6-3: A and B both time out; each retries only its own original with its own id", async () => {
+    const { transport, commands, clock, channel } = await attached(two());
+    commands.submitPrompt("for A");
+    channel.send(envelope("1", "1", { type: "snapshot", snapshot: two({ activeConversationHandle: "c2" }) }));
+    commands.submitPrompt("for B");
+    clock.advance(5000);
+    await flush();
+    expect(commands.submitPrompt("for A")).toBe(false);
+    expect(commands.submitPrompt("for B")).toBe(true);
+    channel.send(envelope("1", "2", { type: "snapshot", snapshot: two() }));
+    expect(commands.submitPrompt("for B")).toBe(false);
+    expect(commands.submitPrompt("for A")).toBe(true);
+    const sends = transport.commands("rf_prompt_submit");
+    expect(sends.map(c => [c.request.context.targetHandle, c.request.text, c.request.context.clientActionId]))
+      .toEqual([["c1", "for A", "ns.1"], ["c2", "for B", "ns.2"], ["c2", "for B", "ns.2"], ["c1", "for A", "ns.1"]]);
   });
   it("GUARD H-1: an unresolved rename keeps its title; another title is refused", async () => {
     const { transport, commands, clock } = await attached();

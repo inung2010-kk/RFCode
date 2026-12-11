@@ -169,15 +169,41 @@ describe("S3 · conversation", () => {
     fireEvent.change(box, { target: { value: "edited" } });
     expect(box.value).toBe("edited");
   });
-  it("GUARD H-1: the frozen prompt cannot be sent from another conversation", async () => {
-    const { transport, clock, push } = await mount(snapshot());
+  const c1 = { handle: "c1", title: { kind: "text" as const, text: "First" }, updatedMs: "1" };
+  const c2 = { handle: "c2", title: { kind: "text" as const, text: "Second" }, updatedMs: "2" };
+  async function frozenInC1(conversations = [c1, c2]) {
+    const mounted = await mount(snapshot({ conversations }));
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "hello" } });
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
-    await act(async () => { clock.advance(5000); await flush(); });
-    push(snapshot({ activeConversationHandle: "c2",
-      conversations: [{ handle: "c2", title: { kind: "text", text: "Second" }, updatedMs: "2" }] }));
+    await act(async () => { mounted.clock.advance(5000); await flush(); });
+    expect(screen.getByText(S.retrySendsOriginal)).toBeTruthy();
+    return mounted;
+  }
+  function sendsFreelyInC2(transport: FakeTransport) {
+    const box = screen.getByRole("textbox") as HTMLTextAreaElement;
+    expect(screen.queryByText(S.retrySendsOriginal)).toBeNull();
+    expect(screen.queryByText(S.notExecuted)).toBeNull();
+    fireEvent.change(box, { target: { value: "new question" } });
+    expect(box.value).toBe("new question");
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
-    expect(transport.commands("rf_prompt_submit")).toHaveLength(1);
+    const sent = transport.last("rf_prompt_submit").request;
+    expect([sent.context.targetHandle, sent.text]).toEqual(["c2", "new question"]);
+  }
+  it("recheck M-1 Q1: after c1 is deleted, c2's composer is free and not told \"not executed\"", async () => {
+    const { transport, clock, push } = await frozenInC1();
+    push(snapshot({ activeConversationHandle: "c2", conversations: [c2] }));
+    for (let i = 0; i < 3; i++) await act(async () => { clock.advance(60000); await flush(); });
+    sendsFreelyInC2(transport);
+  });
+  it("recheck M-1 Q2: c1 frozen with Send off never locks c2; back in c1 the original is shown", async () => {
+    const { transport, push } = await frozenInC1();
+    push(snapshot({ conversations: [c1, c2], sendEnabled: false }));
+    expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("hello");
+    push(snapshot({ activeConversationHandle: "c2", conversations: [c1, c2] }));
+    sendsFreelyInC2(transport);
+    push(snapshot({ conversations: [c1, c2] }));
+    expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("hello");
+    expect(screen.getByText(S.retrySendsOriginal)).toBeTruthy();
   });
   it("running: Responding…, Stop sends rf_turn_stop, then Stopping…", async () => {
     const { transport, push } = await mount(snapshot({ badge: "running", turn: { handle: "t1", stopping: false } }));

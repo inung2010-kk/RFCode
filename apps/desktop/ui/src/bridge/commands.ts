@@ -51,20 +51,21 @@ export class Commands {
     if (s?.project) this.client.run("connection.disconnect", "rf_connection_disconnect", s.project.handle, s.revision);
   }
   /**
-   * "Codex default": the request has only context and text. False when nothing was sent. While a
-   * prompt is unresolved, only the same text to the same conversation is sent again (GUARD H-1).
+   * "Codex default": the request has only context and text. False when nothing was sent. Each
+   * conversation has its own record (GUARD recheck M-1): while its prompt is unresolved, only the
+   * same text is sent again there (GUARD H-1); other conversations stay free.
    */
   submitPrompt(text: string): boolean {
     const s = this.snapshot;
     const bytes = promptBytes(text);
-    if (!s || !s.sendEnabled || !s.activeConversationHandle || bytes < 1 || bytes > MAX_PROMPT_BYTES) return false;
-    return this.client.run("prompt.submit", "rf_prompt_submit", s.activeConversationHandle, s.revision, { text });
+    const handle = s?.activeConversationHandle;
+    if (!s || !s.sendEnabled || !handle || bytes < 1 || bytes > MAX_PROMPT_BYTES) return false;
+    return this.client.run(promptKey(handle), "rf_prompt_submit", handle, s.revision, { text });
   }
-  /** The unresolved prompt, frozen: the composer shows it read-only until Rust resolves it. */
-  frozenPrompt(): { text: string; conversationHandle: string } | null {
-    const frozen = this.client.frozenAction("prompt.submit");
-    const text = frozen?.fields.text;
-    return frozen && typeof text === "string" ? { text, conversationHandle: frozen.targetHandle } : null;
+  /** The unresolved prompt of `handle`, frozen: its composer shows it read-only until resolved. */
+  frozenPrompt(handle: string): string | null {
+    const text = this.client.frozenAction(promptKey(handle))?.fields.text;
+    return typeof text === "string" ? text : null;
   }
   stopTurn(): void {
     const s = this.snapshot;
@@ -86,4 +87,9 @@ export class Commands {
     const s = this.snapshot;
     if (s) this.client.run("preferences.update", "rf_preferences_update", s.windowHandle, s.revision, { preferences });
   }
+}
+
+/** The control key of a conversation's prompt (GUARD recheck M-1: one record per conversation). */
+export function promptKey(handle: string): string {
+  return `prompt.submit.${handle}`;
 }
