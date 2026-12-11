@@ -1,0 +1,28 @@
+{
+  "policy": "G5-PRO-PUBLIC-ZERO export allowlist",
+  "note": "allowlist, not denylist; never-public roots are rejected even if a pattern would match",
+  "include": [
+    "README.md",
+    "LICENSE",
+    "Cargo.toml",
+    "Cargo.lock",
+    "apps/desktop/Cargo.toml",
+    "apps/desktop/Cargo.lock",
+    "apps/desktop/crates/**",
+    "apps/desktop/ui/**",
+    "crates/**",
+    "engine/**",
+    "engine-rust/**",
+    "contracts/**",
+    "docs/**",
+    "script/**",
+    "tools/**"
+  ],
+  "exclude": [
+    "**/.git/**",
+    "**/target/**",
+    "**/node_modules/**",
+    "**/pro/**",
+    "**/dist/**/*.map"
+  ]
+}

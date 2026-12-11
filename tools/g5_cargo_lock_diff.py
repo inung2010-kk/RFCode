@@ -1,0 +1,364 @@
+#!/usr/bin/env python3
+"""G5-1 desktop Cargo.lock diff gate (stdlib only).
+
+Compares a before/after Cargo.lock and combines the after side with a
+`cargo metadata --filter-platform aarch64-apple-darwin --locked --offline`
+JSON file. Added or changed registry crates must have a checksum, a license,
+and resolved features. Advisory data is required when there is a diff; without
+it the gate is INCOMPLETE, not PASS.
+
+No cargo build, no target code execution, no network. The caller supplies the
+metadata JSON and an optional advisory JSON, so the same evidence can be
+rechecked offline.
+"""
+import argparse
+import json
+from pathlib import Path
+import sys
+
+CRYPTO = {
+    "aes-gcm",
+    "ctr",
+    "ghash",
+    "phf",
+    "phf_codegen",
+    "phf_generator",
+    "phf_macros",
+    "phf_shared",
+    "polyval",
+    "rand_core",
+    "siphasher",
+    "universal-hash",
+}
+
+
+def parse_lock(path):
+    packages = []
+    current = None
+    in_deps = False
+    with open(path, "r", encoding="utf-8") as fh:
+        for raw in fh:
+            line = raw.strip()
+            if line == "[[package]]":
+                if current:
+                    packages.append(current)
+                current = {"name": None, "version": None, "source": None, "checksum": None, "dependencies": []}
+                in_deps = False
+            elif current is not None:
+                if line.startswith("name = "):
+                    current["name"] = _quoted(line[7:])
+                elif line.startswith("version = "):
+                    current["version"] = _quoted(line[10:])
+                elif line.startswith("source = "):
+                    current["source"] = _quoted(line[9:])
+                elif line.startswith("checksum = "):
+                    current["checksum"] = _quoted(line[11:])
+                elif line.startswith("dependencies = ["):
+                    in_deps = True
+                elif in_deps:
+                    if line == "]":
+                        in_deps = False
+                    elif line.startswith('"'):
+                        current["dependencies"].append(_quoted(line))
+    if current:
+        packages.append(current)
+    return [p for p in packages if p["name"] and p["version"]]
+
+
+def _quoted(text):
+    text = text.strip().rstrip(",")
+    if len(text) >= 2 and text[0] == '"' and text[-1] == '"':
+        return text[1:-1]
+    return text
+
+
+def _key(name, version):
+    return name + "@" + version
+
+
+def metadata_map(metadata):
+    packages = {}
+    for item in metadata.get("packages", []):
+        key = _key(item.get("name"), item.get("version"))
+        packages[key] = {
+            "license": item.get("license"),
+            "source": item.get("source"),
+            "features": [],
+        }
+    resolve = metadata.get("resolve") or {}
+    for node in resolve.get("nodes", []):
+        ident = node.get("id", "")
+        # registry+https://...#name@version or path+file:///...#name@version
+        if "#" not in ident:
+            continue
+        frag = ident.rsplit("#", 1)[1]
+        if "@" not in frag:
+            continue
+        name, version = frag.rsplit("@", 1)
+        slot = packages.setdefault(name + "@" + version, {"license": None, "source": None, "features": []})
+        slot["features"] = sorted(node.get("features", []))
+    return packages
+
+
+def _changes(before, after):
+    before_by_name = {}
+    for pkg in before:
+        before_by_name.setdefault(pkg["name"], set()).add(pkg["version"])
+    after_by_name = {}
+    for pkg in after:
+        after_by_name.setdefault(pkg["name"], set()).add(pkg["version"])
+    added, changed, removed = [], [], []
+    for pkg in after:
+        versions = before_by_name.get(pkg["name"])
+        if versions is None:
+            added.append(pkg)
+        elif pkg["version"] not in versions:
+            changed.append(pkg)
+        else:
+            old = next(p for p in before if p["name"] == pkg["name"] and p["version"] == pkg["version"])
+            if old.get("checksum") != pkg.get("checksum") or old.get("source") != pkg.get("source"):
+                changed.append(pkg)
+    for pkg in before:
+        if pkg["version"] not in after_by_name.get(pkg["name"], set()):
+            removed.append(pkg)
+    return added, changed, removed
+
+
+def run(before_path, after_path, metadata_path, advisory_path):
+    result = {
+        "schema": "g5-cargo-lock-gate/v1",
+        "before": str(before_path),
+        "after": str(after_path),
+        "status": "INCOMPLETE",
+        "target": "aarch64-apple-darwin",
+        "summary": {"added": 0, "changed": 0, "removed": 0, "cryptoAdded": 0, "failed": 0},
+        "entries": [],
+        "limitations": [],
+    }
+    try:
+        before = parse_lock(before_path)
+        after = parse_lock(after_path)
+    except OSError as exc:
+        result["reason"] = "lock read failed: " + type(exc).__name__
+        return result, 2
+    try:
+        meta = metadata_map(json.loads(Path(metadata_path).read_text(encoding="utf-8")))
+    except (OSError, json.JSONDecodeError) as exc:
+        result["reason"] = "metadata read failed: " + type(exc).__name__
+        return result, 2
+    advisory = None
+    if advisory_path:
+        try:
+            advisory = json.loads(Path(advisory_path).read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            result["reason"] = "advisory read failed: " + type(exc).__name__
+            return result, 2
+    added, changed, removed = _changes(before, after)
+    result["summary"].update(
+        {"added": len(added), "changed": len(changed), "removed": len(removed)}
+    )
+    if (added or changed) and advisory is None:
+        result["reason"] = "advisory data is missing for a non-empty lock diff"
+        return result, 2
+
+    failures = 0
+    for label, packages in (("added", added), ("changed", changed)):
+        for pkg in sorted(packages, key=lambda item: (item["name"], item["version"])):
+            key = _key(pkg["name"], pkg["version"])
+            info = meta.get(key, {})
+            reasons = []
+            registry = (pkg.get("source") or info.get("source") or "").startswith("registry+")
+            if registry:
+                if not pkg.get("checksum"):
+                    reasons.append("checksum missing")
+                if not info.get("license"):
+                    reasons.append("license missing")
+                advisories = (advisory or {}).get(key, [])
+                if advisories:
+                    reasons.append("advisory")
+            else:
+                if not info.get("license"):
+                    reasons.append("license missing")
+            features = info.get("features", [])
+            if registry and not features:
+                reasons.append("features missing")
+            if reasons:
+                failures += 1
+            if pkg["name"] in CRYPTO:
+                result["summary"]["cryptoAdded"] += 1
+            result["entries"].append(
+                {
+                    "change": label,
+                    "name": pkg["name"],
+                    "version": pkg["version"],
+                    "source": pkg.get("source"),
+                    "checksum": pkg.get("checksum"),
+                    "license": info.get("license"),
+                    "features": features,
+                    "advisory": (advisory or {}).get(key, []),
+                    "verdict": "FAIL" if reasons else "PASS",
+                    "reasons": reasons,
+                }
+            )
+    result["summary"]["failed"] = failures
+    result["status"] = "FAIL" if failures else "PASS"
+    return result, 1 if failures else 0
+
+
+def _lock(packages):
+    lines = ["version = 4", ""]
+    for pkg in packages:
+        lines.append("[[package]]")
+        lines.append('name = "%s"' % pkg["name"])
+        lines.append('version = "%s"' % pkg["version"])
+        if pkg.get("source"):
+            lines.append('source = "%s"' % pkg["source"])
+        if pkg.get("checksum"):
+            lines.append('checksum = "%s"' % pkg["checksum"])
+        lines.append("")
+    return "\n".join(lines)
+
+
+def _metadata(packages):
+    body = {"packages": [], "resolve": {"nodes": []}}
+    for pkg in packages:
+        ident = "registry+https://github.com/rust-lang/crates.io-index#%s@%s" % (pkg["name"], pkg["version"])
+        body["packages"].append(
+            {
+                "name": pkg["name"],
+                "version": pkg["version"],
+                "license": pkg.get("license"),
+                "source": pkg.get("source"),
+                "id": ident,
+            }
+        )
+        body["resolve"]["nodes"].append({"id": ident, "features": pkg.get("features", [])})
+    return body
+
+
+def self_test():
+    checks = []
+    now = "synthetic"
+    with __import__("tempfile").TemporaryDirectory(prefix="g5-cargo-gate-") as directory:
+        root = Path(directory)
+
+        def expect(condition, label):
+            checks.append(label)
+            if not condition:
+                raise RuntimeError(label)
+
+        def write(name, text):
+            path = root / name
+            path.write_text(text, encoding="utf-8")
+            return path
+
+        base = [{"name": "a", "version": "1.0.0", "source": "registry+x", "checksum": "aaa"}]
+        after = [
+            {"name": "a", "version": "1.1.0", "source": "registry+x", "checksum": "bbb"},
+            {"name": "newcrate", "version": "2.0.0", "source": "registry+x", "checksum": "ccc"},
+            {"name": "local", "version": "0.1.0", "source": None, "checksum": None},
+        ]
+        meta = _metadata(
+            [
+                {"name": "a", "version": "1.1.0", "license": "MIT", "source": "registry+x", "features": ["std"]},
+                {"name": "newcrate", "version": "2.0.0", "license": "Apache-2.0", "source": "registry+x", "features": ["default"]},
+                {"name": "local", "version": "0.1.0", "license": "MIT", "source": None, "features": []},
+            ]
+        )
+        before_p = write("before.lock", _lock(base))
+        after_p = write("after.lock", _lock(after))
+        meta_p = write("meta.json", json.dumps(meta))
+        adv_p = write("advisory.json", "{}")
+        result, rc = run(before_p, after_p, meta_p, adv_p)
+        expect(rc == 0 and result["status"] == "PASS", "valid added/changed crates pass")
+        expect(result["summary"]["added"] == 2 and result["summary"]["changed"] == 1, "added/changed counts")
+        a_entry = next(item for item in result["entries"] if item["name"] == "a")
+        expect(a_entry["features"] == ["std"], "features preserved")
+
+        meta_missing = _metadata(
+            [
+                {"name": "a", "version": "1.1.0", "license": None, "source": "registry+x", "features": []},
+                {"name": "newcrate", "version": "2.0.0", "license": None, "source": "registry+x", "features": []},
+                {"name": "local", "version": "0.1.0", "license": None, "source": None, "features": []},
+            ]
+        )
+        meta_bad = write("meta-bad.json", json.dumps(meta_missing))
+        expect(run(before_p, after_p, meta_bad, adv_p)[1] == 1, "missing license/features fails")
+
+        meta_license = _metadata(
+            [
+                {"name": "a", "version": "1.1.0", "license": "MIT", "source": "registry+x", "features": ["std"]},
+                {"name": "newcrate", "version": "2.0.0", "license": None, "source": "registry+x", "features": ["default"]},
+                {"name": "local", "version": "0.1.0", "license": "MIT", "source": None, "features": []},
+            ]
+        )
+        license_p = write("meta-license.json", json.dumps(meta_license))
+        expect(run(before_p, after_p, license_p, adv_p)[1] == 1, "missing license alone fails")
+
+        adv_hit = write("advisory-hit.json", json.dumps({"newcrate@2.0.0": ["RUSTSEC-X"]}))
+        expect(run(before_p, after_p, meta_p, adv_hit)[1] == 1, "advisory fails")
+
+        no_meta = write("meta-none.json", "{}")
+        expect(run(before_p, after_p, no_meta, adv_p)[1] == 1, "empty metadata fails new registry crate")
+
+        expect(run(before_p, after_p, meta_p, None)[1] == 2, "missing advisory file is incomplete")
+
+        same = write("same.lock", _lock(after))
+        result, rc = run(after_p, same, meta_p, None)
+        expect(rc == 0 and result["summary"]["added"] == 0, "empty diff needs no advisory")
+
+        crypto = _lock(
+            [
+                {"name": "a", "version": "1.1.0", "source": "registry+x", "checksum": "bbb"},
+                {"name": "newcrate", "version": "2.0.0", "source": "registry+x", "checksum": "ccc"},
+                {"name": "local", "version": "0.1.0", "source": None, "checksum": None},
+                {"name": "aes-gcm", "version": "0.11.1", "source": "registry+x", "checksum": "ddd"},
+            ]
+        )
+        crypto_p = write("crypto.lock", crypto)
+        cryptometa = _metadata(
+            [
+                {"name": "a", "version": "1.1.0", "license": "MIT", "source": "registry+x", "features": ["std"]},
+                {"name": "newcrate", "version": "2.0.0", "license": "Apache-2.0", "source": "registry+x", "features": ["default"]},
+                {"name": "local", "version": "0.1.0", "license": "MIT", "source": None, "features": []},
+                {"name": "aes-gcm", "version": "0.11.1", "license": "MIT OR Apache-2.0", "source": "registry+x", "features": ["aes"]},
+            ]
+        )
+        cryptometa_p = write("crypto-meta.json", json.dumps(cryptometa))
+        result, rc = run(before_p, crypto_p, cryptometa_p, adv_p)
+        expect(rc == 0 and result["summary"]["cryptoAdded"] == 1, "crypto crate is reported")
+
+        # Path packages are allowed without a checksum but still need provenance/license.
+        path_only = _lock([{"name": "pathcrate", "version": "0.1.0", "source": None, "checksum": None}])
+        path_p = write("path.lock", path_only)
+        path_meta = _metadata([{"name": "pathcrate", "version": "0.1.0", "license": "MIT", "source": None, "features": []}])
+        path_meta_p = write("path-meta.json", json.dumps(path_meta))
+        result, rc = run(write("empty.lock", _lock([])), path_p, path_meta_p, adv_p)
+        expect(rc == 0 and result["summary"]["added"] == 1, "path crate is allowed")
+
+    return {"checks": len(checks), "passed": len(checks), "self_test": "PASS", "fixture": now}
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--before", type=Path)
+    parser.add_argument("--after", type=Path)
+    parser.add_argument("--metadata", type=Path)
+    parser.add_argument("--advisory", type=Path)
+    parser.add_argument("--self-test", action="store_true")
+    args = parser.parse_args(argv)
+    if args.self_test:
+        result = self_test()
+        print(json.dumps(result, indent=2, sort_keys=True))
+        return 0
+    missing = [name for name, value in (("before", args.before), ("after", args.after), ("metadata", args.metadata)) if not value]
+    if missing:
+        print(json.dumps({"status": "INCOMPLETE", "reason": "missing " + ", ".join(missing)}, indent=2))
+        return 2
+    result, rc = run(args.before, args.after, args.metadata, args.advisory)
+    print(json.dumps(result, indent=2, sort_keys=True))
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main())

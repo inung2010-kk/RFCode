@@ -1,0 +1,110 @@
+#!/usr/bin/env python3
+"""Mutation checks for the three G5-1 gate tools (stdlib only).
+
+Each mutation is applied to a temporary copy, never to this checkout. A mutation
+is KILLED only when the copied tool exits non-zero on its own --self-test.
+"""
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+
+HERE = Path(__file__).resolve().parent
+MUTATIONS = [
+    (
+        "npm 168h age check removed",
+        HERE / "g5_npm_lock_check.py",
+        'AGE_SECONDS = 168 * 60 * 60',
+        'AGE_SECONDS = 0',
+    ),
+    (
+        "npm lifecycle script check removed",
+        HERE / "g5_npm_lock_check.py",
+        '''        for key in SCRIPT_KEYS:
+            if scripts.get(key):
+                reasons.append("lifecycle script")
+                break''',
+        '''        for key in SCRIPT_KEYS:
+            if False:
+                reasons.append("lifecycle script")
+                break''',
+    ),
+    (
+        "cargo advisory check removed",
+        HERE / "g5_cargo_lock_diff.py",
+        '''                advisories = (advisory or {}).get(key, [])
+                if advisories:
+                    reasons.append("advisory")''',
+        '''                advisories = (advisory or {}).get(key, [])
+                if False:
+                    reasons.append("advisory")''',
+    ),
+    (
+        "cargo license check removed",
+        HERE / "g5_cargo_lock_diff.py",
+        '''                if not pkg.get("checksum"):
+                    reasons.append("checksum missing")
+                if not info.get("license"):
+                    reasons.append("license missing")''',
+        '''                if not pkg.get("checksum"):
+                    reasons.append("checksum missing")
+                if False:
+                    reasons.append("license missing")''',
+    ),
+    (
+        "scanner never-public check removed",
+        HERE / "g5_pro_public_zero.py",
+        '''    for prefix in roots:
+        prefix = prefix.strip("/")
+        if rel == prefix or rel.startswith(prefix + "/"):
+            return True
+        if ("/" + prefix + "/") in ("/" + rel):
+            return True
+    return False''',
+        '''    return False''',
+    ),
+    (
+        "scanner trust mismatch ignored",
+        HERE / "g5_pro_public_zero.py",
+        '''        if trust.get(key) != value:
+            return None, "trust mismatch: " + key''',
+        '''        if False:
+            return None, "trust mismatch: " + key''',
+    ),
+]
+
+
+def main():
+    results = []
+    with tempfile.TemporaryDirectory(prefix="g5-gate-mutations-") as directory:
+        root = Path(directory)
+        for label, source, old, new in MUTATIONS:
+            target = root / source.name
+            text = source.read_text(encoding="utf-8")
+            if text.count(old) != 1:
+                results.append({"mutation": label, "result": "INVALID", "reason": "old text count != 1"})
+                continue
+            target.write_text(text.replace(old, new), encoding="utf-8")
+            proc = subprocess.run([sys.executable, str(target), "--self-test"], capture_output=True, text=True)
+            results.append(
+                {
+                    "mutation": label,
+                    "result": "KILLED" if proc.returncode != 0 else "SURVIVED",
+                    "rc": proc.returncode,
+                }
+            )
+    body = {
+        "status": "PASS",
+        "mutations": results,
+        "killed": sum(1 for item in results if item["result"] == "KILLED"),
+        "survived": sum(1 for item in results if item["result"] == "SURVIVED"),
+        "invalid": sum(1 for item in results if item["result"] == "INVALID"),
+    }
+    print(json.dumps(body, indent=2, sort_keys=True))
+    return 0 if body["survived"] == 0 and body["invalid"] == 0 else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

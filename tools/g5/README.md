@@ -1,0 +1,85 @@
+# G5-1 gates
+
+These tools are read-only gates for the G5 web UI dependency and Pro-public-zero
+requirements. They use Python 3 standard library, bash and git only. They never
+install packages, run lifecycle scripts, build candidate code, call Codex, read
+HOME/Keychain, or push.
+
+## npm transitive lock gate
+
+`tools/g5_npm_lock_check.py` compares a `package-lock.json` with a baseline.
+Every added or changed direct/transitive/optional resolution must have cached
+registry metadata and pass:
+
+- published at least 168 hours before the checked time;
+- not deprecated and no advisory;
+- no `preinstall`, `install`, or `postinstall` lifecycle script;
+- a license;
+- lock integrity equal to the registry `dist.integrity`;
+- an `https://registry.npmjs.org/` resolved URL.
+
+Missing lock, missing baseline, or missing metadata is `INCOMPLETE` (exit 2),
+never an empty PASS. Registry reads are GET-only and can be cached with
+`--cache-dir`; the cache is the offline recheck input. A separate
+`--advisories` JSON map (`name@version` to advisory list) is required for a
+non-empty diff; without it the gate is `INCOMPLETE`. The lock generator must
+use `npm ci --ignore-scripts`.
+
+## desktop Cargo.lock gate
+
+`tools/g5_cargo_lock_diff.py` compares before/after `apps/desktop/Cargo.lock`
+and combines the after side with a
+`cargo metadata --filter-platform aarch64-apple-darwin --locked --offline` JSON.
+Added/changed registry crates must have a checksum, license and resolved
+features. Advisory data is required for a non-empty diff; missing data is
+`INCOMPLETE`. The tool records the crypto-related set separately and never
+calls cargo itself.
+
+## G5-PRO-PUBLIC-ZERO v2
+
+`tools/g5_pro_public_zero.py` loads `deny_inventory.json`,
+`export_allowlist.json` and `trust.json` from this protected directory. Trust
+records the SHA-256 of the scanner, inventory and allowlist; changing any of
+them without updating trust makes the gate incomplete.
+
+### Detection criteria
+
+- Exact file SHA-256 match: fail.
+- Normalized SHA-256 after comment and whitespace removal: fail.
+- Structure SHA-256 after replacing identifiers/strings/numbers with
+  placeholders: fail (detects rename-only edits).
+- Token 5-gram shingle containment at least 0.55 with a line-count ratio
+  between 0.5 and 2.0: fail (detects partial edits inside the fixed limits).
+- Shingle containment between 0.35 and 0.55: reported as a near miss, not a
+  failure. Larger rewrites are the documented limitation; positive provenance
+  review must cover them.
+- Paths under `ATLAS-g5-0`, `ATLAS-g5-0/chatcn-snapshot/pro`,
+  `ATLAS-g5-1-ext19`, and `ATLAS-g5-1-ext19/src/pro`: fail.
+- A candidate tree carrying a same-name scanner/inventory/allowlist/trust file
+  outside `tools/g5/`: fail.
+- Secret-looking token patterns, `vendor/chatcn/pro/` paths, and symlink escape:
+  fail.
+
+The inventory stores only paths, SHA-256 values and normalized token hashes.
+It never stores a Pro source body, quote or line content.
+
+### Export and certificates
+
+Export accepts only allowlist matches and writes a plain file archive. Git
+bundle, pack, object database and `fetch` are not accepted inputs. The output
+tree is rescanned, and the certificate binds its tree hash to the scanner,
+inventory and allowlist hashes. A push plan additionally requires a release key
+file outside the tree and a certificate with the expected tree hash; the key
+content is never printed.
+
+### What is not proven locally
+
+The repository server settings, direct push by a worker/admin, fork history,
+wiki/page/discussion writes, and tag/attachment publishing are server-side
+controls. Local tests mark them `UNRUN_SERVER` until CEO approval and repository
+configuration. Test 18 (admin bypass empty) is explicitly unrun, not passed.
+Test 11 (patch/idle/data/models/boundary/budget runtime behaviour) belongs to
+SWIFT3/TEST; this tool covers the static category scan only.
+
+`--self-test` uses synthetic fixtures only. It creates a synthetic deny
+inventory and never reads a real Pro file.
