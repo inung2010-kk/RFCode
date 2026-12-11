@@ -531,7 +531,7 @@ pub enum Job {
     SaveSettings(Vec<u8>),
     /// G4-B: answers `true` when every save since the last flush went through (a folder switch
     /// goes on only then).
-    Flush(Sender<bool>),
+    Flush(Sender<()>),
     ReadRecent(Sender<RecentFolders>),
     /// Recent-folders bytes; the answer is the failure for the warning, if any.
     SaveRecent(Vec<u8>, Sender<Result<(), String>>),
@@ -592,20 +592,18 @@ impl StoreWorker {
         std::thread::Builder::new().name("rf-store".into()).spawn(move || {
             let _finished = finished;
             let mut store = store;
-            let mut save_failed = false;
             while let Ok(job) = inbox.recv() {
                 match job {
                     Job::List(reply) => drop(reply.send(store.list())),
                     Job::Load(id, reply) => drop(reply.send(store.load(id))),
                     Job::Save(id, bytes, reply) => {
-                        let result = store.save(id, &bytes);
-                        save_failed |= result.is_err();
-                        drop(reply.send(result));
+                        drop(reply.send(store.save(id, &bytes)));
                     }
                     Job::Delete(id, reply) => drop(reply.send(store.delete(id))),
                     Job::DeleteAll(reply) => drop(reply.send(store.delete_all())),
                     Job::SaveSettings(bytes) => drop(store.save_settings(&bytes)),
-                    Job::Flush(reply) => drop(reply.send(!std::mem::take(&mut save_failed))),
+                    // A barrier only (G4B-H1): each save answers for itself.
+                    Job::Flush(reply) => drop(reply.send(())),
                     Job::ReadRecent(reply) => drop(reply.send(store.read_recent())),
                     Job::SaveRecent(bytes, reply) => {
                         drop(reply.send(store.save_recent(&bytes).map_err(|e| io_text(&e))))
@@ -1027,18 +1025,20 @@ mod tests {
     }
 
     #[test]
-    fn g4b_flush_reports_a_failed_save_once() {
+    fn g4b1_flush_is_a_barrier_and_each_save_answers_for_itself() {
+        // G4B-H1: no failure is kept between flushes; the failed save's own answer says it.
         let dir = TempDir::new("flush");
         let mut worker = StoreWorker::start(dir.store()).unwrap();
-        let c = conversation(51, "q", "a");
-        let saved = worker.request(|r| Job::Save(c.id(), encode(&c), r));
-        assert!(worker.request(Job::Flush).recv().unwrap(), "every save went through");
-        assert!(saved.recv().unwrap().is_ok());
         let too_big = vec![b' '; FILE_MAX as usize + 1];
         let refused = worker.request(|r| Job::Save(ConvId(52), too_big, r));
-        assert!(!worker.request(Job::Flush).recv().unwrap(), "a refused save stops a folder switch");
-        assert!(refused.recv().unwrap().is_err());
-        assert!(worker.request(Job::Flush).recv().unwrap(), "reported once");
+        let c = conversation(51, "q", "a");
+        let saved = worker.request(|r| Job::Save(c.id(), encode(&c), r));
+        let flushed = worker.request(Job::Flush);
+        flushed.recv().unwrap();
+        // Both saves ran before the barrier answered.
+        assert!(refused.try_recv().unwrap().is_err());
+        assert!(saved.try_recv().unwrap().is_ok());
+        assert!(dir.store().load(c.id()).is_some());
         assert!(worker.finish(Duration::from_secs(2)));
     }
 

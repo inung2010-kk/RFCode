@@ -523,7 +523,7 @@ impl AppView {
             Command::SaveConversation(id) => {
                 // Encoded here, so the file thread never sees the state; only at turn end and close.
                 let bytes = store::encode(self.state.conversation(id)?);
-                StoreAnswer::Saved(store.request(|reply| Job::Save(id, bytes, reply)))
+                StoreAnswer::Saved(id, store.request(|reply| Job::Save(id, bytes, reply)))
             }
             Command::LoadConversation(id) => StoreAnswer::Loaded(id, store.request(|reply| Job::Load(id, reply))),
             Command::DeleteStored(id) => StoreAnswer::Deleted(store.request(|reply| Job::Delete(id, reply)), false),
@@ -539,19 +539,38 @@ impl AppView {
             return;
         }
         let Some(answer) = self.queue_store(&command) else {
-            if let Command::LoadConversation(id) = command {
+            match command {
                 // No file thread: the conversation cannot be read.
-                self.apply(Input::Loaded { id, messages: None, workspace: None }, window, cx);
+                Command::LoadConversation(id) => {
+                    self.apply(Input::Loaded { id, messages: None, workspace: None }, window, cx)
+                }
+                // No file thread (already reported) or the conversation is gone: nothing to
+                // write, nothing a switch should wait for. Answered on the next turn of the
+                // loop, never inside the reduce that asked for it.
+                Command::SaveConversation(id) => {
+                    cx.spawn_in(window, async move |this, cx| {
+                        let _ = this.update_in(cx, |this, window, cx| {
+                            this.apply(Input::ConversationSaved { id, ok: true }, window, cx)
+                        });
+                    })
+                    .detach();
+                }
+                _ => {}
             }
             return;
         };
         match answer {
-            StoreAnswer::Saved(answer) => self.await_store(answer, window, cx, |this, result, _, cx| {
+            StoreAnswer::Saved(id, answer) => self.await_store(answer, window, cx, move |this, result, window, cx| {
+                let ok = result.is_ok();
                 match result {
                     Ok(usage) => this.usage = usage,
                     Err(SaveError::Full(cap)) => this.storage_problem = Some(StorageProblem::Full(cap)),
                     Err(SaveError::Io(e)) => this.storage_problem = Some(StorageProblem::SaveFailed(e)),
                 }
+                // G4B-H1: only this save's answer reaches the state; a failed one stays changed
+                // and stops a folder switch waiting for it.
+                this.apply(Input::ConversationSaved { id, ok }, window, cx);
+                this.note_switch_aborted();
                 this.refresh_settings(cx);
                 cx.notify();
             }),
@@ -1242,7 +1261,7 @@ impl AppView {
 
 /// A queued file job's answer.
 enum StoreAnswer {
-    Saved(Receiver<Result<Usage, SaveError>>),
+    Saved(rf_code_state::ConvId, Receiver<Result<Usage, SaveError>>),
     Loaded(rf_code_state::ConvId, Receiver<Option<store::Stored>>),
     /// One delete, or Delete All (`true`).
     Deleted(Receiver<Result<Usage, String>>, bool),

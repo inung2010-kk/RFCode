@@ -231,8 +231,10 @@ fn g4b_switch_order_refuse_cancel_save_stop_then_start() {
     assert!(!state.busy());
     assert_eq!(state.conversation(first).unwrap().messages().last(), Some(&Message::Notice(Notice::TurnCancelled)));
 
+    // The flush alone is not enough while the save is unanswered (G4B-H1).
+    assert!(state.reduce(Input::SavesFlushed { ok: true }).is_empty());
     // Saved: stop the old engine; nothing new starts yet.
-    let out = state.reduce(Input::SavesFlushed { ok: true });
+    let out = state.reduce(Input::ConversationSaved { id: first, ok: true });
     assert_eq!(out, vec![Command::ShutdownEngine { generation: Generation(1) }]);
     assert_eq!(state.phase(), &EnginePhase::Switching);
     // Its own Stopped does not fail anything, and is not the go signal.
@@ -257,6 +259,7 @@ fn g4b_late_chunk_and_allow_from_the_old_folder_change_nothing() {
     ask(&mut state, "q");
     engine(&mut state, EngineEvent::PermissionRequested(approval(7, "s0")));
     state.reduce(Input::OpenFolder { folder: b(), now_ms: 50 });
+    state.reduce(Input::ConversationSaved { id: first, ok: true });
     state.reduce(Input::SavesFlushed { ok: true });
     let start = state.reduce(Input::EngineShutDown { generation: Generation(1) });
     let out = bind(&mut state, &start, &b());
@@ -287,10 +290,13 @@ fn g4b_late_chunk_and_allow_from_the_old_folder_change_nothing() {
 #[test]
 fn g4b_failed_save_aborts_the_switch() {
     let mut state = ready_in(&a(), "s0");
+    let first = state.active_id();
     let op = ask(&mut state, "q");
     reply(&mut state, op, Ok(ReplyBody::PromptFinished { stop_reason: StopReason::EndTurn }));
     state.reduce(Input::OpenFolder { folder: b(), now_ms: 50 });
-    let out = state.reduce(Input::SavesFlushed { ok: false });
+    // The turn-end save was still in flight when the switch began, and it failed.
+    assert!(state.reduce(Input::ConversationSaved { id: first, ok: false }).is_empty());
+    let out = state.reduce(Input::SavesFlushed { ok: true });
     assert!(out.is_empty(), "the old engine keeps running: {out:?}");
     assert!(state.switch_aborted());
     assert!(!state.switching());
@@ -298,6 +304,84 @@ fn g4b_failed_save_aborts_the_switch() {
     assert_eq!(state.phase(), &EnginePhase::Ready);
     state.reduce(Input::SetDraft("next".into()));
     assert!(state.can_send());
+}
+
+/// Turn end in A, its save queued; returns the conversation.
+fn asked_and_answered(state: &mut AppState) -> ConvId {
+    let first = state.active_id();
+    let op = ask(state, "q");
+    let out = reply(state, op, Ok(ReplyBody::PromptFinished { stop_reason: StopReason::EndTurn }));
+    assert!(out.contains(&Command::SaveConversation(first)), "turn end saves: {out:?}");
+    first
+}
+
+#[test]
+fn g4b1_retry_after_a_failed_switch_save_saves_again() {
+    // G4B-H1 (a): the failed save must not be forgotten by the next try.
+    let mut state = ready_in(&a(), "s0");
+    let first = asked_and_answered(&mut state);
+    state.reduce(Input::ConversationSaved { id: first, ok: true });
+    state.reduce(Input::SetDraft("more".into()));
+    let op = find_op(&state.reduce(Input::Submit { now_ms: 20 }), prompt_op);
+    reply(&mut state, op, Ok(ReplyBody::PromptFinished { stop_reason: StopReason::EndTurn }));
+    state.reduce(Input::OpenFolder { folder: b(), now_ms: 50 });
+    state.reduce(Input::SavesFlushed { ok: true });
+    assert!(state.reduce(Input::ConversationSaved { id: first, ok: false }).is_empty());
+    assert!(state.switch_aborted());
+    assert_eq!(state.folder().map(|f| &f.folder), Some(&a()));
+
+    // Disk still full, the user tries again at once: the conversation is written again and the
+    // switch waits for that answer.
+    let out = state.reduce(Input::OpenFolder { folder: b(), now_ms: 60 });
+    assert_eq!(out, vec![Command::SaveConversation(first), Command::FlushSaves]);
+    assert!(!state.switch_aborted());
+    assert!(state.reduce(Input::SavesFlushed { ok: true }).is_empty(), "waits for the save");
+    assert!(state.reduce(Input::ConversationSaved { id: first, ok: false }).is_empty());
+    assert!(state.switch_aborted(), "a second failure stops it again");
+    assert_eq!(state.phase(), &EnginePhase::Ready);
+
+    // Space freed: the third try writes it, then switches.
+    let out = state.reduce(Input::OpenFolder { folder: b(), now_ms: 70 });
+    assert_eq!(out, vec![Command::SaveConversation(first), Command::FlushSaves]);
+    assert!(state.reduce(Input::ConversationSaved { id: first, ok: true }).is_empty());
+    let out = state.reduce(Input::SavesFlushed { ok: true });
+    assert_eq!(out, vec![Command::ShutdownEngine { generation: Generation(1) }]);
+}
+
+#[test]
+fn g4b1_an_old_failed_save_does_not_block_a_later_switch() {
+    // G4B-H1 (b): a save that failed before the switch and was written later decides nothing.
+    let mut state = ready_in(&a(), "s0");
+    let first = asked_and_answered(&mut state);
+    state.reduce(Input::ConversationSaved { id: first, ok: false });
+    assert!(!state.switch_aborted(), "no switch was waiting");
+    // The next turn end writes it (the failed save left it changed).
+    state.reduce(Input::SetDraft("more".into()));
+    let op = find_op(&state.reduce(Input::Submit { now_ms: 20 }), prompt_op);
+    let out = reply(&mut state, op, Ok(ReplyBody::PromptFinished { stop_reason: StopReason::EndTurn }));
+    assert!(out.contains(&Command::SaveConversation(first)));
+    state.reduce(Input::ConversationSaved { id: first, ok: true });
+
+    // Nothing changed is left: the switch goes on at the flush.
+    let out = state.reduce(Input::OpenFolder { folder: b(), now_ms: 50 });
+    assert_eq!(out, vec![Command::FlushSaves]);
+    let out = state.reduce(Input::SavesFlushed { ok: true });
+    assert_eq!(out, vec![Command::ShutdownEngine { generation: Generation(1) }]);
+    assert!(!state.switch_aborted());
+}
+
+#[test]
+fn g4b1_a_failed_save_before_the_switch_is_written_by_it() {
+    // The failed turn-end save left the conversation changed: the switch writes it again and
+    // goes on when that works.
+    let mut state = ready_in(&a(), "s0");
+    let first = asked_and_answered(&mut state);
+    state.reduce(Input::ConversationSaved { id: first, ok: false });
+    let out = state.reduce(Input::OpenFolder { folder: b(), now_ms: 50 });
+    assert_eq!(out, vec![Command::SaveConversation(first), Command::FlushSaves]);
+    state.reduce(Input::SavesFlushed { ok: true });
+    let out = state.reduce(Input::ConversationSaved { id: first, ok: true });
+    assert_eq!(out, vec![Command::ShutdownEngine { generation: Generation(1) }]);
 }
 
 #[test]

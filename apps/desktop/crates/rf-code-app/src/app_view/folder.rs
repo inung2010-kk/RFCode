@@ -100,7 +100,8 @@ impl AppView {
         .detach();
     }
 
-    /// Switch step 2: every save queued so far is done (or one failed: the switch stops).
+    /// Switch step 2: the file thread ran every save queued so far. The state goes on once each
+    /// of them was answered by `ConversationSaved` and none failed (G4B-H1).
     pub(super) fn flush_saves(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(store) = &self.store else {
             // Nothing is saved this launch (already reported): nothing to wait for. Applied on the
@@ -112,12 +113,17 @@ impl AppView {
             return;
         };
         let answer = store.request(Job::Flush);
-        self.await_store(answer, window, cx, |this, ok, window, cx| {
-            if !ok {
-                this.storage_problem = Some(StorageProblem::SwitchAborted);
-            }
-            this.apply(Input::SavesFlushed { ok }, window, cx);
+        self.await_store(answer, window, cx, |this, (), window, cx| {
+            this.apply(Input::SavesFlushed { ok: true }, window, cx);
+            this.note_switch_aborted();
         });
+    }
+
+    /// A save of this switch failed and the state stopped it: say so.
+    pub(super) fn note_switch_aborted(&mut self) {
+        if self.state.switch_aborted() {
+            self.storage_problem = Some(StorageProblem::SwitchAborted);
+        }
     }
 
     // ── recent folders ──────────────────────────────────────────────────────────────────────

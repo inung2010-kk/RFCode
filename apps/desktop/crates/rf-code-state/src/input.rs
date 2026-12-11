@@ -16,9 +16,16 @@ pub enum Input {
         folder: Folder,
         now_ms: u64,
     },
-    /// The app finished every save queued before [`crate::Command::FlushSaves`]; `ok` is false
-    /// when one of them failed since the last flush. A failed flush aborts the folder switch.
+    /// The file thread reached [`crate::Command::FlushSaves`]: every save queued before it ran.
+    /// `ok` is false only when the file thread could not answer. The switch goes on once every
+    /// save in flight was answered by [`Input::ConversationSaved`] and none failed (G4B-H1).
     SavesFlushed {
+        ok: bool,
+    },
+    /// The answer to one [`crate::Command::SaveConversation`]: written (`ok`) or not. A failed
+    /// save marks the conversation changed again and stops a folder switch waiting for it.
+    ConversationSaved {
+        id: ConvId,
         ok: bool,
     },
     /// The worker finished `ShutdownEngine` for this generation: its process group is gone.

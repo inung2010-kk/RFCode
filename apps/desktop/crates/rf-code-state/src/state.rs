@@ -76,7 +76,8 @@ pub enum Command {
     ShutdownEngine {
         generation: Generation,
     },
-    /// App: write this conversation's file (turn end, quit).
+    /// App: write this conversation's file (turn end, quit) and answer with
+    /// [`Input::ConversationSaved`].
     SaveConversation(ConvId),
     /// App: read this conversation's messages and answer with [`Input::Loaded`].
     LoadConversation(ConvId),
@@ -174,6 +175,10 @@ struct Switch {
     target: Folder,
     now_ms: u64,
     stage: SwitchStage,
+    /// A save that finished while this switch waited failed (G4B-H1): the switch stops.
+    failed: bool,
+    /// [`Input::SavesFlushed`] arrived; the switch still waits for every save in flight.
+    flushed: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -242,6 +247,9 @@ pub struct AppState {
     checking: Option<OpId>,
     /// The last folder switch stopped because a save failed.
     switch_aborted: bool,
+    /// `SaveConversation` sent and not answered yet by [`Input::ConversationSaved`], one entry
+    /// per save. A folder switch waits until it is empty (G4B-H1).
+    saving: Vec<ConvId>,
 }
 
 impl Default for AppState {
@@ -277,6 +285,7 @@ impl AppState {
             switch: None,
             checking: None,
             switch_aborted: false,
+            saving: Vec::new(),
         }
     }
 
@@ -416,6 +425,7 @@ impl AppState {
         match input {
             Input::OpenFolder { folder, now_ms } => self.open_folder(folder, now_ms, &mut out),
             Input::SavesFlushed { ok } => self.saves_flushed(ok, &mut out),
+            Input::ConversationSaved { id, ok } => self.conversation_saved(id, ok, &mut out),
             Input::EngineShutDown { generation } => {
                 if generation == self.generation
                     && self.switch.as_ref().is_some_and(|s| s.stage == SwitchStage::Stopping)
@@ -544,14 +554,44 @@ impl AppState {
         for &id in &ids {
             self.save(id, out);
         }
-        self.switch = Some(Switch { target: folder, now_ms, stage: SwitchStage::Saving });
+        self.switch =
+            Some(Switch { target: folder, now_ms, stage: SwitchStage::Saving, failed: false, flushed: false });
         out.push(Command::FlushSaves);
     }
 
+    /// The app's answer to one `SaveConversation` (G4B-H1). A failed save leaves the
+    /// conversation changed, so the next save (and the next switch) writes it again; during a
+    /// switch it stops the switch.
+    fn conversation_saved(&mut self, id: ConvId, ok: bool, out: &mut Vec<Command>) {
+        if let Some(at) = self.saving.iter().position(|&s| s == id) {
+            self.saving.remove(at);
+        }
+        if !ok {
+            if let Some(c) = self.conv_mut(id) {
+                c.dirty = true;
+            }
+            if let Some(switch) = self.switch.as_mut().filter(|s| s.stage == SwitchStage::Saving) {
+                switch.failed = true;
+            }
+        }
+        self.switch_saved(out);
+    }
+
     fn saves_flushed(&mut self, ok: bool, out: &mut Vec<Command>) {
-        if self.switch.as_ref().is_none_or(|s| s.stage != SwitchStage::Saving) {
+        let Some(switch) = self.switch.as_mut().filter(|s| s.stage == SwitchStage::Saving) else { return };
+        switch.flushed = true;
+        switch.failed |= !ok;
+        self.switch_saved(out);
+    }
+
+    /// Switch step 2 ends when the flush arrived and no save is in flight; only the saves
+    /// answered during this switch decide whether it goes on.
+    fn switch_saved(&mut self, out: &mut Vec<Command>) {
+        let Some(switch) = self.switch.as_ref().filter(|s| s.stage == SwitchStage::Saving) else { return };
+        if !switch.flushed || !self.saving.is_empty() {
             return;
         }
+        let ok = !switch.failed;
         if !ok {
             // A save failed: warn and stay in the old folder (§2).
             self.switch = None;
@@ -989,6 +1029,7 @@ impl AppState {
         {
             c.dirty = false;
             if c.has_question() && !c.unreadable {
+                self.saving.push(id);
                 out.push(Command::SaveConversation(id));
             }
         }
