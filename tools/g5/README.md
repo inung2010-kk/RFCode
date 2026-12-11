@@ -90,7 +90,12 @@ general YAML parser. Install evidence is an exact-line allowlist:
   `strategy.matrix.include: - { os: ..., target: ... }`, `on: [push]`,
   `permissions:`, `needs: [ ... ]`, `services: ports: [...]` and a job-level
   `env: { ... }`, are allowed. A plain scalar brace such as `run: echo {a}` is
-  not a flow start.
+  not a flow start. A key token is quoted only when its first character is a
+  quote, and a plain-key separator colon counts only when a space or the end
+  of the line follows it, so `a:b: {` and `it's: {` are still flow values. A
+  one-line flow `with: { k: v }` inside a step is intentionally `FAIL`
+  (fail-closed by design); write it as a block mapping instead:
+  `with:` then indented `k: v`.
 - A file with more than one YAML document, a `...` document end, or a duplicate
   mapping key is `FAIL`. A single leading `---` is allowed. A `---` line inside
   a block scalar (`run: |`, `run: >`, or another block header) is block content,
@@ -111,9 +116,12 @@ general YAML parser. Install evidence is an exact-line allowlist:
   and headers with comments, tags or anchors) are findings. A `run: |` block
   under `with:`, an inline `run:` under `with:` and a folded block under
   `with:` are findings, because they are action inputs, not workflow steps.
-- Any YAML anchor (`&`), alias (`*`) or tag (`!`) anywhere in a scanned YAML
-  file fails the whole file. This intentionally also rejects `&&`, `*` globs
-  and `!cancelled()`; remove or rewrite those lines.
+- Any YAML anchor (`&`), alias (`*`) or tag (`!`) outside block scalar
+  content in a scanned YAML file fails the whole file. Content lines of a
+  `run: |` or `run: >` block are plain text, so `&&`, `*.txt` and a leading
+  `!` there are allowed. Inline values still fail: the gate intentionally
+  rejects an inline `&&`, `*` globs and `!cancelled()`; remove or rewrite
+  those lines.
 - CR, NBSP, NEL, line separator, paragraph separator, vertical tab, form feed,
   other non-ASCII whitespace, NUL, ESC, DEL and other control characters
   (except space, tab and LF) fail the whole file. Unicode format characters

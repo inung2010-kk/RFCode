@@ -841,14 +841,46 @@ MUTATIONS = [
         return False''',
     ),
     (
-        "flow quote tracking removed",
+        "quoted key flow parsing removed",
         HERE / "g5_npm_lock_check.py",
-        '''        if ch in "\\"'":
-            quote = ch
-            continue''',
-        '''        if False:
-            quote = ch
-            continue''',
+        '''    if text[:1] in "\\"'":''',
+        '''    if False:''',
+    ),
+    (
+        "flow mid-key quote hides the flow start",
+        HERE / "g5_npm_lock_check.py",
+        '''    index = 0
+    while index < length:
+        ch = text[index]
+        if ch == ":" and (index + 1 == length or text[index + 1] in " \\t"):''',
+        '''    index = 0
+    while index < length:
+        ch = text[index]
+        if ch in "\\"'":
+            return False
+        if ch == ":" and (index + 1 == length or text[index + 1] in " \\t"):''',
+    ),
+    (
+        "flow colon separator ignores following space",
+        HERE / "g5_npm_lock_check.py",
+        '''        if ch == ":" and (index + 1 == length or text[index + 1] in " \\t"):''',
+        '''        if ch == ":":''',
+    ),
+    (
+        "block scalar content meta check restored",
+        HERE / "g5_npm_lock_check.py",
+        '''    for index, raw in enumerate(lines):
+        if not content[index]:
+            for ch in raw:
+                if ch in "&*!":
+                    return ch, line, column
+                column += 1''',
+        '''    for index, raw in enumerate(lines):
+        if True:
+            for ch in raw:
+                if ch in "&*!":
+                    return ch, line, column
+                column += 1''',
     ),
     (
         "cargo lock source comparison removed",

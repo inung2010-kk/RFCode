@@ -472,17 +472,24 @@ def _hidden_character(text):
 
 
 def _yaml_meta_character(text):
-    """Return (char, line, column) for the first YAML anchor, alias or tag."""
+    """Return (char, line, column) for the first YAML anchor, alias or tag.
+
+    Lines inside a block scalar (``|`` or ``>``) are plain text. Shell
+    operators such as ``&&`` and globs such as ``*.txt`` are not YAML
+    anchors, aliases or tags there.
+    """
+    lines = text.split("\n")
+    content = _yaml_block_content(lines)
     line = 1
     column = 1
-    for ch in text:
-        if ch == "\n":
-            line += 1
-            column = 1
-            continue
-        if ch in "&*!":
-            return ch, line, column
-        column += 1
+    for index, raw in enumerate(lines):
+        if not content[index]:
+            for ch in raw:
+                if ch in "&*!":
+                    return ch, line, column
+                column += 1
+        line += 1
+        column = 1
     return None
 
 
@@ -677,8 +684,12 @@ def _flow_value_start(raw):
 
     The line may start with one or more list markers. A flow value may start
     after any mapping key spelling (quoted keys, spaced keys, keys with
-    punctuation) or on its own continuation line. Quoted colons are ignored.
-    Comment-only lines and quoted values are not flow starts.
+    punctuation) or on its own continuation line. A key token is quoted only
+    when its first character is a quote, so an apostrophe or quote in the
+    middle of a plain key is just text. A plain-key separator colon counts
+    only when whitespace or the end of the line follows it, so ``a:b: {`` is
+    still a flow value. Comment-only lines and quoted values are not flow
+    starts.
     """
     text = raw.lstrip(" \t")
     if text.startswith("#"):
@@ -689,29 +700,49 @@ def _flow_value_start(raw):
             return False
     if text.startswith(("{", "[")):
         return True
-    quote = None
-    escape = False
-    for index, ch in enumerate(text):
+    length = len(text)
+    if text[:1] in "\"'":
+        quote = text[0]
+        index = 1
         if quote == '"':
-            if escape:
-                escape = False
-            elif ch == "\\":
-                escape = True
-            elif ch == '"':
-                quote = None
-            continue
-        if quote == "'":
-            if ch == "'":
-                quote = None
-            continue
-        if ch in "\"'":
-            quote = ch
-            continue
-        if ch == ":":
+            while index < length:
+                ch = text[index]
+                if ch == "\\":
+                    index += 2
+                    continue
+                if ch == '"':
+                    index += 1
+                    break
+                index += 1
+            else:
+                return False
+        else:
+            while index < length:
+                ch = text[index]
+                if ch == "'":
+                    if index + 1 < length and text[index + 1] == "'":
+                        index += 2
+                        continue
+                    index += 1
+                    break
+                index += 1
+            else:
+                return False
+        while index < length and text[index] in " \t":
+            index += 1
+        if index >= length or text[index] != ":":
+            return False
+        rest = text[index + 1 :].lstrip(" \t")
+        return bool(rest) and rest[0] in "{["
+    index = 0
+    while index < length:
+        ch = text[index]
+        if ch == ":" and (index + 1 == length or text[index + 1] in " \t"):
             rest = text[index + 1 :].lstrip(" \t")
             if not rest or rest.startswith("#"):
                 return False
             return rest[0] in "{["
+        index += 1
     return False
 
 
@@ -2511,6 +2542,83 @@ def self_test():
         expect(
             _flow_value_start("# key: {") is False,
             "a comment line is not a flow start",
+        )
+
+        # M-1 r16: a plain key's own colon or a mid-key quote must not hide a
+        # flow start (GUARD t23 S12-S16).
+        flow_key_cases = (
+            (
+                "S12 apostrophe in plain key",
+                "jobs:\n  b:\n    runs-on: x\n    steps:\n      - uses: actions/checkout@v4\n        it's: {\n        run: npm ci --ignore-scripts\n        }\n",
+            ),
+            (
+                "S13 colon in plain key",
+                "jobs:\n  b:\n    runs-on: x\n    steps:\n      - uses: actions/checkout@v4\n        a:b: {\n        run: npm ci --ignore-scripts\n        }\n",
+            ),
+            (
+                "S14 double quote in plain key",
+                'jobs:\n  b:\n    runs-on: x\n    steps:\n      - uses: actions/checkout@v4\n        a"b: {\n        run: npm ci --ignore-scripts\n        }\n',
+            ),
+            (
+                "S15 list item colon key",
+                "jobs:\n  b:\n    runs-on: x\n    steps:\n      - a:b: {\n        run: npm ci --ignore-scripts\n        }\n",
+            ),
+            (
+                "S16 apostrophe key flow sequence",
+                "jobs:\n  b:\n    runs-on: x\n    steps:\n      - name: x\n        it's: [\n        run: npm ci --ignore-scripts\n        ]\n",
+            ),
+        )
+        for label, content in flow_key_cases:
+            found = evidence_fixture({".github/workflows/ci.yml": content})
+            expect(
+                found["status"] == "FAIL"
+                and not found["evidence"]
+                and any("flow collection" in item["reason"] for item in found["forbidden"]),
+                "plain key flow fails: " + label,
+            )
+        for raw, expected in (
+            ("a:b: {", True),
+            ("it's: {", True),
+            ('a"b: {', True),
+            ('"a":{', True),
+            ("it's: [", True),
+            ("a:b: value", False),
+            ("- a:b: [", True),
+        ):
+            expect(
+                _flow_value_start(raw) is expected,
+                "plain key flow start: " + raw,
+            )
+
+        # L-2 r16: shell operators and globs in block scalar content are plain
+        # text, not YAML anchors, aliases or tags.
+        for label, body in (
+            ("ampersand", "make && make test"),
+            ("glob", "ls *.txt"),
+            ("negation", "! grep x y"),
+            ("double bracket", '[[ -n "$A" ]] && echo ok'),
+        ):
+            expect_evidence(
+                {".github/workflows/ci.yml": inline + "      - run: |\n          " + body + "\n"},
+                "PASS",
+                "block scalar shell text passes: " + label,
+            )
+        expect_evidence(
+            {".github/workflows/ci.yml": inline + "      - run: >\n          make && make test\n"},
+            "FAIL",
+            "a folded block is not install evidence",
+        )
+        expect(
+            _yaml_meta_character("run: |\n  a && b\n  ls *.txt\n  ! x\n") is None,
+            "block scalar content has no YAML meta characters",
+        )
+        expect(
+            _yaml_meta_character("run: &a |\n  echo ok\n") == ("&", 1, 6),
+            "an anchor on a block header is still a finding",
+        )
+        expect(
+            _yaml_meta_character("run: |\n  echo ok\nx: &a 1\n") == ("&", 3, 4),
+            "an anchor after a block scalar is still a finding",
         )
         expect_evidence(
             {
