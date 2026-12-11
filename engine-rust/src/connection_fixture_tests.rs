@@ -217,3 +217,29 @@ async fn busy_status_keeps_a_true_cache() {
         })
         .await;
 }
+
+#[tokio::test]
+async fn folderless_fixture_status_is_project_required_before_the_slot() {
+    let connections = Connections::with_presets(Box::new(TestOpener), None, None);
+    let f = Fixture::with_workspace(connections, Sessions::new(), Scenario::Chatgpt, None);
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            assert_eq!(
+                f.status(Some(json!({})), &ctx()).await,
+                Err(HandlerError::Connection("codex_project_required"))
+            );
+            assert!(f.records().is_empty(), "the runner must not start");
+            assert!(!f.state.borrow().status_active, "the slot must not be taken");
+
+            let ack = f.start_login(Some(json!({"kind":"claude_code"})), &ctx()).unwrap();
+            let id = ack["attemptId"].as_str().unwrap().to_owned();
+            assert_eq!(
+                f.status(Some(json!({})), &ctx()).await,
+                Err(HandlerError::Connection("codex_project_required")),
+                "the folder guard runs before the shared slot"
+            );
+            assert!(f.state.borrow().attempt.is_some(), "the Claude attempt is untouched");
+            assert_eq!(f.cancel(Some(json!({"attemptId": id})), &ctx()), Ok(json!({})));
+        })
+        .await;
+}

@@ -27,8 +27,8 @@ fn main() {
     let workspace = rf_engine::workspace::WorkspaceState::new();
     register_with_sessions(&mut engine, &connections, sessions.clone(), Some(workspace.clone()));
     rf_engine::session::register(&mut engine, sessions.clone());
-    rf_engine::workspace::register(&mut engine, workspace, sessions.clone());
-    register_fixture(&mut engine, Fixture::with_scenario(connections, sessions, scenario));
+    rf_engine::workspace::register(&mut engine, workspace.clone(), sessions.clone());
+    register_fixture(&mut engine, Fixture::with_workspace(connections, sessions, scenario, Some(workspace)));
 
     let input = tokio::io::BufReader::with_capacity(64 * 1024, tokio::io::stdin());
     let code = rt.block_on(engine.serve(input, tokio::io::stdout()));

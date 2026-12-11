@@ -592,10 +592,15 @@ fn login(c: &Connections, p: Option<Value>) -> Result<Value, HandlerError> {
     Err(HandlerError::Connection("unsupported"))
 }
 
-/// Production `_rf/codex/status`: the real runner is not wired in C1, and the lock is checked first.
-fn codex_status(c: &Connections, p: Option<Value>) -> Result<Value, HandlerError> {
+/// Production `_rf/codex/status`: the release lock is checked first, then the current project.
+/// The real runner is not wired in C1; an unlocked build still refuses without a bound folder.
+fn codex_status(c: &Connections, workspace: Option<&WorkspaceState>, p: Option<Value>) -> Result<Value, HandlerError> {
     exact_empty(p)?;
     c.open_kind(Kind::CodexAppServer).map_err(control_error)?;
+    match workspace {
+        Some(workspace) => workspace.status_guard()?,
+        None => return Err(HandlerError::Connection("codex_project_required")),
+    }
     Err(HandlerError::Connection("codex_unavailable"))
 }
 
@@ -630,7 +635,7 @@ fn register_inner(
     sessions: Option<Rc<Sessions>>,
     workspace: Option<Rc<WorkspaceState>>,
 ) {
-    engine.register("session/prompt", handler_from(c.picker(), sessions, workspace));
+    engine.register("session/prompt", handler_from(c.picker(), sessions, workspace.clone()));
     let h = |f: fn(&Connections, Option<Value>) -> Change| -> AsyncHandler {
         let c = c.clone();
         Rc::new(move |p, ctx| {
@@ -680,11 +685,13 @@ fn register_inner(
         }),
     );
     let status_conn = c.clone();
+    let status_workspace = workspace.clone();
     engine.register(
         "_rf/codex/status",
         Rc::new(move |p, _ctx| {
             let c = status_conn.clone();
-            Box::pin(async move { codex_status(&c, p) })
+            let workspace = status_workspace.clone();
+            Box::pin(async move { codex_status(&c, workspace.as_deref(), p) })
         }),
     );
     engine.register("_rf/claude/login/cancel", Rc::new(move |p, _ctx| Box::pin(async move { cancel(p) })));

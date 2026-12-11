@@ -213,8 +213,12 @@ impl Package {
         if !same_ancestors(&ancestors, &self.snapshot.ancestors) {
             return Err(Error::Unsafe);
         }
-        let entry = fs::symlink_metadata(&self.snapshot.entry_link).map_err(|_| Error::Unsafe)?;
-        if identity(&entry) != self.snapshot.entry_link_id {
+        let entry = resolve_entry(&self.snapshot.entry_link)?;
+        if entry != self.snapshot.entry_chain {
+            return Err(Error::Unsafe);
+        }
+        let package = resolve_entry(&self.root.join("bin/codex"))?;
+        if package != self.snapshot.package_chain {
             return Err(Error::Unsafe);
         }
         let scan = scan_package(&self.root, self.install, deadline)?;
@@ -234,6 +238,12 @@ impl Package {
         }
         let ancestors = collect_ancestors(&self.snapshot.ancestor_roots, deadline)?;
         if !same_ancestors(&ancestors, &self.snapshot.ancestors) {
+            return Err(Error::Unsafe);
+        }
+        if resolve_entry(&self.snapshot.entry_link)? != self.snapshot.entry_chain {
+            return Err(Error::Unsafe);
+        }
+        if resolve_entry(&self.root.join("bin/codex"))? != self.snapshot.package_chain {
             return Err(Error::Unsafe);
         }
         Ok(())
@@ -319,11 +329,18 @@ pub fn check_package(
     let deadline = Instant::now() + PACKAGE_TIMEOUT;
     let root = fs::canonicalize(root).map_err(|_| Error::Unsafe)?;
     let entry_link = entry_link.to_path_buf();
-    let entry_link_id = identity(&fs::symlink_metadata(&entry_link).map_err(|_| Error::Unsafe)?);
-    let mut roots = vec![root.clone()];
-    if let Some(parent) = entry_link.parent() {
-        roots.push(parent.to_path_buf());
+    let entry_chain = resolve_entry(&entry_link)?;
+    let package_entry = root.join("bin/codex");
+    let package_chain = resolve_entry(&package_entry)?;
+    if package_chain.final_path != package_entry {
+        return Err(Error::Unsafe);
     }
+    if install == InstallKind::Native && entry_chain.final_path != package_chain.final_path {
+        return Err(Error::Unsafe);
+    }
+    let mut roots = vec![root.clone()];
+    roots.extend(entry_chain.ancestor_roots.iter().cloned());
+    roots.extend(package_chain.ancestor_roots.iter().cloned());
     roots.sort();
     roots.dedup();
     let ancestors = collect_ancestors(&roots, deadline)?;
@@ -340,8 +357,7 @@ pub fn check_package(
     if !same_ancestors(&ancestors_after, &ancestors) {
         return Err(Error::Unsafe);
     }
-    let entry_after = identity(&fs::symlink_metadata(&entry_link).map_err(|_| Error::Unsafe)?);
-    if entry_after != entry_link_id {
+    if resolve_entry(&entry_link)? != entry_chain || resolve_entry(&package_entry)? != package_chain {
         return Err(Error::Unsafe);
     }
     if time_left(deadline).is_none() {
@@ -349,10 +365,10 @@ pub fn check_package(
     }
     Ok(Package {
         root: root.clone(),
-        entry: root.join("bin/codex"),
+        entry: package_entry,
         version: scan.metadata_version,
         install,
-        snapshot: Snapshot { ancestor_roots: roots, ancestors, scan, entry_link, entry_link_id },
+        snapshot: Snapshot { ancestor_roots: roots, ancestors, scan, entry_link, entry_chain, package_chain },
     })
 }
 
@@ -362,7 +378,24 @@ struct Snapshot {
     ancestors: Vec<(PathBuf, Identity)>,
     scan: Scan,
     entry_link: PathBuf,
-    entry_link_id: Identity,
+    entry_chain: EntryChain,
+    package_chain: EntryChain,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct EntryChain {
+    path: PathBuf,
+    final_path: PathBuf,
+    final_id: Identity,
+    hops: Vec<EntryHop>,
+    ancestor_roots: Vec<PathBuf>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct EntryHop {
+    path: PathBuf,
+    id: Identity,
+    target: PathBuf,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -556,11 +589,36 @@ fn collect_ancestors(roots: &[PathBuf], deadline: Instant) -> Result<Vec<(PathBu
     Ok(out)
 }
 
-/// Resolves a fixed entry through at most 16 links, then canonicalizes it. A dangling link is
-/// `NotFound` (no silent fallback); a link loop or a non-file target is `Unsafe`.
-fn resolve_entry(path: &Path) -> Result<PathBuf, Error> {
+/// Lexically removes `.`/`..` without following a symlink. Fixed package links use simple
+/// relative targets; this keeps every hop's parent a normal component for ancestor checks.
+fn lexical(path: &Path) -> Option<PathBuf> {
+    let mut out = PathBuf::from("/");
+    for component in path.components() {
+        match component {
+            Component::RootDir => {}
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::Normal(name) => out.push(name),
+            Component::Prefix(_) => return None,
+        }
+    }
+    Some(out)
+}
+
+/// Resolves a fixed entry through at most 16 links and returns every hop and ancestor directory.
+/// A dangling link is `NotFound` (no silent fallback); a link loop or a non-file target is `Unsafe`.
+fn resolve_entry(path: &Path) -> Result<EntryChain, Error> {
+    if !path.is_absolute() {
+        return Err(Error::Unsafe);
+    }
     let mut current = path.to_path_buf();
+    let mut hops = Vec::new();
+    let mut ancestor_roots = Vec::new();
     for _ in 0..16 {
+        let parent = current.parent().ok_or(Error::Unsafe)?.to_path_buf();
+        ancestor_roots.push(parent.clone());
         let meta = fs::symlink_metadata(&current).map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
                 Error::NotFound
@@ -570,19 +628,32 @@ fn resolve_entry(path: &Path) -> Result<PathBuf, Error> {
         })?;
         if meta.file_type().is_symlink() {
             let target = fs::read_link(&current).map_err(|_| Error::Unsafe)?;
-            current = if target.is_absolute() { target } else { current.parent().ok_or(Error::Unsafe)?.join(target) };
+            let next = if target.is_absolute() { target } else { parent.join(target) };
+            let next = lexical(&next).ok_or(Error::Unsafe)?;
+            hops.push(EntryHop { path: current.clone(), id: identity(&meta), target: next.clone() });
+            current = next;
             continue;
         }
         if !meta.file_type().is_file() {
             return Err(Error::Unsafe);
         }
         check_file(&meta)?;
-        let resolved = fs::canonicalize(&current).map_err(|_| Error::Unsafe)?;
-        let final_meta = fs::metadata(&resolved).map_err(|_| Error::Unsafe)?;
+        let final_path = fs::canonicalize(&current).map_err(|_| Error::Unsafe)?;
+        let final_meta = fs::metadata(&final_path).map_err(|_| Error::Unsafe)?;
         if !final_meta.file_type().is_file() {
             return Err(Error::Unsafe);
         }
-        return Ok(resolved);
+        check_file(&final_meta)?;
+        ancestor_roots.push(final_path.parent().ok_or(Error::Unsafe)?.to_path_buf());
+        ancestor_roots.sort();
+        ancestor_roots.dedup();
+        return Ok(EntryChain {
+            path: path.to_path_buf(),
+            final_path,
+            final_id: identity(&final_meta),
+            hops,
+            ancestor_roots,
+        });
     }
     Err(Error::Unsafe)
 }
@@ -598,6 +669,25 @@ fn package_root(entry: &Path) -> Result<PathBuf, Error> {
         return Err(Error::Unsafe);
     }
     Ok(canonical)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ExecLeaf {
+    Absent,
+    VerifiedRegular,
+    Invalid,
+}
+
+/// The fixed exec-server leaf is checked by itself, not inferred from the code set. A directory,
+/// symlink, special file or access error is invalid, never "absent".
+fn exec_leaf_state(root: &Path) -> ExecLeaf {
+    let path = root.join("bin/codex-exec-server");
+    match fs::symlink_metadata(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => ExecLeaf::Absent,
+        Err(_) => ExecLeaf::Invalid,
+        Ok(meta) if meta.file_type().is_file() => ExecLeaf::VerifiedRegular,
+        Ok(_) => ExecLeaf::Invalid,
+    }
 }
 
 fn scan_package(root: &Path, install: InstallKind, deadline: Instant) -> Result<Scan, Error> {
@@ -631,12 +721,12 @@ fn scan_package(root: &Path, install: InstallKind, deadline: Instant) -> Result<
             Err(_) => return Err(Error::Unsafe),
         }
     }
-    let exec_present = builder.code.iter().any(|(relative, _)| relative == "bin/codex-exec-server");
-    match (install, metadata.exec_server) {
-        (InstallKind::Native, ExecServer::Exact) if exec_present => {}
-        (InstallKind::Native, ExecServer::Absent) => return Err(Error::Unsafe),
-        (InstallKind::NpmNative, ExecServer::Absent) if !exec_present => {}
-        (InstallKind::NpmNative, ExecServer::Exact) if exec_present => {}
+    let exec_leaf = exec_leaf_state(root);
+    let exec_verified = builder.code.iter().any(|(relative, _)| relative == "bin/codex-exec-server");
+    match (install, metadata.exec_server, exec_leaf) {
+        (InstallKind::Native, ExecServer::Exact, ExecLeaf::VerifiedRegular) if exec_verified => {}
+        (InstallKind::NpmNative, ExecServer::Absent, ExecLeaf::Absent) => {}
+        (InstallKind::NpmNative, ExecServer::Exact, ExecLeaf::VerifiedRegular) if exec_verified => {}
         _ => return Err(Error::Unsafe),
     }
     for required in ["bin/codex", "bin/codex-code-mode-host", "codex-path/rg"] {
@@ -1289,16 +1379,23 @@ impl Signer for SystemSigner {
             "=anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"{TEAM}\" and identifier \"{identifier}\""
         );
         let deadline = self.deadline.get().unwrap_or_else(|| Instant::now() + PACKAGE_TIMEOUT);
+        let call = std::cmp::min(deadline, Instant::now() + CODESIGN_TIMEOUT);
+        if time_left(call).is_none() {
+            return Err(Error::Unavailable);
+        }
         let verify = self
             .runner
-            .run(&["--verify", "--strict", "--all-architectures", "--test-requirement", &req, path], deadline)?;
+            .run(&["--verify", "--strict", "--all-architectures", "--test-requirement", &req, path], call)?;
         if !verify.status.success() {
             return Err(Error::Unsafe);
         }
         self.account(verify.bytes)?;
         for arch in &info.arches {
-            let display =
-                self.runner.run(&["--display", "--verbose=4", "--architecture", arch.name(), path], deadline)?;
+            let call = std::cmp::min(deadline, Instant::now() + CODESIGN_TIMEOUT);
+            if time_left(call).is_none() {
+                return Err(Error::Unavailable);
+            }
+            let display = self.runner.run(&["--display", "--verbose=4", "--architecture", arch.name(), path], call)?;
             if !display.status.success() {
                 return Err(Error::Unsafe);
             }
@@ -1320,6 +1417,36 @@ impl SystemSigner {
     }
 }
 
+/// Exactly one `flags=0x…` token; the hex must end at end-of-line, whitespace, or one balanced
+/// parenthesized suffix such as `(runtime)`. Anything else is ambiguous and unsafe.
+fn parse_flags(line: &str) -> Result<u64, Error> {
+    if line.match_indices("flags=").count() != 1 {
+        return Err(Error::Unsafe);
+    }
+    let (_, tail) = line.split_once("flags=").ok_or(Error::Unsafe)?;
+    let tail = tail.strip_prefix("0x").or_else(|| tail.strip_prefix("0X")).ok_or(Error::Unsafe)?;
+    let end = tail.find(|c: char| !c.is_ascii_hexdigit()).unwrap_or(tail.len());
+    if end == 0 {
+        return Err(Error::Unsafe);
+    }
+    let value = u64::from_str_radix(&tail[..end], 16).map_err(|_| Error::Unsafe)?;
+    let rest = &tail[end..];
+    if rest.is_empty() {
+        return Ok(value);
+    }
+    let rest = rest.strip_prefix('(').ok_or(Error::Unsafe)?;
+    let close = rest.find(')').ok_or(Error::Unsafe)?;
+    let suffix = &rest[..close];
+    let after = &rest[close + 1..];
+    if suffix.is_empty()
+        || !suffix.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b',' | b'_' | b'+' | b'-' | b' '))
+        || !(after.is_empty() || after.starts_with(' ') || after.starts_with('\t'))
+    {
+        return Err(Error::Unsafe);
+    }
+    Ok(value)
+}
+
 fn parse_display(bytes: &[u8], identifier: &str) -> Result<(), Error> {
     let text = std::str::from_utf8(bytes).map_err(|_| Error::Unsafe)?;
     let mut seen_identifier = false;
@@ -1337,17 +1464,13 @@ fn parse_display(bytes: &[u8], identifier: &str) -> Result<(), Error> {
             }
             seen_team = true;
         } else if line.starts_with("CodeDirectory") {
-            let flags = line
-                .split("flags=0x")
-                .nth(1)
-                .map(|tail| tail.chars().take_while(|c| c.is_ascii_hexdigit()).collect::<String>())
-                .filter(|hex| !hex.is_empty())
-                .and_then(|hex| u64::from_str_radix(&hex, 16).ok())
-                .ok_or(Error::Unsafe)?;
+            let flags = parse_flags(line)?;
             if flags & 0x10000 == 0 {
                 return Err(Error::Unsafe);
             }
             code_directories += 1;
+        } else if line.contains("flags=") {
+            return Err(Error::Unsafe);
         }
     }
     if !seen_identifier || !seen_team || code_directories != 1 {
@@ -1356,6 +1479,7 @@ fn parse_display(bytes: &[u8], identifier: &str) -> Result<(), Error> {
     Ok(())
 }
 
+#[derive(Debug)]
 struct CommandOutput {
     status: std::process::ExitStatus,
     stdout: Vec<u8>,
@@ -1364,11 +1488,18 @@ struct CommandOutput {
 }
 
 fn run_codesign(args: &[&str], deadline: Instant) -> Result<CommandOutput, Error> {
+    let call_end = std::cmp::min(deadline, Instant::now() + CODESIGN_TIMEOUT);
+    if time_left(call_end).is_none() {
+        return Err(Error::Unavailable);
+    }
     static LOCK: Mutex<()> = Mutex::new(());
     let _guard = LOCK.lock().map_err(|_| Error::Unavailable)?;
+    if time_left(call_end).is_none() {
+        return Err(Error::Unavailable);
+    }
     let mut command = Command::new(CODESIGN);
     command.args(args);
-    run_bounded(command, deadline, CODESIGN_MAX_BYTES, &[])
+    run_bounded(command, call_end, CODESIGN_MAX_BYTES, &[])
 }
 
 fn step_env(step: Step, home: Option<OsString>, codex_home: Option<OsString>) -> Vec<(OsString, OsString)> {
@@ -1399,12 +1530,34 @@ fn scratch_dir() -> Result<PathBuf, Error> {
     .ok_or(Error::Unavailable)
 }
 
+/// Stops this command's own process group and joins both pipe readers. The group was created by
+/// `process_group(0)` on the child above; no other process group is ever signalled.
+fn cleanup_group(child: &mut std::process::Child, readers: Vec<std::thread::JoinHandle<()>>) -> bool {
+    kill_group(child.id());
+    let _ = child.kill();
+    let _ = child.wait();
+    let end = Instant::now() + Duration::from_millis(200);
+    while !readers.iter().all(|reader| reader.is_finished()) {
+        if Instant::now() >= end {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    for reader in readers {
+        let _ = reader.join();
+    }
+    true
+}
+
 fn run_bounded(
     mut command: Command,
     deadline: Instant,
     cap: usize,
     env: &[(OsString, OsString)],
 ) -> Result<CommandOutput, Error> {
+    if time_left(deadline).is_none() {
+        return Err(Error::Unavailable);
+    }
     let cwd = scratch_dir()?;
     command
         .env_clear()
@@ -1422,43 +1575,43 @@ fn run_bounded(
     let stderr = child.stderr.take().ok_or(Error::Unavailable)?;
     let (tx, rx) = mpsc::channel();
     let tx_out = tx.clone();
-    std::thread::spawn(move || {
+    let reader_out = std::thread::spawn(move || {
         let mut buf = Vec::new();
         let mut limited = stdout.take(cap as u64 + 1);
         let ok = limited.read_to_end(&mut buf).is_ok();
         let _ = tx_out.send((0usize, buf, ok));
     });
-    std::thread::spawn(move || {
+    let reader_err = std::thread::spawn(move || {
         let mut buf = Vec::new();
         let mut limited = stderr.take(cap as u64 + 1);
         let ok = limited.read_to_end(&mut buf).is_ok();
         let _ = tx.send((1usize, buf, ok));
     });
+    let readers = vec![reader_out, reader_err];
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) => {
                 if time_left(deadline).is_none() {
-                    kill_group(child.id());
-                    let _ = child.kill();
-                    let _ = child.wait();
+                    let _ = cleanup_group(&mut child, readers);
                     return Err(Error::Unavailable);
                 }
                 std::thread::sleep(Duration::from_millis(5));
             }
             Err(_) => {
-                kill_group(child.id());
-                let _ = child.wait();
+                let _ = cleanup_group(&mut child, readers);
                 return Err(Error::Unavailable);
             }
         }
     };
+    // Even a normal parent can leave a same-group helper holding the pipes. The group is ours, so
+    // stop it before waiting for EOF, then join the readers with a short grace.
+    let cleaned = cleanup_group(&mut child, readers);
     let mut stdout = Vec::new();
     let mut stderr = Vec::new();
     let mut truncated = false;
     for _ in 0..2 {
-        let left = time_left(deadline).unwrap_or(Duration::from_millis(50));
-        match rx.recv_timeout(left.max(Duration::from_millis(50))) {
+        match rx.recv_timeout(Duration::from_millis(200)) {
             Ok((0, bytes, ok)) => {
                 truncated |= !ok;
                 stdout = bytes;
@@ -1467,15 +1620,11 @@ fn run_bounded(
                 truncated |= !ok;
                 stderr = bytes;
             }
-            _ => {
-                kill_group(child.id());
-                return Err(Error::Unavailable);
-            }
+            _ => return Err(Error::Unavailable),
         }
     }
     let bytes = stdout.len() + stderr.len();
-    if truncated || bytes > cap {
-        kill_group(child.id());
+    if !cleaned || truncated || bytes > cap {
         return Err(Error::Unavailable);
     }
     Ok(CommandOutput { status, stdout, stderr, bytes })
@@ -1614,18 +1763,34 @@ pub fn detect(prefixes: &[PathBuf], signer: &dyn Signer) -> Result<Package, Erro
             return Err(Error::Unsafe);
         }
         let prefix_canonical = fs::canonicalize(prefix).map_err(|_| Error::Unsafe)?;
-        let resolved = resolve_entry(&entry)?;
-        if !resolved.starts_with(&prefix_canonical) {
+        let chain = resolve_entry(&entry)?;
+        if !chain.final_path.starts_with(&prefix_canonical) {
             return Err(Error::Unsafe);
         }
         let npm_js = prefix_canonical.join("lib/node_modules/@openai/codex/bin/codex.js");
-        if resolved == npm_js {
+        if chain.final_path == npm_js {
             return detect_npm(&prefix_canonical, &entry, &npm_js, signer);
         }
-        let root = package_root(&resolved)?;
+        let root = package_root(&chain.final_path)?;
         return check_package(&root, InstallKind::Native, &entry, signer);
     }
     Err(Error::NotFound)
+}
+
+fn check_no_symlink_below(prefix: &Path, path: &Path) -> Result<(), Error> {
+    let relative = path.strip_prefix(prefix).map_err(|_| Error::Unsafe)?;
+    let mut current = prefix.to_path_buf();
+    for component in relative.components() {
+        let Component::Normal(name) = component else {
+            return Err(Error::Unsafe);
+        };
+        current.push(name);
+        let meta = fs::symlink_metadata(&current).map_err(|_| Error::Unsafe)?;
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            return Err(Error::Unsafe);
+        }
+    }
+    Ok(())
 }
 
 fn detect_npm(prefix_canonical: &Path, entry: &Path, npm_js: &Path, signer: &dyn Signer) -> Result<Package, Error> {
@@ -1635,6 +1800,7 @@ fn detect_npm(prefix_canonical: &Path, entry: &Path, npm_js: &Path, signer: &dyn
     for dir in [wrapper.clone(), wrapper.join("bin")] {
         let meta = fs::symlink_metadata(&dir).map_err(|_| Error::Unsafe)?;
         check_dir(&dir, &meta)?;
+        check_no_symlink_below(prefix_canonical, &dir)?;
     }
     let wrapper_ancestors =
         collect_ancestors(&[wrapper.clone(), wrapper.join("bin")], Instant::now() + PACKAGE_TIMEOUT)?;
@@ -1653,11 +1819,13 @@ fn detect_npm(prefix_canonical: &Path, entry: &Path, npm_js: &Path, signer: &dyn
                 if meta.file_type().is_symlink() {
                     return Err(Error::Unsafe);
                 }
-                let resolved = resolve_entry(&candidate)?;
-                if !resolved.starts_with(prefix_canonical) {
+                let parent = candidate.parent().ok_or(Error::Unsafe)?;
+                check_no_symlink_below(prefix_canonical, parent)?;
+                let chain = resolve_entry(&candidate)?;
+                if chain.final_path != candidate || !chain.final_path.starts_with(prefix_canonical) {
                     return Err(Error::Unsafe);
                 }
-                let root = package_root(&resolved)?;
+                let root = package_root(&chain.final_path)?;
                 return check_package(&root, InstallKind::NpmNative, entry, signer);
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,

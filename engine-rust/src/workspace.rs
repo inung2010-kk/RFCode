@@ -77,6 +77,15 @@ impl WorkspaceState {
         }))
     }
 
+    /// G4-C1 r8 F-M5: C1 Check needs a current bound project. This runs before any status slot or
+    /// runner side effect. A bound but stale root is refused with the workspace code.
+    pub(crate) fn status_guard(&self) -> Result<(), HandlerError> {
+        let bound = self.bound.borrow();
+        let root = bound.as_ref().ok_or(HandlerError::Connection("codex_project_required"))?;
+        root.revalidate().map_err(map_path)?;
+        Ok(())
+    }
+
     /// G4B-H2 (contract §2): revalidate a bound root before a prompt turn starts. An engine with
     /// no binding keeps its existing behaviour; only a bound root is checked.
     pub(crate) fn revalidate_if_bound(&self) -> Result<(), HandlerError> {

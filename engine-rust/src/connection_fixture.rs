@@ -18,6 +18,7 @@ use crate::provider::codex_cli::{
     run_status_check, AuthMethod, CliTransport, Error as CliError, RunOutput, Status, Step, STATUS_TOTAL_TIMEOUT,
 };
 use crate::session::Sessions;
+use crate::workspace::WorkspaceState;
 
 const LOGIN_DELAY: Duration = Duration::from_millis(120);
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(5 * 60);
@@ -141,9 +142,28 @@ impl Recorder {
     }
 }
 
+pub trait StatusWorkspace {
+    fn status_guard(&self) -> Result<(), HandlerError>;
+}
+
+struct AlwaysBound;
+
+impl StatusWorkspace for AlwaysBound {
+    fn status_guard(&self) -> Result<(), HandlerError> {
+        Ok(())
+    }
+}
+
+impl StatusWorkspace for WorkspaceState {
+    fn status_guard(&self) -> Result<(), HandlerError> {
+        WorkspaceState::status_guard(self)
+    }
+}
+
 pub struct Fixture {
     inner: Rc<Connections>,
     sessions: Rc<Sessions>,
+    workspace: Option<Rc<dyn StatusWorkspace>>,
     state: RefCell<State>,
     scenario: Cell<Scenario>,
     login_delay: Cell<Duration>,
@@ -169,9 +189,19 @@ impl Fixture {
     }
 
     pub fn with_scenario(inner: Rc<Connections>, sessions: Rc<Sessions>, scenario: Scenario) -> Rc<Self> {
+        Self::with_workspace(inner, sessions, scenario, Some(Rc::new(AlwaysBound)))
+    }
+
+    pub fn with_workspace(
+        inner: Rc<Connections>,
+        sessions: Rc<Sessions>,
+        scenario: Scenario,
+        workspace: Option<Rc<dyn StatusWorkspace>>,
+    ) -> Rc<Self> {
         Rc::new(Self {
             inner,
             sessions,
+            workspace,
             state: RefCell::new(State {
                 attempt: None,
                 status_active: false,
@@ -246,6 +276,10 @@ impl Fixture {
 
     async fn status(self: &Rc<Self>, p: Option<Value>, ctx: &Ctx) -> Result<Value, HandlerError> {
         empty_params(p)?;
+        match &self.workspace {
+            Some(workspace) => workspace.status_guard()?,
+            None => return Err(HandlerError::Connection("codex_project_required")),
+        }
         let (generation, delay) = {
             let mut state = self.state.borrow_mut();
             if state.attempt.is_some() || state.status_active {

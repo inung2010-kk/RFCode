@@ -883,11 +883,195 @@ fn fat_binary_displays_every_architecture() {
 }
 
 #[test]
-fn bounded_runner_kills_a_descendant_holding_the_pipe_and_caps_output() {
+fn bounded_runner_cleans_the_group_and_caps_output() {
+    let dir = temp("bounded-child");
+    let pidfile = dir.join("pid");
     let mut command = Command::new("/bin/sh");
-    command.args(["-c", "sleep 2 & exit 0"]);
-    assert!(run_bounded(command, Instant::now() + Duration::from_millis(150), 1024, &[]).is_err());
+    command.args(["-c", &format!("sleep 5 & echo $! > '{}'; exit 0", pidfile.display())]);
+    let out = run_bounded(command, Instant::now() + Duration::from_secs(2), 1024, &[]);
+    assert!(out.is_ok(), "{out:?}");
+    let pid = fs::read_to_string(&pidfile).unwrap().trim().to_owned();
+    let mut dead = false;
+    for _ in 0..50 {
+        let alive = Command::new("/bin/kill")
+            .args(["-0", "--", &pid])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success());
+        if !alive {
+            dead = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(dead, "same-group descendant survived the call");
+    let _ = fs::remove_dir_all(&dir);
 
     let command = Command::new("/usr/bin/yes");
     assert!(run_bounded(command, Instant::now() + Duration::from_millis(150), 1024, &[]).is_err());
+}
+
+#[test]
+fn npm_exec_leaf_must_be_absent_or_a_verified_regular_file() {
+    let root = temp("exec-leaf-dir");
+    package(&root, InstallKind::NpmNative);
+    fs::create_dir(root.join("bin/codex-exec-server")).unwrap();
+    assert_eq!(check(&root, InstallKind::NpmNative, &Accept), Err(Error::Unsafe));
+    let _ = fs::remove_dir_all(&root);
+
+    let root = temp("exec-leaf-nonempty");
+    package(&root, InstallKind::NpmNative);
+    fs::create_dir(root.join("bin/codex-exec-server")).unwrap();
+    write_data(&root.join("bin/codex-exec-server/note.txt"));
+    assert_eq!(check(&root, InstallKind::NpmNative, &Accept), Err(Error::Unsafe));
+    let _ = fs::remove_dir_all(&root);
+
+    let root = temp("exec-leaf-link");
+    package(&root, InstallKind::NpmNative);
+    std::os::unix::fs::symlink(root.join("bin/codex"), root.join("bin/codex-exec-server")).unwrap();
+    assert_eq!(check(&root, InstallKind::NpmNative, &Accept), Err(Error::Unsafe));
+    let _ = fs::remove_dir_all(&root);
+
+    let root = temp("exec-leaf-native-dir");
+    package(&root, InstallKind::Native);
+    fs::remove_file(root.join("bin/codex-exec-server")).unwrap();
+    fs::create_dir(root.join("bin/codex-exec-server")).unwrap();
+    assert_eq!(check(&root, InstallKind::Native, &Accept), Err(Error::Unsafe));
+    let _ = fs::remove_dir_all(&root);
+}
+
+fn hop_layout(base: &Path) -> PathBuf {
+    let prefix = base.join("prefix");
+    let pkg = prefix.join("pkg");
+    fs::create_dir_all(&pkg).unwrap();
+    package(&pkg, InstallKind::Native);
+    fs::create_dir_all(prefix.join("bin")).unwrap();
+    fs::create_dir_all(prefix.join("hop")).unwrap();
+    std::os::unix::fs::symlink("../hop/next", prefix.join("bin/codex")).unwrap();
+    std::os::unix::fs::symlink("../pkg/bin/codex", prefix.join("hop/next")).unwrap();
+    prefix
+}
+
+#[test]
+fn every_entry_hop_parent_is_checked_and_snapshotted() {
+    let base = temp("hop-ok");
+    let prefix = hop_layout(&base);
+    assert!(detect(std::slice::from_ref(&prefix), &Accept).is_ok());
+    let _ = fs::remove_dir_all(&base);
+
+    let base = temp("hop-world-write");
+    let prefix = hop_layout(&base);
+    let mut mode = fs::metadata(prefix.join("hop")).unwrap().permissions();
+    mode.set_mode(0o777);
+    fs::set_permissions(prefix.join("hop"), mode).unwrap();
+    assert_eq!(detect(std::slice::from_ref(&prefix), &Accept), Err(Error::Unsafe));
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn npm_vendor_ancestor_symlink_and_candidate_canonical_mismatch_are_refused() {
+    let base = temp("npm-vendor-link");
+    let (prefix, native) = npm_layout(&base, false);
+    let other = prefix.join("lib/node_modules/@openai/other");
+    fs::create_dir_all(&other).unwrap();
+    package(&other, InstallKind::NpmNative);
+    fs::remove_dir_all(&native).unwrap();
+    std::os::unix::fs::symlink(&other, &native).unwrap();
+    assert_eq!(detect(std::slice::from_ref(&prefix), &Accept), Err(Error::Unsafe));
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn revalidation_refuses_an_entry_swap_during_verify() {
+    let base = temp("reval-entry-swap");
+    let (prefix, _pkg) = homebrew_layout(&base);
+    let checked = detect(std::slice::from_ref(&prefix), &Accept).unwrap();
+    let second = prefix.join("Caskroom/codex/0.177.2");
+    fs::create_dir_all(&second).unwrap();
+    package(&second, InstallKind::Native);
+    let swap = SwapEntry { path: prefix.join("bin/codex"), target: second.join("bin/codex"), once: Cell::new(false) };
+    assert_eq!(checked.revalidate(&swap), Err(Error::Unsafe));
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn malformed_codesign_flags_are_refused() {
+    let root = temp("flags-syntax");
+    package(&root, InstallKind::Native);
+    for bad in [
+        "Identifier=codex\nTeamIdentifier=2DC432GLL2\nCodeDirectory v=1 flags=0x10000GARBAGE\n",
+        "Identifier=codex\nTeamIdentifier=2DC432GLL2\nCodeDirectory v=1 flags=0x10000 flags=0x0\n",
+        "Identifier=codex\nTeamIdentifier=2DC432GLL2\nCodeDirectory v=1 flags=0x10000(runtime)junk\n",
+        "Identifier=codex\nTeamIdentifier=2DC432GLL2\nCodeDirectory v=1 flags=0x10000(\n",
+    ] {
+        let fake = std::rc::Rc::new(FakeCodesign::new(true, bad));
+        let signer = SystemSigner::with_runner(Box::new(fake));
+        signer.begin(Instant::now() + PACKAGE_TIMEOUT);
+        assert_eq!(signer.verify(&root.join("bin/codex"), "codex"), Err(Error::Unsafe), "{bad:?}");
+    }
+    let ok = "Identifier=codex\nTeamIdentifier=2DC432GLL2\nCodeDirectory v=1 flags=0x10000(runtime) hashes=1\n";
+    let fake = std::rc::Rc::new(FakeCodesign::new(true, ok));
+    let signer = SystemSigner::with_runner(Box::new(fake));
+    signer.begin(Instant::now() + PACKAGE_TIMEOUT);
+    assert!(signer.verify(&root.join("bin/codex"), "codex").is_ok());
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn expired_deadline_is_refused_before_spawn() {
+    let out = run_bounded(Command::new("/usr/bin/env"), Instant::now() - Duration::from_millis(1), 1024, &[]);
+    assert!(out.is_err());
+}
+
+struct SwapEntry {
+    path: PathBuf,
+    target: PathBuf,
+    once: Cell<bool>,
+}
+
+impl Signer for SwapEntry {
+    fn verify(&self, _: &Path, _: &str) -> Result<(), Error> {
+        if !self.once.replace(true) {
+            fs::remove_file(&self.path).unwrap();
+            std::os::unix::fs::symlink(&self.target, &self.path).unwrap();
+        }
+        Ok(())
+    }
+}
+
+struct DeadlineCodesign {
+    seen: RefCell<Vec<Duration>>,
+    display: Vec<u8>,
+}
+
+impl CodesignRunner for DeadlineCodesign {
+    fn run(&self, args: &[&str], deadline: Instant) -> Result<CommandOutput, Error> {
+        self.seen.borrow_mut().push(deadline.saturating_duration_since(Instant::now()));
+        let (code, stderr) =
+            if args.first() == Some(&"--verify") { (0, Vec::new()) } else { (0, self.display.clone()) };
+        Ok(CommandOutput {
+            status: std::process::ExitStatus::from_raw(code << 8),
+            stdout: Vec::new(),
+            stderr,
+            bytes: 0,
+        })
+    }
+}
+
+#[test]
+fn every_codesign_call_is_capped_at_three_seconds() {
+    let root = temp("signer-cap");
+    package(&root, InstallKind::Native);
+    let fake = std::rc::Rc::new(DeadlineCodesign {
+        seen: RefCell::new(Vec::new()),
+        display: display("10000", "codex", TEAM).into_bytes(),
+    });
+    let signer = SystemSigner::with_runner(Box::new(fake.clone()));
+    signer.begin(Instant::now() + Duration::from_secs(10));
+    signer.verify(&root.join("bin/codex"), "codex").unwrap();
+    assert!(!fake.seen.borrow().is_empty());
+    assert!(fake.seen.borrow().iter().all(|left| *left <= Duration::from_millis(3100)), "{:?}", fake.seen.borrow());
+    let _ = fs::remove_dir_all(&root);
 }
