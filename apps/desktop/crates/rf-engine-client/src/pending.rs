@@ -12,6 +12,10 @@ pub enum PendingKind {
     CloseSession,
     /// `_rf/session/list`.
     ListSessions,
+    /// `_rf/workspace/open` (G4-B).
+    OpenWorkspace,
+    /// `_rf/workspace/refresh` (G4-B).
+    RefreshWorkspace,
 }
 
 #[derive(Clone, Copy, Debug)]

@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use rf_code_state::{AppState, Generation, Input};
+use rf_code_state::{AppState, Command, Folder, FolderIdentity, Generation, Input};
 use rf_engine_client::{EngineClient, EngineConfig, EngineLimits, EventReceiver};
 
 static NEXT_DIR: AtomicU64 = AtomicU64::new(1);
@@ -43,6 +43,33 @@ pub fn write_script(dir: &TempDir, body: &str) -> PathBuf {
     path
 }
 
+/// G4-B workspace arms spliced into every fake engine's `case`: open echoes the app's own
+/// `cwd`/`expectedIdentity` back (the params object is the last member of the line in either JSON
+/// key order) and refresh repeats the last open.
+pub const WORKSPACE_ARMS: &str = r#"
+    *'"method":"_rf/workspace/open"'*)
+      id=$(printf '%s' "$line" | /usr/bin/sed -E 's/.*"id":([0-9]+).*/\1/')
+      ws=$(printf '%s' "$line" | /usr/bin/sed -E 's/.*"params":[{]"cwd":(.*),"expectedIdentity":([{][^}]*[}])[}][}]$/{"path":\1,"identity":\2,"branch":"main"}/')
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"workspace":%s,"simulationOnly":true}}\n' "$id" "$ws"
+      ;;
+    *'"method":"_rf/workspace/refresh"'*)
+      id=$(printf '%s' "$line" | /usr/bin/sed -E 's/.*"id":([0-9]+).*/\1/')
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"workspace":%s,"simulationOnly":true}}\n' "$id" "$ws"
+      ;;"#;
+
+/// Add [`WORKSPACE_ARMS`] after the first `case "$line" in`.
+pub fn with_workspace(body: &str) -> String {
+    body.replacen("case \"$line\" in", &format!("case \"$line\" in{WORKSPACE_ARMS}"), 1)
+}
+
+/// The harness folder: the fake engine's own directory with a fixed identity it echoes back.
+pub fn folder_of(path: &Path) -> Folder {
+    Folder {
+        path: path.to_str().expect("UTF-8 temp dir").to_owned(),
+        identity: FolderIdentity { dev: "1".into(), ino: "42".into(), birth_sec: "1700000000".into(), birth_nsec: 7 },
+    }
+}
+
 pub struct Harness {
     _dir: TempDir,
     pub script: PathBuf,
@@ -53,13 +80,21 @@ pub struct Harness {
 
 impl Harness {
     pub fn start(label: &str, body: &str, limits: EngineLimits) -> Self {
+        Self::start_script(label, &with_workspace(body), limits)
+    }
+
+    /// Like [`Harness::start`] without the default workspace arms (the body brings its own).
+    pub fn start_script(label: &str, body: &str, limits: EngineLimits) -> Self {
         let dir = TempDir::new(label);
         let script = write_script(&dir, body);
         let config = EngineConfig::for_test(script.clone(), dir.path(), Generation(1), limits);
         let mut client = EngineClient::spawn(config).expect("spawn fake engine");
         let events = client.take_events().expect("one event receiver");
         let mut state = AppState::new();
-        let commands = state.reduce(Input::StartEngine);
+        let flush = state.reduce(Input::OpenFolder { folder: folder_of(dir.path()), now_ms: 0 });
+        assert_eq!(flush, vec![Command::FlushSaves]);
+        let commands = state.reduce(Input::SavesFlushed { ok: true });
+        assert!(matches!(commands.first(), Some(Command::SpawnEngine { generation: Generation(1), .. })));
         for command in commands {
             client.send(command).expect("send start command");
         }

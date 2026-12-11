@@ -6,10 +6,11 @@ use std::process::{Command as ProcessCommand, Stdio};
 use std::time::{Duration, Instant};
 
 use rf_code_state::{
-    Command, Decision, EngineEvent, EnginePhase, EngineStop, Failure, Generation, Input, OpId, ReplyError,
+    Command, Decision, EngineEvent, EnginePhase, EngineStop, Failure, FolderStatus, Generation, Input, OpId,
+    ReplyError, SendBlock, WorkspaceError,
 };
 use rf_engine_client::{ClientError, EngineClient, EngineConfig, EngineLimits};
-use support::{Harness, TempDir, write_script};
+use support::{Harness, TempDir, folder_of, with_workspace, write_script};
 
 const NORMAL: &str = r#"
 while IFS= read -r line; do
@@ -704,4 +705,108 @@ fn idle_workers_do_not_spin() {
     let after = harness.client.activity();
     assert_eq!(before, after, "idle workers kept running: before={before:?} after={after:?}");
     harness.client.shutdown(Duration::from_millis(500));
+}
+
+/// Every line the app writes, kept in `$0.wire` (G4-B wire checks).
+const RECORDING: &str = r#"
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$0.wire"
+  case "$line" in
+    *'"method":"initialize"'*)
+      id=$(printf '%s' "$line" | /usr/bin/sed -E 's/.*"id":([0-9]+).*/\1/')
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1}}\n' "$id"
+      ;;
+    *'"method":"session/new"'*)
+      id=$(printf '%s' "$line" | /usr/bin/sed -E 's/.*"id":([0-9]+).*/\1/')
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"s"}}\n' "$id"
+      ;;
+  esac
+done
+"#;
+
+fn wire(harness: &Harness) -> Vec<serde_json::Value> {
+    let text = fs::read_to_string(format!("{}.wire", harness.script.display())).unwrap_or_default();
+    text.lines().map(|line| serde_json::from_str(line).expect("app wrote JSON")).collect()
+}
+
+#[test]
+fn g4b_fake_open_is_sent_once_exactly_before_session_new_and_refresh_is_empty() {
+    let mut harness = Harness::start("g4b-wire", RECORDING, EngineLimits::default());
+    harness.pump_until(Duration::from_secs(3), idle);
+    let folder = folder_of(harness.script.parent().unwrap());
+    assert_eq!(harness.state.folder().map(|f| (&f.folder, f.branch.as_deref())), Some((&folder, Some("main"))));
+    assert_eq!(harness.state.folder().map(|f| &f.status), Some(&FolderStatus::Bound));
+
+    harness.send_input(Input::RefreshFolder);
+    harness.pump_until(Duration::from_secs(3), |state| state.send_block().is_none());
+    let lines = wire(&harness);
+    let methods: Vec<&str> = lines.iter().filter_map(|l| l["method"].as_str()).collect();
+    assert_eq!(methods, ["initialize", "_rf/workspace/open", "session/new", "_rf/workspace/refresh"]);
+    assert_eq!(
+        lines[1]["params"],
+        serde_json::json!({"cwd": folder.path, "expectedIdentity":
+            {"dev": "1", "ino": "42", "birthSec": "1700000000", "birthNsec": 7}})
+    );
+    assert_eq!(lines[3]["params"], serde_json::json!({}));
+    assert_eq!(lines[2]["params"], serde_json::json!({"cwd": folder.path}));
+    harness.client.shutdown(Duration::from_millis(300));
+}
+
+#[test]
+fn g4b_fake_workspace_error_code_loses_the_folder_and_stops_the_engine() {
+    let body = RECORDING.replacen(
+        "case \"$line\" in",
+        r#"case "$line" in
+    *'"method":"_rf/workspace/open"'*)
+      id=$(printf '%s' "$line" | /usr/bin/sed -E 's/.*"id":([0-9]+).*/\1/')
+      printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32602,"message":"Invalid params","data":{"code":"workspace_changed"}}}\n' "$id"
+      ;;"#,
+        1,
+    );
+    let mut harness = Harness::start_script("g4b-changed", &body, EngineLimits::default());
+    harness.pump_until(Duration::from_secs(3), |state| matches!(state.phase(), EnginePhase::Failed(_)));
+    assert_eq!(harness.state.phase(), &EnginePhase::Failed(Failure::Workspace(WorkspaceError::Changed)));
+    assert_eq!(harness.state.send_block(), Some(SendBlock::FolderChanged));
+    let methods: Vec<String> = wire(&harness).iter().filter_map(|l| l["method"].as_str().map(str::to_owned)).collect();
+    assert_eq!(methods, ["initialize", "_rf/workspace/open"], "no session/new after a failed bind");
+}
+
+#[test]
+fn g4b_fake_unavailable_needs_its_own_rpc_code() {
+    let body = |rpc: i64| {
+        RECORDING.replacen(
+            "case \"$line\" in",
+            &format!(
+                r#"case "$line" in
+    *'"method":"_rf/workspace/open"'*)
+      id=$(printf '%s' "$line" | /usr/bin/sed -E 's/.*"id":([0-9]+).*/\1/')
+      printf '{{"jsonrpc":"2.0","id":%s,"error":{{"code":{rpc},"message":"x","data":{{"code":"workspace_unavailable"}}}}}}\n' "$id"
+      ;;"#
+            ),
+            1,
+        )
+    };
+    let mut harness = Harness::start_script("g4b-unavailable", &body(-32603), EngineLimits::default());
+    harness.pump_until(Duration::from_secs(3), |state| matches!(state.phase(), EnginePhase::Failed(_)));
+    assert_eq!(harness.state.phase(), &EnginePhase::Failed(Failure::Workspace(WorkspaceError::Unavailable)));
+    // The same code under -32602 is not a workspace code: a plain handshake failure, restartable.
+    let mut harness = Harness::start_script("g4b-wrong-code", &body(-32602), EngineLimits::default());
+    harness.pump_until(Duration::from_secs(3), |state| matches!(state.phase(), EnginePhase::Failed(_)));
+    assert!(!matches!(harness.state.phase(), EnginePhase::Failed(Failure::Workspace(_))));
+    assert_eq!(harness.state.folder().map(|f| &f.status), Some(&FolderStatus::Binding));
+}
+
+#[test]
+fn g4b_client_refuses_a_workspace_command_for_another_folder() {
+    let dir = TempDir::new("g4b-mismatch");
+    let script = write_script(&dir, &with_workspace(NORMAL));
+    let mut client =
+        EngineClient::spawn(EngineConfig::for_test(script, dir.path(), Generation(1), EngineLimits::default()))
+            .expect("spawn");
+    let mut other = folder_of(dir.path());
+    other.path.push_str("-other");
+    let refused = client.send(Command::OpenWorkspace { generation: Generation(1), op: OpId(1), folder: other });
+    assert!(matches!(refused, Err(ClientError::FolderMismatch)), "{refused:?}");
+    assert!(matches!(client.send(Command::FlushSaves), Err(ClientError::WrongGeneration)));
+    client.shutdown(Duration::from_millis(300));
 }

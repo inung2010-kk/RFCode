@@ -41,10 +41,26 @@ impl WireId {
 
 #[derive(Debug)]
 pub enum Incoming {
-    Response { id: WireId, result: Value },
-    Error { id: Option<WireId>, code: i64, message: String },
-    Notification { method: String, params: Option<String> },
-    Request { id: WireId, method: String, params: Option<String> },
+    Response {
+        id: WireId,
+        result: Value,
+    },
+    /// `data_code` is `error.data.code` when it is a string (G4-B workspace codes).
+    Error {
+        id: Option<WireId>,
+        code: i64,
+        message: String,
+        data_code: Option<String>,
+    },
+    Notification {
+        method: String,
+        params: Option<String>,
+    },
+    Request {
+        id: WireId,
+        method: String,
+        params: Option<String>,
+    },
 }
 
 #[derive(Debug)]
@@ -71,6 +87,7 @@ struct Envelope<'a> {
 struct ErrorBody {
     code: i64,
     message: Option<String>,
+    data: Option<Value>,
 }
 
 fn parse_id(raw: &RawValue) -> Result<WireId, JsonRpcError> {
@@ -99,7 +116,9 @@ pub fn parse(line: &[u8]) -> Result<Incoming, JsonRpcError> {
         return Ok(Incoming::Response { id, result });
     }
     if let Some(error) = envelope.error {
-        return Ok(Incoming::Error { id, code: error.code, message: error.message.unwrap_or_default() });
+        let data_code =
+            error.data.as_ref().and_then(|data| data.get("code")).and_then(Value::as_str).map(str::to_owned);
+        return Ok(Incoming::Error { id, code: error.code, message: error.message.unwrap_or_default(), data_code });
     }
     Err(JsonRpcError)
 }
@@ -246,7 +265,15 @@ mod tests {
         let response = parse(br#"{"jsonrpc":"2.0","id":3,"result":{"a":1}}"#).unwrap();
         assert!(matches!(response, Incoming::Response { id: WireId::Int(3), .. }));
         let error = parse(br#"{"jsonrpc":"2.0","id":"x","error":{"code":-32602,"message":"bad"}}"#).unwrap();
-        assert!(matches!(error, Incoming::Error { id: Some(WireId::Str(_)), code: -32602, .. }));
+        assert!(matches!(error, Incoming::Error { id: Some(WireId::Str(_)), code: -32602, data_code: None, .. }));
+        let error = parse(
+            br#"{"jsonrpc":"2.0","id":4,"error":{"code":-32602,"message":"Invalid params","data":{"code":"workspace_changed"}}}"#,
+        )
+        .unwrap();
+        assert!(
+            matches!(error, Incoming::Error { data_code: Some(ref c), .. } if c == "workspace_changed"),
+            "{error:?}"
+        );
         let note = parse(br#"{"jsonrpc":"2.0","method":"session/update","params":{"x":1}}"#).unwrap();
         assert!(matches!(note, Incoming::Notification { .. }));
         let request =

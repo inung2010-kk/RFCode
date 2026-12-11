@@ -5,7 +5,8 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use rf_code_state::{
-    Command, EngineEvent, EngineStop, Generation, OpId, ReplyBody, ReplyError, SessionActivity, SessionInfo,
+    Command, EngineEvent, EngineStop, Folder, FolderIdentity, Generation, OpId, ReplyBody, ReplyError, SessionActivity,
+    SessionInfo, WorkspaceError, WorkspaceInfo,
 };
 use serde_json::json;
 
@@ -165,13 +166,20 @@ impl EngineClient {
             }
             Command::NewSession { op, .. } => {
                 let deadline = Instant::now() + self.limits.request_timeout;
-                self.request(
-                    "session/new",
-                    json!({"cwd": self.cwd.to_string_lossy()}),
-                    op,
-                    PendingKind::NewSession,
-                    Some(deadline),
-                )
+                // Strict UTF-8: a lossy path would name another directory (G4-B).
+                let cwd = self.cwd.to_str().ok_or(ClientError::FolderMismatch)?;
+                self.request("session/new", json!({"cwd": cwd}), op, PendingKind::NewSession, Some(deadline))
+            }
+            Command::OpenWorkspace { op, folder, .. } => {
+                if self.cwd.to_str() != Some(folder.path.as_str()) {
+                    return Err(ClientError::FolderMismatch);
+                }
+                let deadline = Instant::now() + self.limits.request_timeout;
+                self.request("_rf/workspace/open", open_params(&folder), op, PendingKind::OpenWorkspace, Some(deadline))
+            }
+            Command::RefreshWorkspace { op, .. } => {
+                let deadline = Instant::now() + self.limits.request_timeout;
+                self.request("_rf/workspace/refresh", json!({}), op, PendingKind::RefreshWorkspace, Some(deadline))
             }
             Command::Prompt { op, session_id, text, .. } => {
                 let params = json!({"sessionId": session_id, "prompt": [{"type": "text", "text": text}]});
@@ -199,7 +207,8 @@ impl EngineClient {
             Command::SaveConversation(_)
             | Command::LoadConversation(_)
             | Command::DeleteStored(_)
-            | Command::DeleteAllStored => Err(ClientError::WrongGeneration),
+            | Command::DeleteAllStored
+            | Command::FlushSaves => Err(ClientError::WrongGeneration),
         }
     }
 
@@ -452,12 +461,12 @@ fn spawn_parser(
                         }
                     }
                     Incoming::Response { id: WireId::Str(_), .. } => {}
-                    Incoming::Error { id: Some(WireId::Int(id)), code, message } => {
+                    Incoming::Error { id: Some(WireId::Int(id)), code, message, data_code } => {
                         if let Some(entry) = u64::try_from(id).ok().and_then(|id| pending.remove(id))
                             && !deliver(
                                 &sink,
                                 &lines,
-                                EngineEvent::Reply { op: entry.op, result: Err(ReplyError::Remote { code, message }) },
+                                EngineEvent::Reply { op: entry.op, result: Err(error_for(code, message, data_code)) },
                             )
                         {
                             return;
@@ -538,6 +547,69 @@ fn deliver(sink: &EventSink, lines: &LineQueue, event: EngineEvent) -> bool {
     }
 }
 
+/// `{cwd, expectedIdentity}` exactly (G4-B §5). birthNsec is a JSON integer, the rest strings.
+fn open_params(folder: &Folder) -> serde_json::Value {
+    let identity = &folder.identity;
+    json!({
+        "cwd": folder.path,
+        "expectedIdentity": {
+            "dev": identity.dev,
+            "ino": identity.ino,
+            "birthSec": identity.birth_sec,
+            "birthNsec": identity.birth_nsec,
+        },
+    })
+}
+
+/// A workspace code is only trusted with its own JSON-RPC code; anything else stays `Remote`.
+fn error_for(code: i64, message: String, data_code: Option<String>) -> ReplyError {
+    match data_code.as_deref().and_then(|data| WorkspaceError::from_wire(code, data)) {
+        Some(error) => ReplyError::Workspace(error),
+        None => ReplyError::Remote { code, message },
+    }
+}
+
+/// Longest branch name the app shows (contract §2: 1..256 UTF-8 bytes).
+const BRANCH_MAX_BYTES: usize = 256;
+
+/// The engine already validated the branch; the app only drops what it could not show safely.
+fn branch_of(value: &serde_json::Value) -> Option<Option<String>> {
+    match value {
+        serde_json::Value::Null => Some(None),
+        serde_json::Value::String(text) => Some(
+            (!text.is_empty()
+                && text.len() <= BRANCH_MAX_BYTES
+                && !text.chars().any(|c| c.is_control() || c.is_whitespace()))
+            .then(|| text.clone()),
+        ),
+        _ => None,
+    }
+}
+
+/// `{"workspace":{"path","identity","branch"},"simulationOnly":true}` (G4-B §5).
+fn workspace_of(result: &serde_json::Value) -> Option<WorkspaceInfo> {
+    if !result.get("simulationOnly")?.as_bool()? {
+        return None;
+    }
+    let workspace = result.get("workspace")?;
+    let identity = workspace.get("identity")?;
+    let text = |key: &str| identity.get(key)?.as_str().map(str::to_owned);
+    let folder = Folder {
+        path: workspace.get("path")?.as_str()?.to_owned(),
+        identity: FolderIdentity {
+            dev: text("dev")?,
+            ino: text("ino")?,
+            birth_sec: text("birthSec")?,
+            birth_nsec: u32::try_from(identity.get("birthNsec")?.as_u64()?).ok()?,
+        },
+    };
+    if !folder.is_valid() {
+        return None;
+    }
+    let branch = branch_of(workspace.get("branch").unwrap_or(&serde_json::Value::Null))?;
+    Some(WorkspaceInfo { folder, branch })
+}
+
 fn reply_for(kind: PendingKind, result: serde_json::Value) -> Result<ReplyBody, ReplyError> {
     match kind {
         PendingKind::Initialize => {
@@ -567,6 +639,9 @@ fn reply_for(kind: PendingKind, result: serde_json::Value) -> Result<ReplyBody, 
         PendingKind::ListSessions => sessions_of(&result)
             .map(ReplyBody::Sessions)
             .ok_or_else(|| ReplyError::Remote { code: -32603, message: "invalid session list result".into() }),
+        PendingKind::OpenWorkspace | PendingKind::RefreshWorkspace => workspace_of(&result)
+            .map(ReplyBody::WorkspaceOpened)
+            .ok_or_else(|| ReplyError::Remote { code: -32603, message: "invalid workspace result".into() }),
     }
 }
 
@@ -620,6 +695,82 @@ mod tests {
         assert_eq!(reply_for(PendingKind::ListSessions, json!({"sessions": []})), Ok(ReplyBody::Sessions(vec![])));
         assert!(reply_for(PendingKind::ListSessions, json!({"sessions": [{"sessionId": 1}]})).is_err());
         assert!(reply_for(PendingKind::ListSessions, json!({})).is_err());
+    }
+
+    fn a() -> Folder {
+        Folder {
+            path: "/Users/example/Projects/App 한글".into(),
+            identity: FolderIdentity {
+                dev: "1".into(),
+                ino: "42".into(),
+                birth_sec: "1700000000".into(),
+                birth_nsec: 0,
+            },
+        }
+    }
+
+    #[test]
+    fn g4b_open_params_are_exactly_cwd_and_expected_identity() {
+        assert_eq!(
+            open_params(&a()),
+            json!({"cwd": "/Users/example/Projects/App 한글",
+                "expectedIdentity": {"dev": "1", "ino": "42", "birthSec": "1700000000", "birthNsec": 0}})
+        );
+    }
+
+    #[test]
+    fn g4b_workspace_result_is_parsed_strictly() {
+        let ok = json!({"workspace": {"path": "/Users/example/Projects/App 한글",
+            "identity": {"dev": "1", "ino": "42", "birthSec": "1700000000", "birthNsec": 0}, "branch": "main"},
+            "simulationOnly": true});
+        let info = WorkspaceInfo { folder: a(), branch: Some("main".into()) };
+        assert_eq!(reply_for(PendingKind::OpenWorkspace, ok.clone()), Ok(ReplyBody::WorkspaceOpened(info.clone())));
+        assert_eq!(reply_for(PendingKind::RefreshWorkspace, ok.clone()), Ok(ReplyBody::WorkspaceOpened(info)));
+        let mut null_branch = ok.clone();
+        null_branch["workspace"]["branch"] = json!(null);
+        assert_eq!(
+            reply_for(PendingKind::OpenWorkspace, null_branch),
+            Ok(ReplyBody::WorkspaceOpened(WorkspaceInfo { folder: a(), branch: None }))
+        );
+        let mut odd_branch = ok.clone();
+        odd_branch["workspace"]["branch"] = json!("a b\n");
+        assert_eq!(
+            reply_for(PendingKind::OpenWorkspace, odd_branch),
+            Ok(ReplyBody::WorkspaceOpened(WorkspaceInfo { folder: a(), branch: None })),
+            "an unshowable branch hides the chip, the folder stays usable"
+        );
+        let broken: [fn(&mut serde_json::Value); 8] = [
+            |v| v["simulationOnly"] = json!(false),
+            |v| v.as_object_mut().unwrap().remove("simulationOnly").map(drop).unwrap(),
+            |v| v["workspace"]["path"] = json!("relative/path"),
+            |v| v["workspace"]["identity"]["dev"] = json!(1),
+            |v| v["workspace"]["identity"]["ino"] = json!("042"),
+            |v| v["workspace"]["identity"]["birthNsec"] = json!(1_000_000_000u64),
+            |v| v["workspace"]["identity"]["birthNsec"] = json!("0"),
+            |v| v["workspace"]["branch"] = json!(7),
+        ];
+        for (index, breaker) in broken.iter().enumerate() {
+            let mut value = ok.clone();
+            breaker(&mut value);
+            assert!(reply_for(PendingKind::OpenWorkspace, value).is_err(), "case {index} accepted");
+        }
+    }
+
+    #[test]
+    fn g4b_workspace_errors_need_the_matching_rpc_code() {
+        assert_eq!(
+            error_for(-32602, "Invalid params".into(), Some("path_symlink".into())),
+            ReplyError::Workspace(WorkspaceError::PathSymlink)
+        );
+        assert_eq!(
+            error_for(-32603, "Internal error".into(), Some("workspace_unavailable".into())),
+            ReplyError::Workspace(WorkspaceError::Unavailable)
+        );
+        assert_eq!(
+            error_for(-32603, "x".into(), Some("path_symlink".into())),
+            ReplyError::Remote { code: -32603, message: "x".into() }
+        );
+        assert_eq!(error_for(-32602, "x".into(), None), ReplyError::Remote { code: -32602, message: "x".into() });
     }
 
     fn queues(bytes: usize, jobs: usize) -> (Arc<WriteQueue>, Arc<EventSink>) {
