@@ -23,13 +23,19 @@ export function PromptInput({ value, onValueChange, onSend, onStop, canSend,
     {disabledReason && <p>{disabledReason}</p>}
     <textarea aria-label="Message RF Code" value={value}
       onChange={event => onValueChange(event.currentTarget.value)}
-      onCompositionStart={() => { composing.current = true; }}
-      onCompositionEnd={() => { composing.current = false; compositionEnter.current = true; }}
+      onCompositionStart={() => { composing.current = true; compositionEnter.current = false; }}
+      onCompositionEnd={() => { composing.current = false; }}
+      onBlur={() => { composing.current = false; compositionEnter.current = false; }}
       onKeyUp={event => { if (event.key === "Enter") compositionEnter.current = false; }}
       onKeyDown={event => {
-        if (event.key !== "Enter" || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return;
-        if (composing.current || compositionEnter.current || event.nativeEvent.isComposing ||
-          event.nativeEvent.keyCode === 229) return;
+        if (event.key !== "Enter") { compositionEnter.current = false; return; }
+        // Track the actual commit key, including end-before-keydown with native 229.
+        // A mouse/space/arrow commit must not consume the next deliberate Enter.
+        if (composing.current || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) {
+          compositionEnter.current = true;
+          return;
+        }
+        if (compositionEnter.current || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return;
         event.preventDefault();
         if (!event.repeat) send();
       }}
