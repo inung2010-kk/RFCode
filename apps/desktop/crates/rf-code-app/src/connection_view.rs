@@ -147,6 +147,9 @@ impl ConnectionInfo {
             CodexConsent::Required(_) => CONSENT_OFF,
             CodexConsent::Accepted(_) | CodexConsent::Incompatible => CONSENT_OTHER,
             CodexConsent::Failed => "The Codex consent could not be read. Codex chat stays off.",
+            CodexConsent::Unsupported => {
+                "This Codex version is not supported yet. Codex chat stays off. Connection checks still work."
+            }
         }
     }
 

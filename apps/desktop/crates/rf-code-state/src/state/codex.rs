@@ -1,93 +1,88 @@
-//! G4-C2 in the reducer: Codex questions per turn, their 60-second deadline, the turn stall
-//! watchdog, subtask routing and the v6 consent (amendment r8.3, contract v8.3).
+//! G4-C2 in the reducer (FORGE wire contract v1.1): Codex questions per turn, their closing,
+//! the engine's watchdog notices, and the v6 consent.
 //!
 //! Rules:
-//! - A question belongs to the conversation whose session it names and to the thread that asked.
-//!   It is shown only when that thread is the turn's own thread or a subtask seen in its stream.
-//!   Anything else (unknown subtask, no Codex turn, a cancelling turn, the queue full, a request
-//!   RF Code does not support) is shown as a notice and refused at once, never allowed and never
-//!   moved to another thread.
-//! - Each question is answered at most once per engine run. A replay of an open or answered id is
-//!   ignored: no second card, no new deadline. `serverRequest/resolved` closes a card without an
-//!   answer.
-//! - 60 seconds after a question arrived (time in the queue included) it is declined with "No
-//!   answer in 60 seconds: declined".
-//! - The watchdog measures one silent interval: from the turn's start or the last event of the
-//!   turn's thread or a known subtask. Open questions suspend it and hold it at zero; the last one
-//!   closing starts it again from zero. Outgoing calls and the app's own ticks are not activity.
-//!   At 5 minutes the Stop notice shows; at 20 minutes RF Code stops the turn.
-//! - Time is the app's monotonic clock, given by [`Input::Tick`](crate::Input::Tick).
+//! - The engine owns every decision: the menu, the answer, the 60 seconds, the 5 and 20 minutes,
+//!   every decline. The reducer has no clock and never answers by itself. It sends only the
+//!   user's index (and form fields) or a dismiss, once per card, for the card's [`CodexKey`].
+//! - One C2 generation belongs to exactly one RF conversation. It is bound by its first request's
+//!   `sessionId` (or, before any request, to the one running Codex turn no live generation holds)
+//!   and never changes: a request naming another session is a protocol violation.
+//! - A card closes only on the engine's `closed`. The first reason and message stay; a later
+//!   `transport` close only updates the delivery. A closed card never comes back.
+//! - The Stop notice shows on `stall` and goes only on `stallCleared`. On `stallAbort` the engine
+//!   stops the turn itself; the reducer only says so.
+//! - A discarded generation's cards go, and nothing of it counts again.
 
 use std::collections::{HashMap, HashSet};
 
 use super::{AppState, Command, Message, Notice};
 use crate::codex::{
-    ANSWER_TIMEOUT_MS, CodexAsk, CodexConsent, CodexEvent, CodexEventKind, CodexItem, CodexItemKind, CodexNote,
-    CodexRequest, CodexResponse, McpMode, PENDING_MAX, STALL_ABORT_MS, STALL_NOTICE_MS,
+    CloseReason, CodexAsk, CodexConsent, CodexEvent, CodexEventKind, CodexFields, CodexItem, CodexItemKind, CodexKey,
+    CodexNote, CodexRequest, Delivery, McpMode, StallCode,
 };
 use crate::connection::{ExecutionPolicy, KindCapability, Provider};
-use crate::ids::{ConvId, RequestId};
+use crate::ids::{ConvId, OpId};
+use crate::input::{ReplyBody, ReplyError};
 
 /// A question on its way to the user.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CodexPending {
     pub request: CodexRequest,
-    /// The app clock when it arrived; the 60 seconds count from here.
-    pub received_ms: u64,
-    /// "Open link" was clicked (URL mode): only then may "I finished" accept.
+    /// "Open link" was clicked (URL mode): only then may the accept be chosen.
     pub opened: bool,
+    /// The user's choice or dismiss was sent; the card waits for the engine's `closed`.
+    pub answering: bool,
+}
+
+impl CodexPending {
+    /// What the user may send for `index` with `fields`. The view uses it to enable choices.
+    pub fn allows(&self, index: usize, fields: Option<&CodexFields>) -> bool {
+        let request = &self.request;
+        if let CodexAsk::UserInput(_) = request.ask {
+            // Contract v1.1: Submit is index 0 with the answers; anything else is refused.
+            return index == 0 && matches!(fields, Some(CodexFields::Answers(_)));
+        }
+        let Some(choice) = request.choices.get(index) else { return false };
+        let accept = choice.action.as_deref() == Some("accept");
+        if request.form && accept {
+            return matches!(fields, Some(CodexFields::Content(_)));
+        }
+        if fields.is_some() {
+            return false;
+        }
+        let url = matches!(&request.ask, CodexAsk::Mcp(ask) if matches!(ask.mode, McpMode::Url { .. }));
+        !(url && accept && !self.opened)
+    }
 }
 
 /// The Codex half of a running turn.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct CodexTurn {
     /// Open questions, oldest first; the card shows the first.
     pub queue: Vec<CodexPending>,
-    /// Start of the current silent interval (app clock).
-    pub quiet_from_ms: u64,
-    /// Five minutes without activity: the Stop notice shows.
+    /// The engine's five-minute notice is on.
     pub stalled: bool,
     /// Assistant items whose text came as deltas (their completed text is not added again).
     streamed: HashSet<String>,
 }
 
-impl CodexTurn {
-    pub(super) fn new(now_ms: u64) -> Self {
-        Self { queue: Vec::new(), quiet_from_ms: now_ms, stalled: false, streamed: HashSet::new() }
-    }
+/// What the reducer knows of the engine's C2 generations in this engine run.
+#[derive(Debug, Default)]
+pub(crate) struct CodexBook {
+    /// C2 generation → its RF conversation's session.
+    sessions: HashMap<u64, String>,
+    /// C2 generation → the turn's root thread.
+    roots: HashMap<u64, String>,
+    /// Discarded generations: nothing of them counts again.
+    dead: HashSet<u64>,
+    /// Every question received, with its name for notices.
+    asked: HashMap<CodexKey, String>,
+    /// Closed questions and how far their answer got.
+    closed: HashMap<CodexKey, Delivery>,
+    /// Respond and dismiss requests in flight.
+    pub(super) ops: HashMap<OpId, CodexKey>,
 }
-
-/// Why RF Code refused a question by itself.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum CodexRefusal {
-    /// No answer in 60 seconds.
-    Timeout,
-    /// The asking thread is not this turn's or a known subtask's.
-    UnknownSubtask { thread_id: Option<String> },
-    /// RF Code does not support this request.
-    Unsupported,
-    /// More than [`PENDING_MAX`] open questions.
-    Limit,
-    /// No Codex turn runs in that conversation (ended, stopping, or never started).
-    NoTurn,
-    /// Codex offered a choice that contradicts the request: the connection is incompatible.
-    Contradiction,
-}
-
-/// The engine's threads for one session.
-#[derive(Clone, Debug, Default)]
-pub(crate) struct Threads {
-    root: String,
-    children: HashSet<String>,
-}
-
-impl Threads {
-    fn knows(&self, thread: &str) -> bool {
-        thread == self.root || self.children.contains(thread)
-    }
-}
-
-pub(crate) type ThreadBook = HashMap<String, Threads>;
 
 /// r8.3: Codex sends only with `canChat`, policy `codex_passthrough` and the current v6 consent.
 pub(super) fn codex_chat_allowed(capability: &KindCapability, consent: &CodexConsent) -> Result<(), bool> {
@@ -98,8 +93,11 @@ pub(super) fn codex_chat_allowed(capability: &KindCapability, consent: &CodexCon
         _ if consent.accepted() => Ok(()),
         // Asking, or the screen can ask: Settings shows the consent.
         CodexConsent::Unknown | CodexConsent::Required(_) => Err(true),
-        // An older or unknown tuple, or the request failed: nothing to accept.
-        CodexConsent::Accepted(_) | CodexConsent::Incompatible | CodexConsent::Failed => Err(false),
+        // An older or unknown tuple, no supported version, or the request failed: nothing to
+        // accept.
+        CodexConsent::Accepted(_) | CodexConsent::Incompatible | CodexConsent::Unsupported | CodexConsent::Failed => {
+            Err(false)
+        }
     }
 }
 
@@ -116,19 +114,9 @@ impl AppState {
         self.turn().and_then(|t| t.codex.as_ref()).map_or(0, |c| c.queue.len())
     }
 
-    /// The active conversation's Codex turn passed five silent minutes.
+    /// The engine said the active conversation's Codex turn passed five silent minutes.
     pub fn codex_stalled(&self) -> bool {
         self.turn().is_some_and(|t| !t.cancelling && t.codex.as_ref().is_some_and(|c| c.stalled))
-    }
-
-    /// Some Codex turn runs: the app keeps its clock ticking.
-    pub fn codex_running(&self) -> bool {
-        self.conversations.iter().any(|c| c.turn.as_ref().is_some_and(|t| t.codex.is_some() && !t.cancelling))
-    }
-
-    /// The turn's own thread for a session (the engine names it with every event).
-    pub fn codex_root_thread(&self, session_id: &str) -> Option<&str> {
-        self.threads.get(session_id).map(|t| t.root.as_str())
     }
 
     /// This engine's Codex consent.
@@ -136,9 +124,9 @@ impl AppState {
         &self.conn.consent
     }
 
-    /// The app clock as last ticked.
-    pub fn clock_ms(&self) -> u64 {
-        self.clock_ms
+    /// The root thread of a C2 generation, once the engine reported its `thread/start`.
+    pub fn codex_root_thread(&self, generation: u64) -> Option<&str> {
+        self.codex.roots.get(&generation).map(String::as_str)
     }
 
     // ── inputs ──────────────────────────────────────────────────────────────────────────────
@@ -146,77 +134,49 @@ impl AppState {
     /// A new turn is a Codex turn when the active connection is Codex.
     pub(super) fn new_codex_turn(&self) -> Option<CodexTurn> {
         let capability = self.active_capability()?;
-        (Provider::from_wire(&capability.kind) == Some(Provider::Codex)).then(|| CodexTurn::new(self.clock_ms))
+        (Provider::from_wire(&capability.kind) == Some(Provider::Codex)).then(CodexTurn::default)
     }
 
-    /// The app's monotonic clock moved: deadlines, then the watchdog.
-    pub(super) fn tick(&mut self, now_ms: u64, out: &mut Vec<Command>) {
-        // The clock never goes back.
-        self.clock_ms = self.clock_ms.max(now_ms);
-        let now = self.clock_ms;
-        let ids: Vec<ConvId> = self.conversations.iter().map(|c| c.id).collect();
-        for id in ids {
-            let Some(codex) = self.codex_turn_mut(id) else { continue };
-            let (expired, open): (Vec<_>, Vec<_>) = std::mem::take(&mut codex.queue)
-                .into_iter()
-                .partition(|p| now.saturating_sub(p.received_ms) >= ANSWER_TIMEOUT_MS);
-            codex.queue = open;
-            if !codex.queue.is_empty() {
-                // Waiting for the user is not silence.
-                codex.quiet_from_ms = now;
-                codex.stalled = false;
-            } else if !expired.is_empty() {
-                codex.quiet_from_ms = now;
-            }
-            let silent = now.saturating_sub(codex.quiet_from_ms);
-            let waiting = !codex.queue.is_empty();
-            if !waiting {
-                codex.stalled = silent >= STALL_NOTICE_MS;
-            }
-            for pending in expired {
-                self.refuse_codex(id, pending.request, CodexRefusal::Timeout, out);
-            }
-            if !waiting && silent >= STALL_ABORT_MS {
-                self.stop_turn(id, out);
-                if let Some(codex) = self.codex_turn_mut_any(id) {
-                    codex.stalled = false;
-                }
-                self.notice(id, Notice::CodexSubtaskWaiting);
-            }
-        }
-    }
-
-    /// The user chose `choice` (an index into [`CodexAsk::choices`]) or closed the card (`None`).
-    pub(super) fn resolve_codex(&mut self, request_id: &RequestId, choice: Option<usize>, out: &mut Vec<Command>) {
-        if !self.live {
+    /// The user chose `index` of the card's menu (with `fields` for a form). Sent once; the card
+    /// stays until the engine closes it.
+    pub(super) fn resolve_codex(
+        &mut self,
+        key: &CodexKey,
+        index: usize,
+        fields: Option<CodexFields>,
+        out: &mut Vec<Command>,
+    ) {
+        if !self.live || self.codex.dead.contains(&key.generation) {
             return;
         }
-        let Some((id, ix)) = self.codex_owner(request_id) else { return };
-        let clock = self.clock_ms;
-        let Some(codex) = self.codex_turn_mut(id) else { return };
-        let pending = &codex.queue[ix];
-        let response = match choice {
-            None => pending.request.ask.refusal(),
-            Some(i) => {
-                let Ok(choices) = pending.request.ask.choices() else { return };
-                let Some(chosen) = choices.get(i) else { return };
-                if chosen.opens_url || (chosen.after_open && !pending.opened) {
-                    return;
-                }
-                chosen.response.clone()
-            }
-        };
-        let pending = codex.queue.remove(ix);
-        if codex.queue.is_empty() {
-            codex.quiet_from_ms = clock;
+        let Some(pending) = self.codex_card_mut(key) else { return };
+        if pending.answering || !pending.allows(index, fields.as_ref()) {
+            return;
         }
-        self.answer_codex(pending.request.request_id, response, out);
+        pending.answering = true;
+        let op = self.alloc_op();
+        out.push(Command::CodexRespond { generation: self.generation, op, key: key.clone(), index, fields });
+        self.codex.ops.insert(op, key.clone());
+    }
+
+    /// The card was closed (close button, Escape): the engine declines.
+    pub(super) fn dismiss_codex(&mut self, key: &CodexKey, out: &mut Vec<Command>) {
+        if !self.live || self.codex.dead.contains(&key.generation) {
+            return;
+        }
+        let Some(pending) = self.codex_card_mut(key) else { return };
+        if pending.answering {
+            return;
+        }
+        pending.answering = true;
+        let op = self.alloc_op();
+        out.push(Command::CodexDismiss { generation: self.generation, op, key: key.clone() });
+        self.codex.ops.insert(op, key.clone());
     }
 
     /// "Open link" was clicked for this URL question (the app opened it).
-    pub(super) fn codex_url_opened(&mut self, request_id: &RequestId) {
-        let Some((id, ix)) = self.codex_owner(request_id) else { return };
-        if let Some(pending) = self.codex_turn_mut(id).map(|c| &mut c.queue[ix])
+    pub(super) fn codex_url_opened(&mut self, key: &CodexKey) {
+        if let Some(pending) = self.codex_card_mut(key)
             && matches!(&pending.request.ask, CodexAsk::Mcp(ask) if matches!(ask.mode, McpMode::Url { .. }))
         {
             pending.opened = true;
@@ -243,7 +203,7 @@ impl AppState {
         }
     }
 
-    /// Every Codex turn ends: its questions are declined, the engine is told to cancel.
+    /// Every Codex turn is asked to stop (the engine declines its questions).
     pub(super) fn stop_codex_turns(&mut self, out: &mut Vec<Command>) {
         let ids: Vec<ConvId> = self
             .conversations
@@ -259,179 +219,210 @@ impl AppState {
     // ── engine ──────────────────────────────────────────────────────────────────────────────
 
     pub(super) fn codex_event(&mut self, event: CodexEvent, out: &mut Vec<Command>) {
-        let CodexEvent { session_id, root_thread_id, kind } = event;
-        let threads = self.threads.entry(session_id.clone()).or_default();
-        if threads.root != root_thread_id {
-            // Another thread for this session: nothing known of the old one carries over.
-            threads.root = root_thread_id;
-            threads.children.clear();
+        let CodexEvent { generation, kind } = event;
+        if self.codex.dead.contains(&generation) {
+            // A discarded generation: its deltas, closes and answers are dropped.
+            return;
         }
         match kind {
-            CodexEventKind::Request(request) => self.codex_request(*request, out),
-            CodexEventKind::ThreadStarted { thread_id, parent } => {
-                if let Some(parent) = parent.filter(|p| self.knows(&session_id, p)) {
-                    self.add_children(&session_id, std::slice::from_ref(&thread_id));
-                    self.activity(&session_id, Some(&parent));
-                }
+            CodexEventKind::Request(request) => self.codex_request(generation, *request, out),
+            CodexEventKind::Closed { key, reason, message, delivery } => {
+                self.codex_closed(key, reason, message, delivery);
+            }
+            CodexEventKind::RootThread { thread_id } => {
+                self.codex.roots.insert(generation, thread_id);
             }
             CodexEventKind::AgentDelta { thread_id, item_id, delta } => {
-                self.activity(&session_id, Some(&thread_id));
-                if self.codex_root_thread(&session_id) == Some(thread_id.as_str()) {
-                    self.agent_text(&session_id, Some(item_id), &delta);
+                if self.is_root(generation, &thread_id)
+                    && let Some(id) = self.codex_route(generation)
+                {
+                    self.agent_text(id, Some(item_id), &delta);
                 }
             }
             CodexEventKind::Item { thread_id, item } => {
-                if self.knows(&session_id, &thread_id) {
-                    self.add_children(&session_id, &item.children);
-                }
-                self.activity(&session_id, Some(&thread_id));
-                self.show_item(&session_id, &thread_id, item);
-            }
-            CodexEventKind::Resolved { thread_id, request_id } => {
-                self.activity(&session_id, thread_id.as_deref());
-                if let Some((id, ix)) = self.codex_owner(&request_id) {
-                    let clock = self.clock_ms;
-                    if let Some(codex) = self.codex_turn_mut(id) {
-                        codex.queue.remove(ix);
-                        if codex.queue.is_empty() {
-                            codex.quiet_from_ms = clock;
-                        }
-                    }
-                    // Codex closed it: no answer goes out, and a late click sends nothing.
-                    self.answered.insert(request_id);
+                if let Some(id) = self.codex_route(generation) {
+                    let root = self.is_root(generation, &thread_id);
+                    self.show_item(id, root, &thread_id, item);
                 }
             }
-            CodexEventKind::Activity { thread_id } => self.activity(&session_id, thread_id.as_deref()),
+            // Activity is not the watchdog's business here: only `stallCleared` clears it.
+            CodexEventKind::Activity { .. } => {}
             CodexEventKind::Unreadable { method, thread_id } => {
-                self.activity(&session_id, thread_id.as_deref());
-                let subtask = self.subtask_of(&session_id, thread_id.as_deref());
-                let note = CodexNote {
-                    subtask,
-                    item_id: None,
-                    title: "Codex sent something RF Code cannot show".into(),
-                    body: method,
-                    error: true,
-                };
-                self.codex_note(&session_id, note);
+                if let Some(id) = self.codex_route(generation) {
+                    let subtask = thread_id.filter(|t| !self.is_root(generation, t));
+                    let note = CodexNote {
+                        subtask,
+                        item_id: None,
+                        title: "Codex sent something RF Code cannot show".into(),
+                        body: method,
+                        error: true,
+                    };
+                    self.codex_note(id, note);
+                }
+            }
+            CodexEventKind::Notice { code, message: _ } => {
+                let Some(id) = self.codex_route(generation) else { return };
+                let Some(codex) = self.codex_turn_mut(id) else { return };
+                match code {
+                    StallCode::Stall => codex.stalled = true,
+                    StallCode::StallCleared => codex.stalled = false,
+                    StallCode::StallAbort => {
+                        // The engine stops the turn and cleans up; RF Code sends nothing.
+                        codex.stalled = false;
+                        self.notice(id, Notice::CodexSubtaskWaiting);
+                    }
+                }
+            }
+            CodexEventKind::Error { code } => {
+                if code == "codex_protocol_incompatible" {
+                    self.connection_incompatible(out);
+                } else if let Some(id) = self.codex_route(generation) {
+                    self.notice(id, Notice::CodexError { code });
+                }
+            }
+            CodexEventKind::AuthExpired { message: _ } => self.codex_auth_expired(),
+            CodexEventKind::Discarded => {
+                self.codex.dead.insert(generation);
+                for c in &mut self.conversations {
+                    if let Some(codex) = c.turn.as_mut().and_then(|t| t.codex.as_mut()) {
+                        codex.queue.retain(|p| p.request.key.generation != generation);
+                        codex.stalled = false;
+                    }
+                }
             }
         }
     }
 
-    fn codex_request(&mut self, request: CodexRequest, out: &mut Vec<Command>) {
-        // A replay of an open or answered id: one card, one answer, the first deadline.
-        if self.answered.contains(&request.request_id) || self.codex_owner(&request.request_id).is_some() {
-            return;
-        }
-        let ready = self.live && matches!(self.phase, super::EnginePhase::Ready);
-        let owner =
-            self.conversations.iter().find(|c| c.session_id() == Some(request.session_id.as_str())).map(|c| c.id);
-        let running = owner
-            .and_then(|id| self.conversation(id))
-            .and_then(|c| c.turn.as_ref())
-            .is_some_and(|t| !t.cancelling && t.codex.is_some());
-        let Some(id) = owner.filter(|_| ready && running) else {
-            match owner {
-                Some(id) => self.refuse_codex(id, request, CodexRefusal::NoTurn, out),
-                None => {
-                    let refusal = request.ask.refusal();
-                    self.answer_codex(request.request_id, refusal, out);
-                }
-            }
-            return;
-        };
-        let known = request.thread_id.as_deref().is_some_and(|t| self.knows(&request.session_id, t));
-        if !known {
-            let thread_id = request.thread_id.clone();
-            self.refuse_codex(id, request, CodexRefusal::UnknownSubtask { thread_id }, out);
-            return;
-        }
-        // An asking thread is active.
-        self.activity(&request.session_id.clone(), request.thread_id.clone().as_deref());
-        if matches!(request.ask, CodexAsk::Unsupported(_)) {
-            self.refuse_codex(id, request, CodexRefusal::Unsupported, out);
-            return;
-        }
-        if request.ask.choices().is_err() {
-            let mut request = request;
-            request.ask = CodexAsk::Unsupported(crate::codex::Unsupported {
-                what: request.ask.kind_name(),
-                refusal: CodexResponse::Unsupported,
-            });
-            self.refuse_codex(id, request, CodexRefusal::Contradiction, out);
+    fn codex_request(&mut self, generation: u64, request: CodexRequest, out: &mut Vec<Command>) {
+        let key = request.key.clone();
+        // One key, one question: a second request with it is a protocol violation, never a card.
+        if key.generation != generation || self.codex.asked.contains_key(&key) {
             self.connection_incompatible(out);
             return;
         }
-        let clock = self.clock_ms;
+        match self.codex.sessions.get(&generation) {
+            Some(bound) if *bound != request.session_id => {
+                // v1.1: one generation is one conversation; a request never moves it.
+                self.connection_incompatible(out);
+                return;
+            }
+            Some(_) => {}
+            None => {
+                self.codex.sessions.insert(generation, request.session_id.clone());
+            }
+        }
+        self.codex.asked.insert(key, request.ask.kind_name());
+        if let Some(root) = &request.root_thread_id {
+            self.codex.roots.insert(generation, root.clone());
+        }
+        let Some(id) =
+            self.conversations.iter().find(|c| c.session_id() == Some(request.session_id.as_str())).map(|c| c.id)
+        else {
+            return;
+        };
+        if !request.known_thread {
+            // No accept: the engine declines it at once and closes it as `unknownThread`.
+            self.notice(id, Notice::CodexUnknownSubtask { method: request.method, thread_id: request.thread_id });
+            return;
+        }
+        // No running Codex turn there: nothing to show; the engine closes it.
         let Some(codex) = self.codex_turn_mut(id) else { return };
-        if codex.queue.len() >= PENDING_MAX {
-            self.refuse_codex(id, request, CodexRefusal::Limit, out);
+        codex.queue.push(CodexPending { request, opened: false, answering: false });
+    }
+
+    fn codex_closed(&mut self, key: CodexKey, reason: CloseReason, message: Option<String>, delivery: Delivery) {
+        if self.codex.dead.contains(&key.generation) {
             return;
         }
-        codex.queue.push(CodexPending { request, received_ms: clock, opened: false });
-        codex.quiet_from_ms = clock;
-        codex.stalled = false;
-    }
-
-    /// Refuse a question RF Code did not show to the end, and say so in its conversation.
-    fn refuse_codex(&mut self, id: ConvId, request: CodexRequest, why: CodexRefusal, out: &mut Vec<Command>) {
-        let kind = request.ask.kind_name();
-        let refusal = request.ask.refusal();
-        self.answer_codex(request.request_id, refusal, out);
-        self.notice(id, Notice::CodexRefused { kind, why });
-    }
-
-    /// Every open question of this conversation's turn is declined (turn end, stop, close).
-    pub(super) fn refuse_codex_queue(&mut self, id: ConvId, out: &mut Vec<Command>) {
-        let Some(codex) = self.codex_turn_mut_any(id) else { return };
-        let queue = std::mem::take(&mut codex.queue);
-        for pending in queue {
-            let refusal = pending.request.ask.refusal();
-            self.answer_codex(pending.request.request_id, refusal, out);
-        }
-    }
-
-    pub(super) fn answer_codex(&mut self, request_id: RequestId, response: CodexResponse, out: &mut Vec<Command>) {
-        if !self.live || !self.answered.insert(request_id.clone()) {
+        let Some(kind) = self.codex.asked.get(&key).cloned() else { return };
+        let owner = self.codex_route(key.generation);
+        if let Some(previous) = self.codex.closed.get_mut(&key) {
+            // Already closed: the first reason and message stay; only the delivery moves on.
+            if reason == CloseReason::Transport && *previous != delivery {
+                *previous = delivery;
+                if delivery == Delivery::Undelivered
+                    && let Some(id) = owner
+                {
+                    self.notice(id, Notice::CodexUndelivered { kind });
+                }
+            }
             return;
         }
-        out.push(Command::RespondCodex { generation: self.generation, request_id, response });
+        self.codex.closed.insert(key.clone(), delivery);
+        for c in &mut self.conversations {
+            if let Some(codex) = c.turn.as_mut().and_then(|t| t.codex.as_mut()) {
+                codex.queue.retain(|p| p.request.key != key);
+            }
+        }
+        let Some(id) = owner else { return };
+        if matches!(
+            reason,
+            CloseReason::Timeout | CloseReason::Unsupported | CloseReason::Limit | CloseReason::Transport
+        ) {
+            self.notice(id, Notice::CodexClosed { kind: kind.clone(), reason, message });
+        }
+        if delivery == Delivery::Undelivered {
+            self.notice(id, Notice::CodexUndelivered { kind });
+        }
+    }
+
+    /// `_rf/codex/respond` or `/dismiss` answered.
+    pub(super) fn codex_reply(&mut self, key: CodexKey, result: Result<ReplyBody, ReplyError>, out: &mut Vec<Command>) {
+        if self.codex.dead.contains(&key.generation) {
+            return;
+        }
+        match result {
+            // Queued: the card waits for `closed` (which may already have come).
+            Ok(ReplyBody::CodexDelivery { key: echoed }) if echoed == key => {}
+            Ok(_) => self.connection_incompatible(out),
+            Err(error) => {
+                let code = match error {
+                    ReplyError::Connection { data, .. } => data,
+                    _ => None,
+                };
+                let owner = self.conversations.iter().find_map(|c| {
+                    let codex = c.turn.as_ref()?.codex.as_ref()?;
+                    codex.queue.iter().any(|p| p.request.key == key).then_some(c.id)
+                });
+                if let Some(pending) = self.codex_card_mut(&key) {
+                    pending.answering = false;
+                }
+                if let Some(id) = owner.or_else(|| self.codex_route(key.generation)) {
+                    self.notice(id, Notice::CodexAnswerFailed { code });
+                }
+            }
+        }
     }
 
     // ── helpers ─────────────────────────────────────────────────────────────────────────────
 
-    fn knows(&self, session_id: &str, thread: &str) -> bool {
-        self.threads.get(session_id).is_some_and(|t| t.knows(thread))
-    }
-
-    fn add_children(&mut self, session_id: &str, children: &[String]) {
-        if let Some(threads) = self.threads.get_mut(session_id) {
-            for child in children {
-                if *child != threads.root {
-                    threads.children.insert(child.clone());
+    /// The conversation of a C2 generation. Bound by its first request; before that, the one
+    /// running Codex turn no live generation holds (then it is bound to it for good).
+    fn codex_route(&mut self, generation: u64) -> Option<ConvId> {
+        let session = match self.codex.sessions.get(&generation) {
+            Some(session) => session.clone(),
+            None => {
+                let book = &self.codex;
+                let held: HashSet<&String> =
+                    book.sessions.iter().filter(|(g, _)| !book.dead.contains(g)).map(|(_, s)| s).collect();
+                let mut running = self.conversations.iter().filter(|c| {
+                    c.turn.as_ref().is_some_and(|t| t.codex.is_some() && !t.cancelling)
+                        && c.session_id().is_some_and(|s| !held.contains(&s.to_owned()))
+                });
+                let only = running.next()?;
+                if running.next().is_some() {
+                    return None;
                 }
+                let session = only.session_id()?.to_owned();
+                self.codex.sessions.insert(generation, session.clone());
+                session
             }
-        }
+        };
+        self.conversations.iter().find(|c| c.session_id() == Some(session.as_str())).map(|c| c.id)
     }
 
-    fn subtask_of(&self, session_id: &str, thread: Option<&str>) -> Option<String> {
-        match thread {
-            Some(t) if self.codex_root_thread(session_id) == Some(t) => None,
-            Some(t) => Some(t.to_owned()),
-            None => None,
-        }
-    }
-
-    /// An event of the turn's thread or a known subtask: the silent interval starts again.
-    fn activity(&mut self, session_id: &str, thread: Option<&str>) {
-        if !thread.is_some_and(|t| self.knows(session_id, t)) {
-            return;
-        }
-        let clock = self.clock_ms;
-        let Some(c) = self.conversations.iter_mut().find(|c| c.session_id() == Some(session_id)) else { return };
-        if let Some(codex) = c.turn.as_mut().filter(|t| !t.cancelling).and_then(|t| t.codex.as_mut()) {
-            codex.quiet_from_ms = clock;
-            codex.stalled = false;
-        }
+    fn is_root(&self, generation: u64, thread: &str) -> bool {
+        self.codex.roots.get(&generation).is_some_and(|root| root == thread)
     }
 
     /// The running, not cancelling Codex turn of a conversation.
@@ -439,29 +430,18 @@ impl AppState {
         self.conv_mut(id)?.turn.as_mut().filter(|t| !t.cancelling)?.codex.as_mut()
     }
 
-    fn codex_turn_mut_any(&mut self, id: ConvId) -> Option<&mut CodexTurn> {
-        self.conv_mut(id)?.turn.as_mut()?.codex.as_mut()
-    }
-
-    /// The conversation and queue index of an open question.
-    fn codex_owner(&self, request_id: &RequestId) -> Option<(ConvId, usize)> {
-        self.conversations.iter().find_map(|c| {
-            let codex = c.turn.as_ref()?.codex.as_ref()?;
-            codex.queue.iter().position(|p| &p.request.request_id == request_id).map(|ix| (c.id, ix))
-        })
-    }
-
-    /// The Codex turn of the conversation with this session, if it may still show things.
-    fn codex_conv(&mut self, session_id: &str) -> Option<&mut super::Conversation> {
-        self.conversations.iter_mut().find(|c| {
-            c.session_id() == Some(session_id) && c.turn.as_ref().is_some_and(|t| t.codex.is_some() && !t.cancelling)
+    /// The open card with this key, in a running, not cancelling turn.
+    fn codex_card_mut(&mut self, key: &CodexKey) -> Option<&mut CodexPending> {
+        self.conversations.iter_mut().find_map(|c| {
+            let codex = c.turn.as_mut().filter(|t| !t.cancelling)?.codex.as_mut()?;
+            codex.queue.iter_mut().find(|p| &p.request.key == key)
         })
     }
 
     /// The assistant's text of the turn's own thread.
-    fn agent_text(&mut self, session_id: &str, streamed: Option<String>, text: &str) {
-        let Some(c) = self.codex_conv(session_id) else { return };
-        let Some(turn) = c.turn.as_mut() else { return };
+    fn agent_text(&mut self, id: ConvId, streamed: Option<String>, text: &str) {
+        let Some(c) = self.conv_mut(id) else { return };
+        let Some(turn) = c.turn.as_mut().filter(|t| !t.cancelling && t.codex.is_some()) else { return };
         let number = turn.number;
         if let (Some(item), Some(codex)) = (streamed, turn.codex.as_mut()) {
             codex.streamed.insert(item);
@@ -473,26 +453,25 @@ impl AppState {
         c.dirty = true;
     }
 
-    fn show_item(&mut self, session_id: &str, thread_id: &str, item: CodexItem) {
-        let root = self.codex_root_thread(session_id) == Some(thread_id);
+    fn show_item(&mut self, id: ConvId, root: bool, thread_id: &str, item: CodexItem) {
         let subtask = (!root).then(|| thread_id.to_owned());
         match item.kind {
             CodexItemKind::UserMessage => {}
             CodexItemKind::AgentMessage(text) if root => {
                 let streamed = self
-                    .codex_conv(session_id)
+                    .conversation(id)
                     .and_then(|c| c.turn.as_ref())
                     .and_then(|t| t.codex.as_ref())
                     .is_some_and(|c| c.streamed.contains(&item.id));
                 if !streamed && !text.is_empty() {
-                    self.agent_text(session_id, None, &text);
+                    self.agent_text(id, None, &text);
                 }
             }
             CodexItemKind::AgentMessage(text) => {
                 if !text.is_empty() {
                     let note =
                         CodexNote { subtask, item_id: Some(item.id), title: item.title, body: text, error: item.error };
-                    self.codex_note(session_id, note);
+                    self.codex_note(id, note);
                 }
             }
             CodexItemKind::Shown => {
@@ -503,14 +482,17 @@ impl AppState {
                     body: item.body,
                     error: item.error,
                 };
-                self.codex_note(session_id, note);
+                self.codex_note(id, note);
             }
         }
     }
 
     /// Add a note, or replace the note of the same item and thread in place.
-    fn codex_note(&mut self, session_id: &str, note: CodexNote) {
-        let Some(c) = self.codex_conv(session_id) else { return };
+    fn codex_note(&mut self, id: ConvId, note: CodexNote) {
+        let Some(c) = self.conv_mut(id) else { return };
+        if !c.turn.as_ref().is_some_and(|t| t.codex.is_some() && !t.cancelling) {
+            return;
+        }
         if note.item_id.is_some()
             && let Some(slot) = c.messages.iter_mut().rev().take(256).find_map(|m| match m {
                 Message::Notice(Notice::Codex(old)) if old.item_id == note.item_id && old.subtask == note.subtask => {

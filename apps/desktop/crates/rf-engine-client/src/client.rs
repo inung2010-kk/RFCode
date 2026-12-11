@@ -230,10 +230,15 @@ impl EngineClient {
             Command::CodexConsentSet { op, tuple, accepted, .. } => {
                 self.control(codex::CONSENT_SET, codex::consent_set_params(&tuple, accepted), op, ConnReply::Consent)
             }
-            Command::RespondCodex { request_id, response, .. } => {
-                let line = codex::response_line(&request_id, &response)
-                    .map_err(|error| ClientError::Encode(error.to_string()))?;
-                self.enqueue_write(line)
+            // Contract v1.1 §3: only the key, the menu index and the typed fields go back.
+            Command::CodexRespond { op, key, index, fields, .. } => self.control(
+                codex::RESPOND,
+                codex::respond_params(&key, index, fields.as_ref()),
+                op,
+                ConnReply::CodexDelivery,
+            ),
+            Command::CodexDismiss { op, key, .. } => {
+                self.control(codex::DISMISS, codex::dismiss_params(&key), op, ConnReply::CodexDelivery)
             }
             Command::Disconnect { op, provider, .. } => {
                 self.control("_rf/disconnect", json!({"kind": provider.wire()}), op, ConnReply::Status)
@@ -495,6 +500,13 @@ fn spawn_parser(
                     Incoming::Response { id: WireId::Int(id), result } => {
                         if let Some(entry) = u64::try_from(id).ok().and_then(|id| pending.remove(id)) {
                             let reply = reply_for(entry.kind, &result);
+                            // Contract v1.1 §2: a malformed respond/dismiss result is a violation.
+                            if matches!(entry.kind, PendingKind::Connection(ConnReply::CodexDelivery)) && reply.is_err()
+                            {
+                                sink.stop(EngineStop::ProtocolViolation);
+                                lines.close();
+                                return;
+                            }
                             if !deliver(&sink, &lines, EngineEvent::Reply { op: entry.op, result: reply }) {
                                 return;
                             }
@@ -520,9 +532,9 @@ fn spawn_parser(
                         {
                             return;
                         }
-                        if method == codex::NOTIFICATION {
-                            // A malformed envelope fails closed; bad Codex params are shown.
-                            let Some(event) = codex::notification(params.as_deref()) else {
+                        if method == codex::EVENT {
+                            // Contract v1.1 §2: anything but a contract event fails closed.
+                            let Some(event) = codex::event(params.as_deref()) else {
                                 sink.stop(EngineStop::ProtocolViolation);
                                 lines.close();
                                 return;
@@ -550,16 +562,6 @@ fn spawn_parser(
                             params.unwrap_or_else(|| "{}".to_owned()),
                         );
                         if !deliver(&sink, &lines, EngineEvent::PermissionRequested(approval)) {
-                            return;
-                        }
-                    }
-                    Incoming::Request { id, method, params } if method == codex::SERVER_REQUEST => {
-                        let Some(event) = codex::server_request(id.to_request_id(), params.as_deref()) else {
-                            sink.stop(EngineStop::ProtocolViolation);
-                            lines.close();
-                            return;
-                        };
-                        if !deliver(&sink, &lines, EngineEvent::Codex(event)) {
                             return;
                         }
                     }

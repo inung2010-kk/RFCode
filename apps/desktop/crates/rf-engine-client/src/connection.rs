@@ -324,6 +324,8 @@ pub(crate) enum ConnReply {
     CodexStatus,
     /// G4-C2 `_rf/codex/consent/get` and `/set`.
     Consent,
+    /// G4-C2 `_rf/codex/respond` and `/dismiss`: `{key, delivery: "queued"}`.
+    CodexDelivery,
 }
 
 /// A connection result, read strictly from its raw text. A malformed one is a general error for
@@ -339,6 +341,7 @@ pub(crate) fn reply(kind: ConnReply, result: &str) -> Result<ReplyBody, ReplyErr
         ConnReply::LoginCancelled => strict::<WireEmpty>(result).map(|_| ReplyBody::LoginCancelled),
         ConnReply::CodexStatus => codex_status(result),
         ConnReply::Consent => crate::codex::consent_reply(result),
+        ConnReply::CodexDelivery => crate::codex::delivery_reply(result),
     };
     body.ok_or(ReplyError::Remote { code: -32603, message: "invalid connection result".into() })
 }

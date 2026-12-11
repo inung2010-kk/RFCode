@@ -1,16 +1,10 @@
-//! G4-C2 Codex pass-through (amendment r8.3): the consent tuple, the typed questions Codex asks
-//! and the choices RF Code offers for them.
+//! G4-C2 Codex pass-through (amendment r8.3, FORGE wire contract v1.1): the consent tuple and
+//! the engine's Codex events as RF Code reads them.
 //!
-//! RF Code adds no rule of its own: the choices are the pinned Codex TUI's (0.177.1, 68bee04c),
-//! in its order and with its words, built only from what Codex offered. Nothing is ever chosen
-//! for the user. Closing a question, Escape, 60 seconds without an answer, a limit or an
-//! unsupported request all answer with the request's refusal ([`CodexAsk::refusal`]), never an
-//! allow. An explicit "tell Codex what to do differently" stays `cancel`, distinct from that
-//! refusal.
-//!
-//! The client turns the wire JSON into these types and keeps every value Codex proposed (an
-//! execpolicy or network amendment, a permission grant) as its original JSON text, so an answer
-//! can only send back exactly what was offered.
+//! The engine owns every Codex rule: the pinned TUI menus, the answer bodies, the 60-second
+//! deadline, the 5- and 20-minute watchdog and every decline. RF Code shows what the engine sent
+//! and returns only a [`CodexKey`], a choice index and, for a form, the typed fields. It never
+//! builds a Codex answer, never picks a choice and never declines by itself.
 
 use crate::ids::RequestId;
 
@@ -23,16 +17,6 @@ pub const EXACT_CLI_VERSION: &str = "0.177.1";
 /// SHA-256 of `connection-contract-v8_3.json` (r8.3).
 pub const CONTRACT_SHA256: &str = "12efd419a272596e32c2f68265bce333e791da51f3ad0778b46583aa1bc341f5";
 
-/// A question Codex sent is declined when it was not answered this long after it arrived (time in
-/// the queue included).
-pub const ANSWER_TIMEOUT_MS: u64 = 60_000;
-/// No event from the turn's thread or a known subtask for this long, with no question open: the
-/// Stop notice.
-pub const STALL_NOTICE_MS: u64 = 300_000;
-/// The same silence this long: RF Code stops the turn.
-pub const STALL_ABORT_MS: u64 = 1_200_000;
-/// Open Codex questions per turn; more are declined at once.
-pub const PENDING_MAX: usize = 32;
 /// Longest text one Codex item note keeps; the rest is cut with a visible marker.
 pub const NOTE_MAX_BYTES: usize = 16 * 1024;
 /// The marker after a cut note.
@@ -79,6 +63,9 @@ pub enum CodexConsent {
     /// The engine named a tuple this build does not know (an older consent, another contract or
     /// CLI): Codex chat stays off, and there is nothing to accept.
     Incompatible,
+    /// The engine has no supported Codex version (`codex_version_unsupported`): Codex chat stays
+    /// off and there is nothing to accept. Connection checks still work.
+    Unsupported,
     /// The consent request failed.
     Failed,
 }
@@ -91,45 +78,156 @@ impl CodexConsent {
 
 // ── questions ───────────────────────────────────────────────────────────────────────────────
 
-/// One server request Codex sent through the engine.
+/// The engine's key for one Codex question: its C2 generation and Codex's own JSON-RPC id, typed
+/// (`7` and `"7"` differ; nothing is coerced).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct CodexKey {
+    pub generation: u64,
+    pub id: RequestId,
+}
+
+/// Why the engine closed a question (`closed.reason`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CloseReason {
+    User,
+    Dismissed,
+    Timeout,
+    Unsupported,
+    Limit,
+    UnknownThread,
+    TurnCompleted,
+    ThreadClosed,
+    Resolved,
+    Stopping,
+    Stopped,
+    /// Only a delivery update of an already closed question (`written` / `undelivered`).
+    Transport,
+}
+
+impl CloseReason {
+    pub fn from_wire(text: &str) -> Option<Self> {
+        Some(match text {
+            "user" => Self::User,
+            "dismissed" => Self::Dismissed,
+            "timeout" => Self::Timeout,
+            "unsupported" => Self::Unsupported,
+            "limit" => Self::Limit,
+            "unknownThread" => Self::UnknownThread,
+            "turnCompleted" => Self::TurnCompleted,
+            "threadClosed" => Self::ThreadClosed,
+            "resolved" => Self::Resolved,
+            "stopping" => Self::Stopping,
+            "stopped" => Self::Stopped,
+            "transport" => Self::Transport,
+            _ => return None,
+        })
+    }
+}
+
+/// How far the engine's answer got (`closed.delivery`). `notAttempted` is never sent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Delivery {
+    /// The engine queued its answer: not a proof Codex received it.
+    Queued,
+    /// Written and flushed to Codex's stdin.
+    Written,
+    /// The pipe or queue failed.
+    Undelivered,
+    /// Codex resolved it itself (or the turn or thread ended): no answer needed.
+    Resolved,
+}
+
+impl Delivery {
+    pub fn from_wire(text: &str) -> Option<Self> {
+        Some(match text {
+            "queued" => Self::Queued,
+            "written" => Self::Written,
+            "undelivered" => Self::Undelivered,
+            "resolved" => Self::Resolved,
+            _ => return None,
+        })
+    }
+}
+
+/// The engine's watchdog (`notice.code`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StallCode {
+    /// Five silent minutes: the Stop notice shows.
+    Stall,
+    /// Twenty silent minutes: the engine stops the turn itself.
+    StallAbort,
+    /// Real activity again: the notice goes.
+    StallCleared,
+}
+
+/// The `error` event codes (a closed set).
+pub const CODEX_ERROR_CODES: [&str; 11] = [
+    "codex_protocol_incompatible",
+    "codex_request_unsupported",
+    "codex_invalid_choice",
+    "codex_resource_limit",
+    "codex_clock_error",
+    "codex_transport_error",
+    "codex_cleanup_incomplete",
+    "codex_stale",
+    "codex_version_unsupported",
+    "codex_consent_required",
+    "connection_busy",
+];
+
+/// One choice of the engine's menu, in its order and with its words.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CodexChoice {
+    pub label: String,
+    /// The answer the engine would send, as JSON text: shown for review only, never sent back.
+    pub response: String,
+    /// The MCP `action` of that answer (`accept`, `decline`, `cancel`), when it has one.
+    pub action: Option<String>,
+}
+
+/// One Codex question the engine passed on.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CodexRequest {
-    /// The engine's JSON-RPC id, typed (`7` and `"7"` differ).
-    pub request_id: RequestId,
+    pub key: CodexKey,
+    /// The RF conversation the engine's generation belongs to.
     pub session_id: String,
+    pub root_thread_id: Option<String>,
     /// The Codex method, as sent.
     pub method: String,
-    /// The thread that asks; `None` only when the params had none (then it is never matched).
+    /// The thread that asks (possibly a subtask; never replaced by the root).
     pub thread_id: Option<String>,
     pub turn_id: Option<String>,
     pub item_id: Option<String>,
+    /// `false`: the engine does not know the asking thread and closes it at once.
+    pub known_thread: bool,
+    /// The engine's menu; empty for a form-only or unsupported question.
+    pub choices: Vec<CodexChoice>,
+    /// The answer needs fields (`requestUserInput`, an MCP form).
+    pub form: bool,
+    /// The file change this question is about (same thread, turn and item), when the engine has it.
+    pub bound_item: Option<CodexItem>,
+    /// The engine's monotonic deadline. Not comparable with any app clock: shown nowhere.
+    pub deadline_ms: u64,
     pub ask: CodexAsk,
 }
 
+/// What the screen shows for a question, read from its params (display only).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CodexAsk {
     Command(CommandAsk),
     File(FileAsk),
     Permissions(PermissionsAsk),
     Mcp(McpAsk),
-    /// A request RF Code does not answer (`item/tool/requestUserInput`, `item/tool/call`, token
-    /// refresh, attestation, legacy approvals, an MCP form with fields, params it could not
-    /// read). It is shown and refused at once.
-    Unsupported(Unsupported),
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Unsupported {
-    /// What the screen calls it ("MCP form", "request_user_input", the method).
-    pub what: String,
-    /// The refusal: an MCP request is declined, anything else gets a JSON-RPC error.
-    pub refusal: CodexResponse,
+    /// `item/tool/requestUserInput`: Submit is index 0 with [`CodexFields::Answers`].
+    UserInput(Vec<CodexQuestion>),
+    /// A request RF Code does not answer, or params it could not read: the engine closes it.
+    Unsupported(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CommandKind {
     Command,
-    /// A person's own command: one-time decisions only (r8.2 G-4).
+    /// A person's own command.
     HumanCommand,
     WriteStdin,
 }
@@ -143,40 +241,8 @@ pub struct CommandAsk {
     pub reason: Option<String>,
     /// `networkApprovalContext`: the host exactly as sent, and its protocol.
     pub network: Option<(String, String)>,
-    /// `additionalPermissions` was present (a summary for the screen).
+    /// `additionalPermissions`, summarized for the screen.
     pub additional_permissions: Option<String>,
-    /// `availableDecisions`, in Codex's order; `None` when absent (the pinned fallback applies).
-    pub offered: Option<Vec<CommandDecision>>,
-    /// `proposedExecpolicyAmendment`.
-    pub execpolicy: Option<ExecAmendment>,
-    /// `proposedNetworkPolicyAmendments`, in order.
-    pub network_amendments: Vec<NetworkAmendment>,
-}
-
-/// An execpolicy amendment Codex proposed: its JSON text, sent back unchanged, and the command
-/// prefix the screen names.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ExecAmendment {
-    pub raw: String,
-    pub prefix: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct NetworkAmendment {
-    pub raw: String,
-    pub host: String,
-    pub allow: bool,
-}
-
-/// One command decision (`CommandExecutionApprovalDecision`).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum CommandDecision {
-    Accept,
-    AcceptForSession,
-    Execpolicy(ExecAmendment),
-    Network(NetworkAmendment),
-    Decline,
-    Cancel,
 }
 
 /// `item/fileChange/requestApproval`.
@@ -186,14 +252,6 @@ pub struct FileAsk {
     pub grant_root: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FileDecision {
-    Accept,
-    AcceptForSession,
-    Decline,
-    Cancel,
-}
-
 /// `item/permissions/requestApproval`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PermissionsAsk {
@@ -201,9 +259,6 @@ pub struct PermissionsAsk {
     pub cwd: Option<String>,
     /// What is asked, for the screen.
     pub summary: String,
-    /// The grant the pinned TUI sends for this request (`network` as `{enabled}`, `fileSystem` as
-    /// asked), as JSON text.
-    pub grant: String,
 }
 
 /// `mcpServer/elicitation/request`.
@@ -217,228 +272,68 @@ pub struct McpAsk {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum McpMode {
     /// A form with no fields: an approval.
-    Approval {
-        /// `_meta.codex_approval_kind == "mcp_tool_call"`.
-        tool_call: bool,
-        /// `_meta.persist` offers `session` / `always`.
-        persist_session: bool,
-        persist_always: bool,
-    },
-    /// Open a page, then say it is done.
+    Approval,
+    /// Open a page; the accept stays off until the user opened it.
     Url { url: String, host: String },
+    /// A form: the accept sends [`CodexFields::Content`].
+    Form { fields: Vec<CodexField> },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum McpAction {
-    Accept,
-    Decline,
-    Cancel,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum McpMeta {
-    None,
-    PersistSession,
-    PersistAlways,
-    /// `{codex_approval_cancellation_reason: "user"}`.
-    UserCancel,
-}
-
-/// The answer the client writes for one request.
+/// One field of an MCP form (`requestedSchema.properties`).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum CodexResponse {
-    /// `{decision}`.
-    Command(CommandDecision),
-    File(FileDecision),
-    /// `{permissions, scope, strictAutoReview?}`; `grant: None` is the empty grant `{}`.
-    Permissions {
-        grant: Option<String>,
-        session: bool,
-        strict: bool,
-    },
-    /// `{action, content: null, _meta}`.
-    Mcp {
-        action: McpAction,
-        meta: McpMeta,
-    },
-    /// A JSON-RPC error: RF Code does not support this request.
-    Unsupported,
+pub struct CodexField {
+    pub name: String,
+    pub title: Option<String>,
+    /// The schema `type` (`string`, `number`, `integer`, `boolean`).
+    pub kind: String,
+    pub required: bool,
 }
 
-/// One choice on the card.
+/// One `requestUserInput` question.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CodexChoice {
-    pub label: String,
-    pub response: CodexResponse,
-    /// "Open link": opens the page, sends nothing.
-    pub opens_url: bool,
-    /// Needs the page to have been opened first ("I finished").
-    pub after_open: bool,
+pub struct CodexQuestion {
+    pub id: String,
+    pub header: String,
+    pub question: String,
+    pub options: Vec<String>,
+    /// The answer is a secret: never logged, never shown back.
+    pub secret: bool,
 }
 
-impl CodexChoice {
-    fn answer(label: impl Into<String>, response: CodexResponse) -> Self {
-        Self { label: label.into(), response, opens_url: false, after_open: false }
+/// A value the user typed into an MCP form.
+#[derive(Clone, PartialEq, Eq)]
+pub enum CodexValue {
+    Text(String),
+    Int(i64),
+    Bool(bool),
+}
+
+/// The fields of a form answer. `Debug` shows names only: user input never reaches a log.
+#[derive(Clone, PartialEq, Eq)]
+pub enum CodexFields {
+    /// `requestUserInput`: `{questionId: {answers: [..]}}`.
+    Answers(Vec<(String, Vec<String>)>),
+    /// An MCP form accept: the content object itself.
+    Content(Vec<(String, CodexValue)>),
+}
+
+impl std::fmt::Debug for CodexValue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("<redacted>")
     }
 }
 
-/// Codex offered something RF Code must not show (r8.2 G-4: a session or rule choice for a
-/// person's own command). The connection is incompatible; nothing is reinterpreted.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Contradiction;
-
-/// A prefix with a line break is not shown as a choice (pinned TUI).
-fn shows_prefix(prefix: &str) -> bool {
-    !prefix.contains(['\r', '\n'])
-}
-
-impl CommandAsk {
-    fn label(&self, decision: &CommandDecision) -> Option<String> {
-        let network = self.network.is_some();
-        Some(match decision {
-            CommandDecision::Accept if network => "Yes, just this once".into(),
-            CommandDecision::Accept => "Yes, proceed".into(),
-            CommandDecision::AcceptForSession if network => "Yes, and allow this host for this conversation".into(),
-            CommandDecision::AcceptForSession if self.additional_permissions.is_some() => {
-                "Yes, and allow these permissions for this session".into()
-            }
-            CommandDecision::AcceptForSession => "Yes, and don't ask again for this command in this session".into(),
-            CommandDecision::Execpolicy(amendment) if shows_prefix(&amendment.prefix) => {
-                format!("Yes, and don't ask again for commands that start with {}", amendment.prefix)
-            }
-            CommandDecision::Execpolicy(_) => return None,
-            CommandDecision::Network(amendment) if amendment.allow => "Yes, and allow this host in the future".into(),
-            CommandDecision::Network(_) => "No, and block this host in the future".into(),
-            CommandDecision::Decline => "No, continue without running it".into(),
-            CommandDecision::Cancel => "No, and tell Codex what to do differently".into(),
-        })
-    }
-
-    /// The pinned decisions: what Codex offered, or its fallback when it offered nothing.
-    fn decisions(&self) -> Result<Vec<CommandDecision>, Contradiction> {
-        let human = self.kind == CommandKind::HumanCommand;
-        if let Some(offered) = &self.offered {
-            let widening = offered.iter().any(|d| {
-                matches!(
-                    d,
-                    CommandDecision::AcceptForSession | CommandDecision::Execpolicy(_) | CommandDecision::Network(_)
-                )
-            });
-            if human && widening {
-                return Err(Contradiction);
-            }
-            return Ok(offered.clone());
-        }
-        if human {
-            return Ok(vec![CommandDecision::Accept, CommandDecision::Cancel]);
-        }
-        let mut list = vec![CommandDecision::Accept];
-        if self.network.is_some() {
-            list.push(CommandDecision::AcceptForSession);
-            if let Some(allow) = self.network_amendments.iter().find(|a| a.allow) {
-                list.push(CommandDecision::Network(allow.clone()));
-            }
-        } else if self.additional_permissions.is_none()
-            && let Some(amendment) = &self.execpolicy
-        {
-            list.push(CommandDecision::Execpolicy(amendment.clone()));
-        }
-        list.push(CommandDecision::Cancel);
-        Ok(list)
+impl std::fmt::Debug for CodexFields {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (kind, names): (&str, Vec<&str>) = match self {
+            CodexFields::Answers(list) => ("Answers", list.iter().map(|(n, _)| n.as_str()).collect()),
+            CodexFields::Content(list) => ("Content", list.iter().map(|(n, _)| n.as_str()).collect()),
+        };
+        write!(f, "{kind}{names:?}")
     }
 }
 
 impl CodexAsk {
-    /// The card's choices in order. `Err` when Codex offered a choice that contradicts the
-    /// request (a person's command with a session or rule choice).
-    pub fn choices(&self) -> Result<Vec<CodexChoice>, Contradiction> {
-        Ok(match self {
-            CodexAsk::Command(ask) => ask
-                .decisions()?
-                .into_iter()
-                .filter_map(|d| ask.label(&d).map(|label| CodexChoice::answer(label, CodexResponse::Command(d))))
-                .collect(),
-            CodexAsk::File(_) => vec![
-                CodexChoice::answer("Yes, proceed", CodexResponse::File(FileDecision::Accept)),
-                CodexChoice::answer(
-                    "Yes, and don't ask again for these files",
-                    CodexResponse::File(FileDecision::AcceptForSession),
-                ),
-                CodexChoice::answer(
-                    "No, and tell Codex what to do differently",
-                    CodexResponse::File(FileDecision::Cancel),
-                ),
-            ],
-            CodexAsk::Permissions(ask) => {
-                let grant =
-                    |session, strict| CodexResponse::Permissions { grant: Some(ask.grant.clone()), session, strict };
-                vec![
-                    CodexChoice::answer("Yes, grant these permissions for this turn", grant(false, false)),
-                    CodexChoice::answer("Yes, grant for this turn with strict auto review", grant(false, true)),
-                    CodexChoice::answer("Yes, grant these permissions for this session", grant(true, false)),
-                    CodexChoice::answer(
-                        "No, continue without permissions",
-                        CodexResponse::Permissions { grant: None, session: false, strict: false },
-                    ),
-                ]
-            }
-            CodexAsk::Mcp(ask) => match &ask.mode {
-                McpMode::Approval { tool_call, persist_session, persist_always } => {
-                    let mcp = |action, meta| CodexResponse::Mcp { action, meta };
-                    let mut list = vec![CodexChoice::answer("Allow", mcp(McpAction::Accept, McpMeta::None))];
-                    if *persist_session {
-                        list.push(CodexChoice::answer(
-                            "Allow for this session",
-                            mcp(McpAction::Accept, McpMeta::PersistSession),
-                        ));
-                    }
-                    if *persist_always {
-                        list.push(CodexChoice::answer("Always allow", mcp(McpAction::Accept, McpMeta::PersistAlways)));
-                    }
-                    if *tool_call {
-                        list.push(CodexChoice::answer("Cancel", mcp(McpAction::Cancel, McpMeta::UserCancel)));
-                    } else {
-                        list.push(CodexChoice::answer("Deny", mcp(McpAction::Decline, McpMeta::None)));
-                        list.push(CodexChoice::answer("Cancel", mcp(McpAction::Cancel, McpMeta::None)));
-                    }
-                    list
-                }
-                McpMode::Url { .. } => vec![
-                    CodexChoice {
-                        label: "Open link".into(),
-                        response: CodexResponse::Mcp { action: McpAction::Decline, meta: McpMeta::None },
-                        opens_url: true,
-                        after_open: false,
-                    },
-                    CodexChoice {
-                        label: "I finished".into(),
-                        response: CodexResponse::Mcp { action: McpAction::Accept, meta: McpMeta::None },
-                        opens_url: false,
-                        after_open: true,
-                    },
-                    CodexChoice::answer(
-                        "Decline",
-                        CodexResponse::Mcp { action: McpAction::Decline, meta: McpMeta::None },
-                    ),
-                ],
-            },
-            CodexAsk::Unsupported(_) => Vec::new(),
-        })
-    }
-
-    /// RF Code's own answer when the user did not choose (closed, Escape, 60 seconds, a limit, the
-    /// turn ended): decline, the empty grant, or an error for what is not supported. Never an
-    /// allow.
-    pub fn refusal(&self) -> CodexResponse {
-        match self {
-            CodexAsk::Command(_) => CodexResponse::Command(CommandDecision::Decline),
-            CodexAsk::File(_) => CodexResponse::File(FileDecision::Decline),
-            CodexAsk::Permissions(_) => CodexResponse::Permissions { grant: None, session: false, strict: false },
-            CodexAsk::Mcp(_) => CodexResponse::Mcp { action: McpAction::Decline, meta: McpMeta::None },
-            CodexAsk::Unsupported(u) => u.refusal.clone(),
-        }
-    }
-
     /// A short name for notices ("command", "file change", …).
     pub fn kind_name(&self) -> String {
         match self {
@@ -451,10 +346,12 @@ impl CodexAsk {
             CodexAsk::File(_) => "file change".into(),
             CodexAsk::Permissions(_) => "permissions".into(),
             CodexAsk::Mcp(ask) => match ask.mode {
-                McpMode::Approval { .. } => format!("MCP request from {}", ask.server),
+                McpMode::Approval => format!("MCP request from {}", ask.server),
                 McpMode::Url { .. } => format!("MCP link from {}", ask.server),
+                McpMode::Form { .. } => format!("MCP form from {}", ask.server),
             },
-            CodexAsk::Unsupported(u) => u.what.clone(),
+            CodexAsk::UserInput(_) => "a question for you".into(),
+            CodexAsk::Unsupported(what) => what.clone(),
         }
     }
 }
@@ -482,8 +379,6 @@ pub struct CodexItem {
     pub title: String,
     pub body: String,
     pub error: bool,
-    /// Subtask threads this item names (collab receivers, a sub-agent's thread).
-    pub children: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -496,48 +391,63 @@ pub enum CodexItemKind {
     Shown,
 }
 
-/// What one Codex envelope from the engine carried.
+/// What one `_rf/codex/event` carried, for one C2 generation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CodexEvent {
+    /// The C2 generation (for a request or a close, the one in its key).
+    pub generation: u64,
+    pub kind: CodexEventKind,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CodexEventKind {
     Request(Box<CodexRequest>),
+    /// The engine closed a question. A later close of the same key only updates `delivery`.
+    Closed {
+        key: CodexKey,
+        reason: CloseReason,
+        message: Option<String>,
+        delivery: Delivery,
+    },
+    /// `activity` origin `response` of `thread/start`: the turn's root thread.
+    RootThread {
+        thread_id: String,
+    },
     /// `item/agentMessage/delta`.
     AgentDelta {
         thread_id: String,
         item_id: String,
         delta: String,
     },
-    /// `item/started` / `item/completed`.
+    /// `item/started` / `item/completed` / `error`.
     Item {
         thread_id: String,
         item: CodexItem,
     },
-    /// `thread/started`.
-    ThreadStarted {
-        thread_id: String,
-        parent: Option<String>,
-    },
-    /// `serverRequest/resolved`: Codex closed the question itself.
-    Resolved {
-        thread_id: Option<String>,
-        request_id: RequestId,
-    },
-    /// Any other known notification (activity of its thread, nothing to show).
+    /// Any other public notification: nothing to show.
     Activity {
         thread_id: Option<String>,
     },
-    /// A notification RF Code does not know, or a known one it could not read: shown as an error.
+    /// A public notification whose params RF Code could not read: shown as an error.
     Unreadable {
         method: String,
         thread_id: Option<String>,
     },
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CodexEvent {
-    pub session_id: String,
-    /// The engine's thread for this session: the turn's own thread.
-    pub root_thread_id: String,
-    pub kind: CodexEventKind,
+    /// The engine's watchdog.
+    Notice {
+        code: StallCode,
+        message: String,
+    },
+    /// One of [`CODEX_ERROR_CODES`].
+    Error {
+        code: String,
+    },
+    /// `codex_auth_expired` for this generation.
+    AuthExpired {
+        message: String,
+    },
+    /// The engine dropped this generation: its cards and answers go.
+    Discarded,
 }
 
 /// Cut `text` to at most [`NOTE_MAX_BYTES`] on a character boundary, with the marker.

@@ -54,37 +54,38 @@ impl AppView {
         let (Some(card), Some(pending)) = (codex_view::card(&self.state), self.state.codex_pending()) else {
             return div().into_any_element();
         };
-        let request_id = pending.request.request_id.clone();
+        let key = pending.request.key.clone();
         let mut buttons = div().flex().flex_wrap().items_center().gap(theme::SP2).mt(theme::SP1);
         for (i, choice) in card.choices.iter().enumerate() {
             let id = SharedString::from(format!("codex-choice-{i}"));
             let label = SharedString::from(choice.label.clone());
             if !choice.enabled {
-                buttons = buttons.child(disabled_face(id, label, "Open the link first"));
+                buttons = buttons.child(disabled_face(id, label, choice.why.unwrap_or("Not available")));
                 continue;
             }
             let focus = self.codex_focus.get(i).cloned();
             let focused = focus.as_ref().is_some_and(|f| f.is_focused(window));
-            let (rid, url, opens) = (request_id.clone(), card.url.clone(), choice.opens_url);
+            let (k, url, opens, index) = (key.clone(), card.url.clone(), choice.opens_url, choice.index);
             let act = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
                 if opens {
                     // Only on this explicit click; the full URL as Codex sent it.
                     if let Some(url) = &url {
                         cx.open_url(url);
-                        this.apply(Input::CodexUrlOpened { request_id: rid.clone() }, window, cx);
+                        this.apply(Input::CodexUrlOpened { key: k.clone() }, window, cx);
                     }
-                } else {
-                    this.apply(Input::ResolveCodex { request_id: rid.clone(), choice: i }, window, cx);
+                } else if let Some(index) = index {
+                    // Only the engine's menu index goes back (contract v1.1 §3).
+                    this.apply(Input::ResolveCodex { key: k.clone(), index, fields: None }, window, cx);
                 }
             };
             let act = std::rc::Rc::new(act);
-            let key = act.clone();
+            let on_key = act.clone();
             let mut button = face(id, label, false)
                 .on_click(cx.listener(move |this, _, window, cx| act(this, window, cx)))
                 .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
                     if keys::deny_key(Self::button_key(event), true) {
                         cx.stop_propagation();
-                        key(this, window, cx);
+                        on_key(this, window, cx);
                     }
                 }));
             if let Some(focus) = &focus {
@@ -92,13 +93,16 @@ impl AppView {
             }
             buttons = buttons.child(ring(focused, button));
         }
-        let dismiss_id = request_id.clone();
+        let dismiss_key = key.clone();
+        let answering = pending.answering;
         buttons = buttons
-            .child(face("codex-dismiss".into(), "Close and decline".into(), false).on_click(cx.listener(
-                move |this, _, window, cx| {
-                    this.apply(Input::DismissCodex { request_id: dismiss_id.clone() }, window, cx);
-                },
-            )))
+            .when(!answering, |b| {
+                b.child(face("codex-dismiss".into(), "Close and decline".into(), false).on_click(cx.listener(
+                    move |this, _, window, cx| {
+                        this.apply(Input::DismissCodex { key: dismiss_key.clone() }, window, cx);
+                    },
+                )))
+            })
             .child(div().flex_1())
             .child(theme::META.on(div()).text_color(theme::warn_text()).child(ANSWER_HINT));
 

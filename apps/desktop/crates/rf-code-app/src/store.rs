@@ -395,7 +395,11 @@ fn notice_kind(notice: &Notice) -> Option<&'static str> {
         | Notice::SessionFailed(_)
         | Notice::Unreadable
         | Notice::Codex(_)
-        | Notice::CodexRefused { .. }
+        | Notice::CodexClosed { .. }
+        | Notice::CodexUndelivered { .. }
+        | Notice::CodexUnknownSubtask { .. }
+        | Notice::CodexAnswerFailed { .. }
+        | Notice::CodexError { .. }
         | Notice::CodexSubtaskWaiting => {
             return None;
         }

@@ -1,5 +1,5 @@
 use crate::approval::{ApprovalRequest, Decision};
-use crate::codex::{CodexEvent, ConsentTuple};
+use crate::codex::{CodexEvent, CodexFields, CodexKey, ConsentTuple};
 use crate::connection::{AttemptId, ConnectTarget, ConnectionStatus, KindCapability, KindInfo, Provider};
 use crate::conversation::StoredMeta;
 use crate::folder::{Folder, WorkspaceError, WorkspaceInfo};
@@ -79,26 +79,24 @@ pub enum Input {
         request_id: RequestId,
         decision: Decision,
     },
-    /// G4-C2: the user chose `choice` (an index into the question's choices) on the Codex card.
+    /// G4-C2: the user chose `index` of the engine's menu on the Codex card (for a
+    /// `requestUserInput` form, index 0 is Submit). `fields` only for a form.
     ResolveCodex {
-        request_id: RequestId,
-        choice: usize,
+        key: CodexKey,
+        index: usize,
+        fields: Option<CodexFields>,
     },
-    /// G4-C2: the Codex card was closed without a choice (close button, Escape): declined.
+    /// G4-C2: the Codex card was closed without a choice (close button, Escape): the engine
+    /// declines.
     DismissCodex {
-        request_id: RequestId,
+        key: CodexKey,
     },
     /// G4-C2: "Open link" was clicked and the app opened the page of this URL question.
     CodexUrlOpened {
-        request_id: RequestId,
+        key: CodexKey,
     },
     /// G4-C2: Continue (`true`) or Withdraw (`false`) on the Codex consent screen.
     CodexConsent(bool),
-    /// G4-C2: the app's monotonic clock (ms since the app started). Deadlines and the stall
-    /// watchdog run on it; it is not activity.
-    Tick {
-        mono_ms: u64,
-    },
     /// Any window close path (close button, Cmd+W, Quit). Refuses, cancels, shuts down; final.
     WindowClosing,
     /// Settings opened (G4-C): ask the engine for its connections and capabilities once. No
@@ -187,6 +185,10 @@ pub enum ReplyBody {
     CodexConsent {
         tuple: ConsentTuple,
         accepted: bool,
+    },
+    /// G4-C2: `_rf/codex/respond` or `/dismiss` answered `{key, delivery: "queued"}`.
+    CodexDelivery {
+        key: CodexKey,
     },
 }
 

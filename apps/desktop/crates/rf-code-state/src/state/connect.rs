@@ -396,14 +396,30 @@ impl AppState {
             // longer known (a later Check fills it again); Send is off with the error state, and
             // RF Code never signs in by itself.
             if status.state == ConnectionState::Error && status.code.as_deref() == Some("codex_auth_expired") {
-                self.conn.codex = CodexAuth::Unchecked;
-                for kind in &mut self.conn.kinds {
-                    if kind.kind == Provider::Codex.wire() {
-                        kind.signed_in = None;
-                    }
-                }
+                self.forget_codex_sign_in();
             }
             self.conn.status = Some(status);
+        }
+    }
+
+    fn forget_codex_sign_in(&mut self) {
+        self.conn.codex = CodexAuth::Unchecked;
+        for kind in &mut self.conn.kinds {
+            if kind.kind == Provider::Codex.wire() {
+                kind.signed_in = None;
+            }
+        }
+    }
+
+    /// C2 `authExpired` for this engine: the same as the `codex_auth_expired` status. The Check
+    /// result is dropped, the Codex connection shows the error and Send is off.
+    pub(super) fn codex_auth_expired(&mut self) {
+        self.forget_codex_sign_in();
+        if let Some(status) = self.conn.status.as_mut()
+            && status.kind.as_deref() == Some(Provider::Codex.wire())
+        {
+            status.state = ConnectionState::Error;
+            status.code = Some("codex_auth_expired".into());
         }
     }
 
@@ -480,6 +496,11 @@ impl AppState {
                     (true, true) => CodexConsent::Accepted(tuple),
                     (true, false) => CodexConsent::Required(tuple),
                 };
+            }
+            // Contract v1.1 §6: no pinned schema digest yet, so the engine has no tuple to offer.
+            // Nothing to accept; the consent panel hides.
+            Err(ReplyError::Connection { data: Some(code), .. }) if code == "codex_version_unsupported" => {
+                self.conn.consent = CodexConsent::Unsupported;
             }
             other => {
                 // Not known: Codex Send stays off. A withdrawal already turned it off.
