@@ -73,6 +73,9 @@ pub struct CodexTurn {
     pub stalled: bool,
     /// Assistant items whose text came as deltas (their completed text is not added again).
     streamed: HashSet<String>,
+    /// The C2 generation bound to this conversation while this turn ran (GUARD N-4). Only its
+    /// output counts for the turn; a stopped earlier generation's late output is dropped.
+    generation: Option<u64>,
 }
 
 /// Events held per unbound generation, and unbound generations held at once.
@@ -295,13 +298,13 @@ impl AppState {
             }
             CodexEventKind::AgentDelta { thread_id, item_id, delta } => {
                 if self.is_root(generation, &thread_id)
-                    && let Some(id) = self.codex_route(generation)
+                    && let Some(id) = self.codex_owner(generation)
                 {
                     self.agent_text(id, Some(item_id), &delta);
                 }
             }
             CodexEventKind::Item { thread_id, item } => {
-                if let Some(id) = self.codex_route(generation) {
+                if let Some(id) = self.codex_owner(generation) {
                     let root = self.is_root(generation, &thread_id);
                     self.show_item(id, root, &thread_id, item);
                 }
@@ -309,7 +312,7 @@ impl AppState {
             // Activity is not the watchdog's business here: only `stallCleared` clears it.
             CodexEventKind::Activity { .. } => {}
             CodexEventKind::Unreadable { method, thread_id } => {
-                if let Some(id) = self.codex_route(generation) {
+                if let Some(id) = self.codex_owner(generation) {
                     let subtask = thread_id.filter(|t| !self.is_root(generation, t));
                     let note = CodexNote {
                         subtask,
@@ -322,7 +325,7 @@ impl AppState {
                 }
             }
             CodexEventKind::Notice { code, message: _ } => {
-                let Some(id) = self.codex_route(generation) else { return };
+                let Some(id) = self.codex_owner(generation) else { return };
                 let Some(codex) = self.codex_turn_mut(id) else { return };
                 match code {
                     StallCode::Stall => codex.stalled = true,
@@ -337,20 +340,20 @@ impl AppState {
             CodexEventKind::Error { code } => {
                 if code == "codex_protocol_incompatible" {
                     self.connection_incompatible(out);
-                } else if let Some(id) = self.codex_route(generation) {
+                } else if let Some(id) = self.codex_owner(generation) {
                     self.notice(id, Notice::CodexError { code });
                 }
             }
             CodexEventKind::AuthExpired { message: _ } => {
                 // Contract §7: only the current generation, the one its conversation still runs.
-                if let Some(id) = self.codex_route(generation)
+                if let Some(id) = self.codex_owner(generation)
                     && self.codex_turn_mut(id).is_some()
                 {
                     self.codex_auth_expired();
                 }
             }
             CodexEventKind::Discarded => {
-                let owner = self.codex_route(generation);
+                let owner = self.codex_owner(generation);
                 self.codex.dead.insert(generation);
                 self.codex.spilled.remove(&generation);
                 if !self.codex.take_held(generation).is_empty() {
@@ -378,6 +381,7 @@ impl AppState {
             Some(_) => {}
             None => {
                 self.codex.sessions.insert(generation, session_id);
+                self.codex_claim(generation);
                 self.codex_replay(generation, out);
             }
         }
@@ -387,6 +391,11 @@ impl AppState {
     fn codex_replay(&mut self, generation: u64, out: &mut Vec<Command>) {
         self.codex.spilled.remove(&generation);
         let held = self.codex.take_held(generation);
+        if !held.is_empty() && self.codex_route(generation).is_none() {
+            // GUARD N-2: no conversation has its session (deleted, say): only a notice.
+            self.unrouted();
+            return;
+        }
         for kind in held {
             self.codex_event(CodexEvent { generation, kind }, out);
         }
@@ -437,6 +446,7 @@ impl AppState {
             None => {
                 // The engine's own sessionId for its generation, not a guess.
                 self.codex.sessions.insert(generation, request.session_id.clone());
+                self.codex_claim(generation);
                 self.codex_replay(generation, out);
             }
         }
@@ -444,11 +454,9 @@ impl AppState {
         if let Some(root) = &request.root_thread_id {
             self.codex.roots.insert(generation, root.clone());
         }
-        let Some(id) =
-            self.conversations.iter().find(|c| c.session_id() == Some(request.session_id.as_str())).map(|c| c.id)
-        else {
-            return;
-        };
+        // Bound to `request.session_id` by now. GUARD N-4: a generation another turn of that
+        // conversation claimed shows nothing there; the engine closes its question.
+        let Some(id) = self.codex_owner(generation) else { return };
         if !request.known_thread {
             // No accept: the engine declines it at once and closes it as `unknownThread`.
             self.notice(id, Notice::CodexUnknownSubtask { method: request.method, thread_id: request.thread_id });
@@ -540,6 +548,49 @@ impl AppState {
     fn codex_route(&self, generation: u64) -> Option<ConvId> {
         let session = self.codex.sessions.get(&generation)?;
         self.conversations.iter().find(|c| c.session_id() == Some(session.as_str())).map(|c| c.id)
+    }
+
+    /// The conversation of a C2 generation whose output still counts there (GUARD N-4): when the
+    /// conversation runs a Codex turn, only the generation that turn claimed.
+    fn codex_owner(&self, generation: u64) -> Option<ConvId> {
+        let id = self.codex_route(generation)?;
+        let codex = self.conversation(id)?.turn.as_ref().and_then(|t| t.codex.as_ref());
+        match codex {
+            Some(codex) if codex.generation != Some(generation) => None,
+            _ => Some(id),
+        }
+    }
+
+    /// A generation bound just now belongs to its conversation's Codex turn, if that turn has
+    /// none yet. One bound before the turn began is an earlier turn's and never claims it.
+    fn codex_claim(&mut self, generation: u64) {
+        let Some(id) = self.codex_route(generation) else { return };
+        let Some(codex) = self.conv_mut(id).and_then(|c| c.turn.as_mut()).and_then(|t| t.codex.as_mut()) else {
+            return;
+        };
+        if codex.generation.is_none() {
+            codex.generation = Some(generation);
+        }
+    }
+
+    /// GUARD N-1: once no running Codex turn waits for its binding, held output can never be
+    /// shown. It is dropped with one notice, and those generations are not held again.
+    pub(super) fn codex_drop_unbound(&mut self) {
+        if self.codex.held.is_empty() {
+            return;
+        }
+        let waiting = self.conversations.iter().any(|c| {
+            c.turn.as_ref().is_some_and(|t| !t.cancelling && t.codex.as_ref().is_some_and(|x| x.generation.is_none()))
+        });
+        if waiting {
+            return;
+        }
+        let generations: Vec<u64> = self.codex.held.keys().copied().collect();
+        for generation in generations {
+            self.codex.take_held(generation);
+            self.codex.spilled.insert(generation);
+        }
+        self.unrouted();
     }
 
     fn is_root(&self, generation: u64, thread: &str) -> bool {

@@ -8,7 +8,7 @@ use rf_code_state::{
     CodexField, CodexFields, CodexItem, CodexItemKind, CodexKey, CodexQuestion, CodexRequest, CodexValue, Command,
     CommandAsk, CommandKind, ConnectionBlock, ConnectionState, ConnectionStatus, ConsentTuple, ConvId, Delivery,
     EngineEvent, EnginePhase, ExecutionPolicy, Folder, FolderIdentity, Input, KindCapability, McpAsk, McpMode, Message,
-    Notice, OpId, ReplyBody, ReplyError, RequestId, StallCode, WorkspaceInfo,
+    Notice, OpId, ReplyBody, ReplyError, RequestId, StallCode, StopReason, WorkspaceInfo,
 };
 
 const CODEX: &str = "codex_app_server";
@@ -960,4 +960,151 @@ fn m1_a_first_request_binds_by_its_session_and_the_held_output_follows() {
     assert!(!incompatible(&state));
     assert_eq!(agent_texts(&state, a), vec!["early".to_string()]);
     assert_eq!(state.codex_pending().unwrap().request.key, int(1));
+}
+
+// ── fixes after GUARD 59091fd (N-1..N-4) ─────────────────────────────────────────────────
+
+fn unrouted(state: &AppState) -> usize {
+    notices(state).iter().filter(|n| **n == Notice::CodexUnrouted).count()
+}
+
+fn finish(state: &mut AppState, op: OpId, stop_reason: StopReason) {
+    reply(state, op, Ok(ReplyBody::PromptFinished { stop_reason }));
+}
+
+#[test]
+fn n3_the_seventeenth_unbound_generation_is_only_a_notice() {
+    let mut state = started();
+    let a = state.active_id();
+    // 17 unbound generations, one event each: the 17th finds no room.
+    for g in 0..17u64 {
+        codex_in(&mut state, 100 + g, CodexEventKind::RootThread { thread_id: ROOT.into() });
+        codex_in(&mut state, 100 + g, delta(&format!("g{g},")));
+    }
+    assert_eq!(unrouted(&state), 1);
+    // A's turn claims the first generation bound to it, and its held output comes.
+    bind(&mut state, 100, SESSION);
+    assert_eq!(agent_texts(&state, a).concat(), "g0,");
+    // The 17th was never held: binding it to a fresh turn replays nothing.
+    let op = state.conversation(a).unwrap().turn().unwrap().op;
+    finish(&mut state, op, StopReason::EndTurn);
+    let before = agent_texts(&state, a).concat();
+    submit(&mut state, 2);
+    bind(&mut state, 116, SESSION);
+    assert_eq!(agent_texts(&state, a).concat(), before);
+}
+
+#[test]
+fn n3_sixteen_unbound_generations_are_all_held_and_replayed_in_order() {
+    // 16 conversations, each running a Codex turn that waits for its binding.
+    let mut state = started();
+    let mut ids = vec![(state.active_id(), SESSION.to_string())];
+    for n in 1..16 {
+        let session = format!("s_{n}");
+        ids.push((second(&mut state, &session), session));
+    }
+    for g in 0..16u64 {
+        codex_in(&mut state, 200 + g, CodexEventKind::RootThread { thread_id: ROOT.into() });
+        codex_in(&mut state, 200 + g, delta(&format!("g{g}a;")));
+        codex_in(&mut state, 200 + g, delta(&format!("g{g}b;")));
+    }
+    assert_eq!(unrouted(&state), 0);
+    for (g, (id, session)) in ids.iter().enumerate() {
+        bind(&mut state, 200 + g as u64, session);
+        assert_eq!(agent_texts(&state, *id), vec![format!("g{g}a;g{g}b;")], "generation {g}");
+    }
+    assert_eq!(unrouted(&state), 0);
+}
+
+#[test]
+fn n2_a_binding_to_no_conversation_drops_the_held_output_with_one_notice() {
+    let mut state = started();
+    let a = state.active_id();
+    codex(&mut state, CodexEventKind::RootThread { thread_id: ROOT.into() });
+    codex(&mut state, delta("one"));
+    codex(&mut state, delta("two"));
+    bind(&mut state, GEN, "s_nowhere");
+    assert_eq!(unrouted(&state), 1);
+    assert!(agent_texts(&state, a).is_empty());
+    assert!(!incompatible(&state));
+    // Nothing of it is held any more: a later binding elsewhere shows nothing either.
+    assert!(bind(&mut state, GEN, "s_nowhere").is_empty());
+    assert_eq!(unrouted(&state), 1);
+}
+
+#[test]
+fn n1_a_turn_ending_with_unbound_output_frees_it_with_one_notice() {
+    let mut state = started();
+    let a = state.active_id();
+    let op = state.conversation(a).unwrap().turn().unwrap().op;
+    codex(&mut state, CodexEventKind::RootThread { thread_id: ROOT.into() });
+    codex(&mut state, delta("never bound"));
+    codex_in(&mut state, GEN + 1, delta("other"));
+    assert_eq!(unrouted(&state), 0);
+    finish(&mut state, op, StopReason::EndTurn);
+    assert_eq!(unrouted(&state), 1);
+    // Held is empty: 16 new generations fit again, and the dropped ones stay dropped.
+    submit(&mut state, 2);
+    for g in 0..16u64 {
+        codex_in(&mut state, 300 + g, delta("x"));
+    }
+    assert_eq!(unrouted(&state), 1);
+    codex(&mut state, delta("late"));
+    assert_eq!(unrouted(&state), 1);
+    bind(&mut state, GEN, SESSION);
+    assert!(agent_texts(&state, a).is_empty());
+}
+
+#[test]
+fn n1_a_stop_with_unbound_output_frees_it_with_one_notice() {
+    let mut state = started();
+    codex(&mut state, delta("never bound"));
+    state.reduce(Input::StopTurn);
+    assert_eq!(unrouted(&state), 1);
+    state.reduce(Input::StopTurn);
+    assert_eq!(unrouted(&state), 1);
+}
+
+#[test]
+fn n1_output_waiting_for_another_running_turn_is_kept() {
+    let mut state = started();
+    let b = second(&mut state, "s_b");
+    codex_in(&mut state, GEN + 1, CodexEventKind::RootThread { thread_id: ROOT.into() });
+    codex_in(&mut state, GEN + 1, delta("for B"));
+    // A stops; B still waits for its binding, so nothing is dropped.
+    let a = state.conversations().iter().map(|c| c.id()).find(|id| *id != b).unwrap();
+    state.reduce(Input::SelectConversation(a));
+    state.reduce(Input::StopTurn);
+    assert_eq!(unrouted(&state), 0);
+    bind(&mut state, GEN + 1, "s_b");
+    assert_eq!(agent_texts(&state, b), vec!["for B".to_string()]);
+}
+
+#[test]
+fn n4_a_stopped_generations_late_output_never_joins_the_next_turn() {
+    let mut state = running();
+    let a = state.active_id();
+    codex(&mut state, CodexEventKind::RootThread { thread_id: ROOT.into() });
+    codex(&mut state, delta("first"));
+    let op = state.conversation(a).unwrap().turn().unwrap().op;
+    state.reduce(Input::StopTurn);
+    finish(&mut state, op, StopReason::Cancelled);
+    // A new turn in A. The stopped generation GEN is still alive and talks late.
+    submit(&mut state, 2);
+    let before = state.conversation(a).unwrap().messages().to_vec();
+    codex(&mut state, delta("late"));
+    let done = CodexItemKind::AgentMessage("late".into());
+    codex(&mut state, CodexEventKind::Item { thread_id: ROOT.into(), item: item("i_late", done) });
+    codex(&mut state, CodexEventKind::Item { thread_id: SUB.into(), item: item("c", CodexItemKind::Shown) });
+    codex(&mut state, notice(StallCode::Stall));
+    codex(&mut state, CodexEventKind::Error { code: "codex_turn_failed".into() });
+    ask(&mut state, int(9));
+    assert_eq!(state.conversation(a).unwrap().messages(), &before[..]);
+    assert!(!state.codex_stalled());
+    assert!(state.codex_pending().is_none());
+    // The new turn's own generation binds and shows.
+    bind(&mut state, GEN + 1, SESSION);
+    codex_in(&mut state, GEN + 1, CodexEventKind::RootThread { thread_id: ROOT.into() });
+    codex_in(&mut state, GEN + 1, delta("second"));
+    assert_eq!(agent_texts(&state, a), vec!["first".to_string(), "second".to_string()]);
 }

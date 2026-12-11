@@ -1159,6 +1159,7 @@ impl AppState {
         if let Some(turn) = &mut c.turn {
             turn.cancelling = true;
         }
+        self.codex_drop_unbound();
     }
 
     fn resolve(&mut self, request_id: &RequestId, decision: Decision, out: &mut Vec<Command>) {
@@ -1382,6 +1383,7 @@ impl AppState {
                 c.messages.push(Message::Notice(notice));
             }
         }
+        self.codex_drop_unbound();
         self.save(id, out);
         // A session slot may be free now: the shown conversation that hit the limit tries again.
         let active = self.active;
