@@ -260,11 +260,42 @@ fn g4a_unreadable_file_is_shown_and_not_sent_or_saved() {
 
 #[test]
 fn g4a_restored_list_does_not_duplicate_a_conversation_of_this_run() {
+    // Asked and saved before the list came back: the listed file is that same conversation.
     let mut state = ready();
     let first = state.active_id();
+    let op = ask(&mut state, "same id", 10);
+    finished(&mut state, op);
     state.reduce(Input::Restored(vec![meta(first.0, "same id")]));
     assert_eq!(state.conversations().len(), 1);
     assert!(state.active().is_loaded());
+    assert_eq!(state.active().title(), Some("same id"), "{:?}", state.active().messages());
+    assert!(!state.active().is_blank());
+}
+
+#[test]
+fn restored_does_not_drop_saved_conversation_on_clock_step_back() {
+    // The clock went back: this run's first blank conversation got the id of a saved one.
+    let mut state = AppState::at(1000);
+    state.reduce(Input::SetDraft("typed while the list loads".into()));
+    let saved = StoredMeta { id: ConvId(1000), title: "saved earlier".into(), created_ms: 900, updated_ms: 950 };
+    state.reduce(Input::Restored(vec![saved.clone(), meta(1500, "newest saved")]));
+
+    assert_eq!(state.conversations().len(), 3, "the saved one is listed, not dropped");
+    let listed = state.conversation(ConvId(1000)).expect("saved conversation kept under its id");
+    assert_eq!(listed.title(), Some("saved earlier"));
+    assert!(!listed.is_loaded(), "it is the file's conversation, read when opened");
+
+    // The blank one moved to a fresh id past every saved one and stays active with its draft.
+    let blank = state.active_id();
+    assert!(blank.0 > 1500, "{blank:?}");
+    assert!(state.active().is_blank());
+    assert_eq!(state.draft(), "typed while the list loads");
+    let ids: std::collections::HashSet<_> = state.conversations().iter().map(|c| c.id()).collect();
+    assert_eq!(ids.len(), 3, "ids stay unique");
+
+    // Closing never saves over the file: the blank one is not saved, the saved one is not loaded.
+    let out = state.reduce(Input::WindowClosing);
+    assert!(!out.contains(&Command::SaveConversation(ConvId(1000))), "{out:?}");
 }
 
 #[test]

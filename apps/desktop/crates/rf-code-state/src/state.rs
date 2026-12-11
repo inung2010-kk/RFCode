@@ -415,11 +415,27 @@ impl AppState {
     }
 
     fn restored(&mut self, metas: Vec<StoredMeta>) {
-        for meta in metas {
+        for meta in &metas {
             self.next_id = self.next_id.max(meta.id.0 + 1);
-            // Already here: it is a conversation of this run that was saved before the list came.
-            if self.index_of(meta.id).is_none() {
-                self.conversations.push(Conversation::restored(meta));
+        }
+        for meta in metas {
+            match self.index_of(meta.id) {
+                None => self.conversations.push(Conversation::restored(meta)),
+                // A blank conversation of this run took the id of a saved one (the clock went back
+                // since that was made): the saved one wins and the blank one moves to a new id, so
+                // the file is listed and never written over.
+                Some(ix) if self.conversations[ix].is_blank() && self.conversations[ix].turn.is_none() => {
+                    let id = ConvId(self.next_id);
+                    self.next_id += 1;
+                    if self.active == meta.id {
+                        self.active = id;
+                    }
+                    self.conversations[ix].id = id;
+                    self.conversations.push(Conversation::restored(meta));
+                }
+                // Already here with content: a conversation of this run that was saved before the
+                // list came.
+                Some(_) => {}
             }
         }
         self.sort();
