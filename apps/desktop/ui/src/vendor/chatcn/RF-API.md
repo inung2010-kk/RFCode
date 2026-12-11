@@ -6,7 +6,7 @@ SWIFT3는 화면 어댑터에서 아래 props에 Rust-safe 표시 값만 넣는�
 
 - `ui/<name>`의 named export를 쓴다. props는 같은 파일의 `<Name>Props`를 참조한다.
 - 본문은 string. `text` 또는 `code` 값은 없거나 빈 문자열이면 null을 반환한다.
-- Markdown은 `text` 또는 string `children`. React 텍스트로만 렌더하는 제한된 renderer이며 문단·heading·목록·표·fence를 지원한다. raw HTML은 텍스트, 이미지 문법은 placeholder, math/mermaid는 텍스트/코드다. Shiki는 평문 fallback. 32KiB 초과 본문은 원문 무손실 평문 fallback, 4KiB 초과/과다 bracket 문단은 inline parsing 생략. 전체 GFM/문법 강조를 구현했다고 주장하지 않는다.
+- Markdown은 `text` 또는 string `children`. React 텍스트로만 렌더하는 제한된 renderer이며 문단·heading·목록·표·fence를 지원한다. raw HTML은 텍스트, 이미지 문법은 placeholder, math/mermaid는 텍스트/코드다. Shiki는 평문 fallback. 32,768 UTF-16 코드단위 초과 본문은 원문 무손실 평문 fallback, 4,096 UTF-16 코드단위 초과/과다 bracket 문단은 inline parsing 생략. 전체 GFM/문법 강조를 구현했다고 주장하지 않는다.
 - Sources/ToolWebSearch/ToolWebFetch/Markdown/SafetyNotice/ModelStatus 링크는 `DisplayLink {handle,host,label?}`와 `onOpenLink(handle)`만. host는 Rust의 전체 host. Markdown은 실제 표시 label을 key로 하는 `links` map을 사용하며 URL 문자열을 해석/전송하지 않는다. callback은 기존 rf_link_open에만 연결한다.
 - Copy는 Rust-safe 본문만. 실패 시 Copied로 표시하지 않으며 unmount/value 변경 뒤 늦은 promise는 무시한다. clipboard 불가 시 OS 텍스트 선택을 사용한다. 별도 plugin 없음.
 
