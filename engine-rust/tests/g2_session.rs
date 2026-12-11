@@ -10,6 +10,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
@@ -18,7 +19,7 @@ static NEXT: AtomicU64 = AtomicU64::new(1);
 
 struct Proc {
     child: Child,
-    stdin: ChildStdin,
+    stdin: Option<ChildStdin>,
     out: BufReader<ChildStdout>,
     dir: PathBuf,
     next: u64,
@@ -42,7 +43,7 @@ impl Proc {
             .unwrap();
         let stdin = child.stdin.take().unwrap();
         let out = BufReader::new(child.stdout.take().unwrap());
-        Self { child, stdin, out, dir, next: 1 }
+        Self { child, stdin: Some(stdin), out, dir, next: 1 }
     }
 
     fn cwd(&self) -> String {
@@ -50,8 +51,20 @@ impl Proc {
     }
 
     fn send(&mut self, value: Value) {
-        writeln!(self.stdin, "{value}").unwrap();
-        self.stdin.flush().unwrap();
+        let stdin = self.stdin.as_mut().expect("stdin is open");
+        writeln!(stdin, "{value}").unwrap();
+        stdin.flush().unwrap();
+    }
+
+    /// One write for pipelined lines, so the reader can see both in the same read.
+    fn send_raw(&mut self, bytes: &[u8]) {
+        let stdin = self.stdin.as_mut().expect("stdin is open");
+        stdin.write_all(bytes).unwrap();
+        stdin.flush().unwrap();
+    }
+
+    fn close_stdin(&mut self) {
+        self.stdin = None;
     }
 
     fn read(&mut self) -> Value {
@@ -688,4 +701,69 @@ fn close_racing_a_prompt_ends_with_one_terminal_reply() {
     let next = p.new_session();
     let reply = p.request("session/prompt", json!({"sessionId":next,"prompt":[{"type":"text","text":"[g2:stream]"}]}));
     assert_eq!(reply["result"]["stopReason"], "end_turn");
+}
+
+/// G4A-M1: prompt and cancel reach the reader in one write; the cancel must not be lost when the
+/// prompt task adopts its session channel after the cancel was already delivered to the call channel.
+#[test]
+fn pipelined_prompt_and_cancel_returns_cancelled() {
+    let mut p = Proc::new("pipeline-cancel");
+    p.init();
+    let session = p.new_session();
+    let id = p.next;
+    p.next += 1;
+    let prompt = json!({
+        "jsonrpc":"2.0","id":id,"method":"session/prompt",
+        "params":{"sessionId":session,"prompt":[{"type":"text","text":"[g2:slow]"}]}
+    })
+    .to_string();
+    let cancel = json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":session}}).to_string();
+    p.send_raw(format!("{prompt}\n{cancel}\n").as_bytes());
+    let mut chunks = 0;
+    let reply = loop {
+        let value = p.read();
+        if value["id"] == json!(id) {
+            break value;
+        }
+        if update_text(&value).is_some() {
+            chunks += 1;
+        }
+    };
+    assert_eq!(reply["result"]["stopReason"], "cancelled");
+    assert!(chunks < 40, "the whole slow stream ran before the cancel: {chunks}");
+}
+
+/// G4A-M1: a prompt followed by stdin EOF in the same write window is cancelled, not left to the
+/// 2 s shutdown grace while the slow stream keeps producing.
+#[test]
+fn pipelined_prompt_and_eof_stops_before_the_shutdown_grace() {
+    let mut p = Proc::new("pipeline-eof");
+    p.init();
+    let session = p.new_session();
+    let id = p.next;
+    p.next += 1;
+    let prompt = json!({
+        "jsonrpc":"2.0","id":id,"method":"session/prompt",
+        "params":{"sessionId":session,"prompt":[{"type":"text","text":"[g2:slow]"}]}
+    })
+    .to_string();
+    p.send_raw(format!("{prompt}\n").as_bytes());
+    p.close_stdin();
+    let started = Instant::now();
+    let mut lines = Vec::new();
+    loop {
+        let mut line = String::new();
+        if p.out.read_line(&mut line).unwrap() == 0 {
+            break;
+        }
+        lines.push(line);
+    }
+    let elapsed = started.elapsed();
+    assert!(elapsed < Duration::from_millis(1500), "shutdown waited for the slow stream: {elapsed:?}");
+    let reply = lines
+        .iter()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|value| value["id"] == json!(id))
+        .expect("a prompt terminal reply before EOF");
+    assert_eq!(reply["result"]["stopReason"], "cancelled");
 }

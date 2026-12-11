@@ -73,6 +73,12 @@ async fn run(
         None => None,
     };
     if let Some(guard) = &guard {
+        // G4A-M1: a session/cancel or shutdown cancel that arrived before this task was first
+        // polled is already true on the per-call channel. Adopting the new session channel would
+        // overwrite it, so end this turn as cancelled before switching channels.
+        if ctx.is_cancelled() {
+            return Ok(cancelled());
+        }
         // G4-A: this turn watches only its own session's cancel channel.
         ctx.adopt_cancel(guard.cancel_receiver());
     }

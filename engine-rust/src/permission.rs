@@ -1,6 +1,6 @@
-//! G2 simulation-only permission pending table (ARCH G2-E §3.2). One request per process at a
-//! time; ids are `p_<decimal>` and are never reused. The table only routes a JSON-RPC response to
-//! the waiting prompt task; it never executes a tool.
+//! G2 simulation-only permission pending table (ARCH G2-E §3.2, G4-A). At most one request is
+//! pending per session (up to 32 sessions); ids are `p_<decimal>` and are never reused. The table
+//! only routes a JSON-RPC response to the waiting prompt task; it never executes a tool.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
