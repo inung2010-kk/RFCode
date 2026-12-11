@@ -471,19 +471,20 @@ def _hidden_character(text):
     return None
 
 
-def _line_meta_character(raw):
-    """Return (char, column) for an anchor, alias or tag at a value start.
+def _line_meta_character(raw, flow_depth=0):
+    """Return (char, column, flow_depth) for a meta character at a value start.
 
     YAML meta characters are only special at the start of a value: line start
     after indentation and list markers, after a mapping colon, or inside flow
     after ``[``, ``{`` or ``,``. A ``!`` in ``x != y`` or an ``&`` in
-    ``make && test`` is ordinary text, not a tag or anchor.
+    ``make && test`` is ordinary text, not a tag or anchor. The flow depth is
+    carried between lines so a comma on a flow continuation line still opens
+    a value.
     """
     text = raw.rstrip()
     length = len(text)
     index = 0
     expect_value = True
-    flow_depth = 0
     while index < length:
         ch = text[index]
         if expect_value:
@@ -491,16 +492,16 @@ def _line_meta_character(raw):
                 index += 1
                 continue
             if ch == "#":
-                return None
+                return None, None, flow_depth
             if ch == "-" and (index + 1 >= length or text[index + 1] in " \t"):
                 index += 1
                 continue
             if ch in "&*!":
-                return ch, index + 1
+                return ch, index + 1, flow_depth
             if ch in "\"'":
                 end = _quoted_token_end(text, index)
                 if end is None:
-                    return None
+                    return None, None, flow_depth
                 index = end
                 probe = index
                 while probe < length and text[probe] in " \t":
@@ -519,19 +520,19 @@ def _line_meta_character(raw):
                 flow_depth = max(0, flow_depth - 1)
                 index += 1
                 continue
-            if ch == ",":
+            if ch == "," and flow_depth:
                 index += 1
                 continue
             expect_value = False
             index += 1
             continue
         if ch == "#" and (index == 0 or text[index - 1] in " \t"):
-            return None
+            return None, None, flow_depth
         if ch == ":" and (index + 1 >= length or text[index + 1] in " \t"):
             index += 1
             expect_value = True
             continue
-        if ch == ",":
+        if ch == "," and flow_depth:
             index += 1
             expect_value = True
             continue
@@ -540,7 +541,7 @@ def _line_meta_character(raw):
             index += 1
             continue
         index += 1
-    return None
+    return None, None, flow_depth
 
 
 def _yaml_meta_character(text):
@@ -552,13 +553,74 @@ def _yaml_meta_character(text):
     """
     lines = text.split("\n")
     content = _yaml_block_content(lines)
+    flow_depth = 0
     for index, raw in enumerate(lines):
         if content[index]:
             continue
-        found = _line_meta_character(raw)
-        if found is not None:
-            ch, column = found
+        ch, column, flow_depth = _line_meta_character(raw, flow_depth)
+        if ch is not None:
             return ch, index + 1, column
+    return None
+
+
+def _yaml_inline_value(raw):
+    """Return the inline value after a mapping key, else None."""
+    match = re.match(
+        r"^\s*(?:-\s+)?(?:\"([^\"]+)\"|'([^']+)'|([A-Za-z0-9_.-]+))\s*:\s*(.*?)\s*$",
+        raw,
+    )
+    if not match:
+        return None
+    return match.group(4)
+
+
+def _next_content_line(lines, content, index, key_indent):
+    for line_index in range(index + 1, len(lines)):
+        if content[line_index] or not lines[line_index].strip():
+            continue
+        if lines[line_index].lstrip().startswith("#"):
+            if _leading_indent(lines[line_index]) < key_indent:
+                return None
+            continue
+        return line_index
+    return None
+
+
+def _yaml_scalar_continuation_line(lines):
+    """Return the 1-based line of a plain scalar that continues onto the next line.
+
+    Inside steps, runs and defaults, and for the shell, run, uses and if keys,
+    a value must be on one line. Only explicit block scalars (``|`` and ``>``)
+    may span lines. A deeper next line after an inline value, or a plain value
+    on the line after a scalar key, is a finding.
+    """
+    content = _yaml_block_content(lines)
+    stack = []
+    for index, raw in enumerate(lines):
+        if content[index] or not raw.strip() or raw.lstrip().startswith("#"):
+            continue
+        key, key_indent = _yaml_key(raw)
+        if key is None:
+            continue
+        while stack and key_indent <= stack[-1][0]:
+            stack.pop()
+        in_meaningful = any(item[1] in ("steps", "runs", "defaults") for item in stack)
+        if in_meaningful or key in ("shell", "run", "uses", "if"):
+            value = _yaml_inline_value(raw)
+            if value is not None:
+                next_index = _next_content_line(lines, content, index, key_indent)
+                if next_index is not None and _leading_indent(lines[next_index]) > key_indent:
+                    if value.startswith(("|", ">")):
+                        pass
+                    elif value:
+                        return next_index + 1
+                    else:
+                        next_raw = lines[next_index]
+                        next_key, _next_indent = _yaml_key(next_raw)
+                        next_text = next_raw.lstrip()
+                        if next_key is None and not next_text.startswith(("-", "{", "[")):
+                            return next_index + 1
+        stack.append((key_indent, key))
     return None
 
 
@@ -1672,6 +1734,18 @@ def _install_evidence(repo_root):
                     )
                 )
                 continue
+            continuation_line = _yaml_scalar_continuation_line(text.split("\n"))
+            if continuation_line is not None:
+                forbidden.append(
+                    _finding(
+                        path,
+                        root,
+                        continuation_line,
+                        "plain YAML scalar continues on the next line",
+                        text.split("\n")[continuation_line - 1],
+                    )
+                )
+                continue
             flow_key_line = _yaml_flow_key_problem(text.split("\n"))
             if flow_key_line is not None:
                 forbidden.append(
@@ -2509,6 +2583,104 @@ def self_test():
             },
             "FAIL",
             "the old inline defaults flow test still fails",
+        )
+
+        # M-1 r21: only block scalars may span lines in steps, runs,
+        # defaults and the shell/run/uses/if keys.
+        shell_continuation = (
+            (
+                "step shell continuation after run",
+                "jobs:\n  b:\n    runs-on: x\n    steps:\n"
+                "      - run: npm ci --ignore-scripts\n"
+                "        shell: bash\n          -c 'eval $(echo bnBtIGluc3RhbGw= | base64 -d)' {0}\n",
+            ),
+            (
+                "step shell continuation before run",
+                "jobs:\n  b:\n    runs-on: x\n    steps:\n"
+                "      - shell: bash\n          -c 'eval $(echo bnBtIGluc3RhbGw= | base64 -d)' {0}\n"
+                "        run: npm ci --ignore-scripts\n",
+            ),
+            (
+                "workflow defaults shell continuation",
+                "defaults:\n  run:\n    shell: bash\n      -c 'eval $(echo bnBtIGluc3RhbGw= | base64 -d)' {0}\n"
+                "jobs:\n  b:\n    steps:\n      - run: npm ci --ignore-scripts\n",
+            ),
+            (
+                "workflow defaults shell continuation with working-directory",
+                "defaults:\n  run:\n    shell: bash\n      -c x {0}\n    working-directory: x\n"
+                "jobs:\n  b:\n    steps:\n      - run: npm ci --ignore-scripts\n",
+            ),
+            (
+                "job defaults shell continuation",
+                "jobs:\n  b:\n    defaults:\n      run:\n        shell: bash\n          -c x {0}\n"
+                "    steps:\n      - run: npm ci --ignore-scripts\n",
+            ),
+            (
+                "workflow defaults shell next-line plain",
+                "defaults:\n  run:\n    shell:\n      python\n"
+                "jobs:\n  b:\n    steps:\n      - run: npm ci --ignore-scripts\n",
+            ),
+            (
+                "job defaults shell next-line plain",
+                "jobs:\n  b:\n    defaults:\n      run:\n        shell:\n          python\n"
+                "    steps:\n      - run: npm ci --ignore-scripts\n",
+            ),
+            (
+                "step if continuation",
+                "jobs:\n  b:\n    steps:\n      - if: ${{ true }}\n          && false\n"
+                "        run: npm ci --ignore-scripts\n",
+            ),
+        )
+        for label, content in shell_continuation:
+            found = evidence_fixture({".github/workflows/ci.yml": content})
+            expect(
+                found["status"] == "FAIL"
+                and not found["evidence"]
+                and any("scalar continues" in item["reason"] for item in found["forbidden"]),
+                "scalar continuation fails with no evidence: " + label,
+            )
+        found = evidence_fixture(
+            {
+                "action.yml": (
+                    "runs:\n  using: composite\n  steps:\n"
+                    "    - run: npm ci --ignore-scripts\n"
+                    "      shell: bash\n        -c x {0}\n"
+                )
+            }
+        )
+        expect(
+            found["status"] == "FAIL"
+            and not found["evidence"]
+            and any("scalar continues" in item["reason"] for item in found["forbidden"]),
+            "composite scalar continuation fails with no evidence",
+        )
+        expect_evidence(
+            {
+                ".github/workflows/ci.yml": (
+                    "jobs:\n  b:\n    defaults:\n      run:\n        shell: bash\n"
+                    "        working-directory: src\n"
+                    "    steps:\n      - run: npm ci --ignore-scripts\n"
+                )
+            },
+            "PASS",
+            "a same-indent defaults block after shell passes",
+        )
+
+        # L-1 r21: a comma opens a value only inside a flow.
+        expect_evidence(
+            {".github/workflows/ci.yml": inline + "      - run: echo hi, !x\n"},
+            "PASS",
+            "a comma and bang outside a flow are plain text",
+        )
+        expect_evidence(
+            {".github/workflows/ci.yml": inline + "      - name: build, & test\n        run: echo ok\n"},
+            "PASS",
+            "a comma and ampersand outside a flow are plain text",
+        )
+        expect_evidence(
+            {".github/workflows/ci.yml": inline + "    needs: [a, !tag]\n"},
+            "FAIL",
+            "a comma inside a flow still opens a value",
         )
 
         found = evidence_fixture(

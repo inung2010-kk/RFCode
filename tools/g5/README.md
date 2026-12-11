@@ -122,12 +122,20 @@ general YAML parser. Install evidence is an exact-line allowlist:
 - Any YAML anchor (`&`), alias (`*`) or tag (`!`) at a value start in a
   scanned YAML file fails the whole file. A value start is line start after
   indentation and list markers, after a mapping colon (including a quoted key
-  and `:` without a space), or after `[`, `{` or `,` on any line, including a
-  flow continuation line. A `!` or `&` in the middle of a value is plain text,
-  so `github.event_name != 'pull_request'`, `make && test` and
-  `${{ !cancelled() }}` are allowed. Content lines of a `run: |` or `run: >`
-  block are also plain text, so `&&`, `*.txt` and a leading `!` there are
-  allowed. A value that starts with `&a`, `*a`, `!tag` or `!!str` still fails.
+  and `:` without a space), or inside a flow (including a continuation line)
+  after `[`, `{` or `,`. A `!` or `&` in the middle of a value is plain text,
+  so `github.event_name != 'pull_request'`, `make && test`,
+  `run: echo hi, !x` and `${{ !cancelled() }}` are allowed. Content lines of a
+  `run: |` or `run: >` block are also plain text, so `&&`, `*.txt` and a
+  leading `!` there are allowed. A value that starts with `&a`, `*a`, `!tag`
+  or `!!str` still fails.
+- In a `steps:`, `runs:` or `defaults:` subtree, and for the `shell`, `run`,
+  `uses` and `if` keys, a value must be on one line. Only explicit block
+  scalars (`|` and `>`) may span lines. A more-indented line after an inline
+  value, or a plain value on the line after one of those keys, is `FAIL`
+  (`plain YAML scalar continues on the next line`). This catches
+  `shell: bash` followed by a deeper `-c '...' {0}` continuation. Write the
+  value on one line or use a block scalar such as `run: |`.
 - CR, NBSP, NEL, line separator, paragraph separator, vertical tab, form feed,
   other non-ASCII whitespace, NUL, ESC, DEL and other control characters
   (except space, tab and LF) fail the whole file. Unicode format characters

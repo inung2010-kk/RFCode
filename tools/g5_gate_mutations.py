@@ -947,7 +947,7 @@ MUTATIONS = [
     (
         "meta comma continuation removed",
         HERE / "g5_npm_lock_check.py",
-        '''        if ch == ",":
+        '''        if ch == "," and flow_depth:
             index += 1
             expect_value = True
             continue
@@ -957,6 +957,34 @@ MUTATIONS = [
             expect_value = True
             continue
         if flow_depth and ch in "]}":''',
+    ),
+    (
+        "scalar continuation check removed",
+        HERE / "g5_npm_lock_check.py",
+        '''            continuation_line = _yaml_scalar_continuation_line(text.split("\\n"))
+            if continuation_line is not None:''',
+        '''            continuation_line = None
+            if continuation_line is not None:''',
+    ),
+    (
+        "meta comma outside flow restored",
+        HERE / "g5_npm_lock_check.py",
+        '''        if ch == "," and flow_depth:
+            index += 1
+            expect_value = True
+            continue
+        if flow_depth and ch in "]}":''',
+        '''        if ch == ",":
+            index += 1
+            expect_value = True
+            continue
+        if flow_depth and ch in "]}":''',
+    ),
+    (
+        "meta flow depth not carried",
+        HERE / "g5_npm_lock_check.py",
+        '''        ch, column, flow_depth = _line_meta_character(raw, flow_depth)''',
+        '''        ch, column, _depth = _line_meta_character(raw, 0)''',
     ),
     (
         "quoted key colon value start narrowed",
@@ -970,11 +998,11 @@ MUTATIONS = [
         '''    for index, raw in enumerate(lines):
         if content[index]:
             continue
-        found = _line_meta_character(raw)''',
+        ch, column, flow_depth = _line_meta_character(raw, flow_depth)''',
         '''    for index, raw in enumerate(lines):
         if False:
             continue
-        found = _line_meta_character(raw)''',
+        ch, column, flow_depth = _line_meta_character(raw, flow_depth)''',
     ),
     (
         "cargo lock source comparison removed",
