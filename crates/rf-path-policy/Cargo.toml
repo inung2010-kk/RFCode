@@ -1,0 +1,18 @@
+[package]
+name = "rf-path-policy"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.82"
+license = "MIT"
+publish = false
+description = "RF Code G4-B folder selection and workspace path policy"
+
+[dependencies]
+# ATLAS-approved exact pin (2026-12-11): safe openat/statat/fstat/getpath, no unsafe in this crate.
+rustix = { version = "=1.1.6", default-features = false, features = ["std", "fs"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+dbg_macro = "deny"
