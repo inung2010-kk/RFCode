@@ -42,7 +42,8 @@ RUN_LITERAL_HEADER = re.compile(r"^(\s*)(?:-\s+)?run:[ ]+\|[ ]*$")
 YAML_BLOCK_HEADER = re.compile(
     r"^(\s*)(?:-\s+)?(?:\"([^\"]+)\"|'([^']+)'|([A-Za-z0-9_.-]+))\s*:\s*([>|&*!].*)$"
 )
-CI_DIR_NAMES = (".github", ".circleci", ".buildkite", ".husky", ".devcontainer")
+EXPLICIT_IF = re.compile(r"^\s*(?:-\s+)?\?\s*if\b")
+CI_DIR_NAMES = (".github", ".circleci", ".buildkite", ".husky", ".devcontainer", ".gitlab")
 CI_FILE_NAMES = {
     ".gitlab-ci.yml",
     ".travis.yml",
@@ -327,8 +328,12 @@ def _hidden_character(text):
         if ch == "\ufeff" and line == 1 and column == 1:
             column += 1
             continue
+        if ch in "\u115f\u1160\u3164\uffa0\u2800\u034f":
+            return ch, line, column
+        if "\ufe00" <= ch <= "\ufe0f" or "\U000e0100" <= ch <= "\U000e01ef":
+            return ch, line, column
         if ch not in (" ", "\t") and (
-            ch.isspace() or unicodedata.category(ch) in ("Cc", "Cf")
+            ch.isspace() or unicodedata.category(ch) in ("Cc", "Cf", "Co", "Cn")
         ):
             return ch, line, column
         column += 1
@@ -364,31 +369,174 @@ def _yaml_key(raw):
     return None, None
 
 
-def _yaml_step_layout(lines):
-    """Return (line layout, step if flags) for a CI YAML file.
+def _yaml_block_content(lines):
+    content = [False] * len(lines)
+    block_indent = None
+    for index, raw in enumerate(lines):
+        if block_indent is not None:
+            if raw.strip() == "" or _leading_indent(raw) > block_indent:
+                content[index] = True
+                continue
+            block_indent = None
+        if YAML_BLOCK_HEADER.match(raw):
+            _, key_indent = _yaml_key(raw)
+            block_indent = key_indent if key_indent is not None else _leading_indent(raw)
+    return content
 
-    The layout marks direct keys of a ``steps:`` list item and nested lines.
-    Block scalar content is skipped with the same header rule used by the
-    scanner. This is not a general YAML parser; ambiguous lines are marked and
-    are never treated as direct step keys.
-    """
+
+def _previous_key(lines, content, start, max_indent):
+    for index in range(start - 1, -1, -1):
+        if content[index]:
+            continue
+        raw = lines[index]
+        if not raw.strip():
+            continue
+        indent = _leading_indent(raw)
+        if indent >= max_indent:
+            continue
+        key, _ = _yaml_key(raw)
+        if key is not None:
+            return index, key, indent
+    return None, None, None
+
+
+def _steps_block_context(lines, content, index, steps_indent):
+    parent_index, parent_key, parent_indent = _previous_key(lines, content, index, steps_indent)
+    if parent_key == "runs":
+        valid = True
+        job_indent = parent_indent
+    else:
+        grand_index, grand_key, grand_indent = _previous_key(lines, content, parent_index, parent_indent)
+        valid = grand_key == "jobs"
+        job_indent = parent_indent
+    if not valid:
+        return False, False, False
+    job_if = False
+    job_shell = False
+    defaults_indent = None
+    defaults_run_indent = None
+    for line_index in range(parent_index + 1, len(lines)):
+        if content[line_index]:
+            continue
+        raw = lines[line_index]
+        if not raw.strip():
+            continue
+        indent = _leading_indent(raw)
+        if indent <= job_indent:
+            break
+        key, _ = _yaml_key(raw)
+        if indent == steps_indent:
+            if key == "if" or EXPLICIT_IF.match(raw):
+                job_if = True
+            if key == "defaults":
+                defaults_indent = indent
+                defaults_run_indent = None
+            elif key == "steps" or (key is not None and key != "if"):
+                defaults_indent = None
+                defaults_run_indent = None
+        elif defaults_indent is not None and indent > defaults_indent:
+            if key == "run":
+                defaults_run_indent = indent
+            elif key == "shell" and defaults_run_indent is not None and indent > defaults_run_indent:
+                job_shell = True
+    return True, job_if, job_shell
+
+
+def _yaml_document_problem(text):
+    starts = 0
+    seen_content = False
+    for raw in text.split("\n"):
+        stripped = raw.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if stripped == "---" or stripped.startswith("--- #"):
+            if seen_content:
+                return "multiple YAML documents are not allowed"
+            starts += 1
+            if starts > 1:
+                return "multiple YAML documents are not allowed"
+            continue
+        if stripped == "..." or stripped.startswith("... #"):
+            return "multiple YAML documents are not allowed"
+        seen_content = True
+    return None
+
+
+def _yaml_duplicate_key(lines):
+    content = _yaml_block_content(lines)
+    scopes = []
+    for index, raw in enumerate(lines):
+        if content[index]:
+            continue
+        if not raw.strip() or raw.lstrip().startswith("#"):
+            continue
+        indent = _leading_indent(raw)
+        stripped = raw.lstrip()
+        if stripped.startswith("-"):
+            while scopes and scopes[-1][0] > indent:
+                scopes.pop()
+            key, key_indent = _yaml_key(raw)
+            if key is not None:
+                while scopes and scopes[-1][0] >= key_indent:
+                    scopes.pop()
+                scopes.append((key_indent, {key}))
+            if YAML_BLOCK_HEADER.match(raw):
+                _, header_indent = _yaml_key(raw)
+                content[index] = False
+            continue
+        key, key_indent = _yaml_key(raw)
+        if key is None:
+            continue
+        while scopes and scopes[-1][0] > key_indent:
+            scopes.pop()
+        if scopes and scopes[-1][0] == key_indent:
+            if key in scopes[-1][1]:
+                return index + 1, key
+            scopes[-1][1].add(key)
+        else:
+            scopes.append((key_indent, {key}))
+    return None, None
+
+
+def _yaml_step_layout(lines):
+    """Return layout, if flags, invalid reasons and job flags for CI YAML."""
     layout = [None] * len(lines)
+    content = _yaml_block_content(lines)
     step_if = {}
+    step_invalid = {}
+    step_job_if = {}
+    step_job_shell = {}
+    step_keys = {}
     steps_indent = None
     step_id = None
     step_indent = None
     step_key_indent = None
-    block_indent = None
     counter = 0
+    step_job_if_next = False
+    step_job_shell_next = False
+
+    def note_key(step, key, raw):
+        if key is not None:
+            if key in step_keys[step]:
+                step_invalid[step] = "duplicate key in step: " + key
+            step_keys[step].add(key)
+            if key == "if":
+                step_if[step] = True
+            if key == "shell":
+                step_invalid[step] = "step has a shell: override"
+        elif EXPLICIT_IF.match(raw):
+            step_if[step] = True
+
     for index, raw in enumerate(lines):
-        if block_indent is not None:
-            if raw.strip() == "" or _leading_indent(raw) > block_indent:
-                continue
-            block_indent = None
+        if content[index]:
+            continue
         if not raw.strip():
             continue
         indent = _leading_indent(raw)
-        if steps_indent is not None and indent <= steps_indent:
+        if steps_indent is not None and (
+            indent < steps_indent
+            or (indent == steps_indent and not raw.lstrip().startswith("-"))
+        ):
             steps_indent = None
             step_id = None
             step_indent = None
@@ -399,18 +547,28 @@ def _yaml_step_layout(lines):
                 raw,
             )
             if steps_match:
-                steps_indent = len(steps_match.group(1))
+                candidate_indent = len(steps_match.group(1))
+                valid, job_if, job_shell = _steps_block_context(lines, content, index, candidate_indent)
+                step_job_if_next = job_if if valid else False
+                step_job_shell_next = job_shell if valid else False
+                if valid:
+                    steps_indent = candidate_indent
                 continue
-        if steps_indent is not None:
-            is_dash = raw.lstrip().startswith("-") and indent > steps_indent
+        if steps_indent is not None and indent >= steps_indent:
+            is_dash = raw.lstrip().startswith("-") and indent >= steps_indent
             if is_dash and (step_id is None or indent == step_indent):
                 counter += 1
                 step_id = counter
                 step_indent = indent
                 key, key_indent = _yaml_key(raw)
                 step_key_indent = key_indent
+                step_keys[step_id] = set()
+                step_invalid[step_id] = None
+                step_job_if[step_id] = step_job_if_next
+                step_job_shell[step_id] = step_job_shell_next
                 step_if[step_id] = key == "if"
-                layout[index] = {"step": step_id, "direct": True, "key": key}
+                note_key(step_id, key, raw)
+                layout[index] = {"step": step_id, "direct": key is not None, "key": key}
             elif step_id is not None:
                 if step_key_indent is None:
                     if raw.lstrip().startswith("#"):
@@ -420,24 +578,21 @@ def _yaml_step_layout(lines):
                 key, key_indent = _yaml_key(raw)
                 if step_key_indent is not None and indent == step_key_indent:
                     layout[index] = {"step": step_id, "direct": True, "key": key}
-                    if key == "if":
-                        step_if[step_id] = True
+                    note_key(step_id, key, raw)
                 elif step_key_indent is not None and indent > step_key_indent:
                     layout[index] = {"step": step_id, "direct": False, "key": key}
                 elif step_key_indent is not None and indent > step_indent:
                     layout[index] = {"step": step_id, "direct": False, "key": key, "ambiguous": True}
                 else:
                     layout[index] = {"step": step_id, "direct": False, "key": None, "ambiguous": True}
-            else:
-                layout[index] = None
             if YAML_BLOCK_HEADER.match(raw):
                 _, key_indent = _yaml_key(raw)
-                block_indent = key_indent if key_indent is not None else indent
+                if key_indent is not None:
+                    # Block content is already marked with content[]; keep layout
+                    # on the header line only.
+                    pass
             continue
-        if YAML_BLOCK_HEADER.match(raw):
-            _, key_indent = _yaml_key(raw)
-            block_indent = key_indent if key_indent is not None else indent
-    return layout, step_if
+    return layout, step_if, step_invalid, step_job_if, step_job_shell
 
 
 def _has_shebang(path):
@@ -446,6 +601,66 @@ def _has_shebang(path):
             return handle.read(2) == b"#!"
     except OSError:
         return False
+
+
+def _candidate_name(path, root):
+    name = path.name
+    lower = name.lower()
+    rel_parts = path.relative_to(root).parts
+    if any(part in CI_DIR_NAMES for part in rel_parts[:-1]):
+        return True
+    if (
+        name == "package.json"
+        or lower in ("makefile", "gnumakefile", ".pre-commit-config.yaml")
+        or lower.startswith("makefile.")
+        or (lower.startswith("compose") and lower.endswith((".yml", ".yaml")))
+        or lower.startswith("docker-compose")
+        or lower.endswith((".sh", ".bash", ".zsh", ".mk", ".ps1", ".fish", ".dockerfile"))
+    ):
+        return True
+    if lower.startswith(("dockerfile", "containerfile")) or lower in ("justfile", ".justfile", "jenkinsfile"):
+        return True
+    if lower.startswith("taskfile.") or lower in CI_FILE_NAMES:
+        return True
+    if lower in (
+        ".bashrc",
+        ".bash_profile",
+        ".zshrc",
+        ".zprofile",
+        ".zshenv",
+        ".profile",
+        ".envrc",
+    ):
+        return True
+    if lower.startswith(("lefthook", ".lefthook")) and lower.endswith((".yml", ".yaml", ".json", ".toml")):
+        return True
+    if not path.suffix and _has_shebang(path):
+        return True
+    return False
+
+
+def _symlink_target_has_candidate(path):
+    """Return True when a linked directory reaches a scanned file."""
+    if not path.exists():
+        return False
+    seen = 0
+    for dirpath, dirnames, filenames in os.walk(path, followlinks=False):
+        current = Path(dirpath)
+        depth = len(current.relative_to(path).parts)
+        seen += len(dirnames) + len(filenames)
+        if seen > 5000 or depth > 10:
+            return True
+        dirnames[:] = [
+            name
+            for name in dirnames
+            if name not in (".git", "node_modules", "target", "dist", "build", ".venv", "venv")
+            and not (current / name).is_symlink()
+        ]
+        for name in filenames:
+            candidate = current / name
+            if _candidate_name(candidate, path):
+                return True
+    return False
 
 
 def _finding(path, root, line, reason, command=None, character=None, script=None):
@@ -493,7 +708,7 @@ def _install_evidence(repo_root):
         if ".husky" in parts or path in shebang_paths:
             return True
         lower = path.name.lower()
-        if lower.endswith((".sh", ".bash", ".zsh", ".mk")):
+        if lower.endswith((".sh", ".bash", ".zsh", ".mk", ".ps1", ".fish")):
             return True
         if lower in ("makefile", "gnumakefile") or lower.startswith("makefile."):
             return True
@@ -501,14 +716,37 @@ def _install_evidence(repo_root):
             return True
         if path.name == "package.json":
             return True
-        return lower in (".bashrc", ".bash_profile", ".zshrc", ".zprofile", ".envrc")
+        return lower in (
+            ".bashrc",
+            ".bash_profile",
+            ".zshrc",
+            ".zprofile",
+            ".zshenv",
+            ".profile",
+            ".envrc",
+        )
 
     def scan_lines(path, text, script=None, yaml_mode=False, evidence_allowed=True):
         lines = text.split("\n")
-        layout, step_if = _yaml_step_layout(lines) if yaml_mode else ([None] * len(lines), {})
+        if yaml_mode:
+            layout, step_if, step_invalid, step_job_if, step_job_shell = _yaml_step_layout(lines)
+        else:
+            layout = [None] * len(lines)
+            step_if, step_invalid, step_job_if, step_job_shell = {}, {}, {}, {}
         block_kind = None
         block_indent = 0
         with_indent = None
+
+        def step_flags(info):
+            if not info or info.get("step") is None:
+                return False, None
+            step = info["step"]
+            condition = bool(step_if.get(step) or step_job_if.get(step))
+            invalid = step_invalid.get(step)
+            if invalid is None and step_job_shell.get(step):
+                invalid = "job sets a defaults.run.shell override"
+            return condition, invalid
+
         for index, raw in enumerate(lines):
             line_number = index + 1
             info = layout[index]
@@ -574,13 +812,15 @@ def _install_evidence(repo_root):
                     key_match = re.search(r"(?<![\w-])run(?![\w-])", raw)
                     key_indent = key_match.start() if key_match else len(header.group(1))
                     direct = bool(info and info.get("step") is not None and info.get("direct") and info.get("key") == "run")
-                    condition = bool(info and info.get("step") is not None and step_if.get(info.get("step")))
+                    condition, invalid = step_flags(info)
                     if with_indent is not None and len(header.group(1)) > with_indent:
                         reason = "run block under with: is not executable evidence"
                     elif not direct:
                         reason = "run block is not a direct step key"
                     elif condition:
-                        reason = "step has an if: condition"
+                        reason = "step or job has an if: condition"
+                    elif invalid:
+                        reason = invalid
                     else:
                         reason = None
                     if reason:
@@ -599,12 +839,14 @@ def _install_evidence(repo_root):
                     _, key_indent = _yaml_key(raw)
                     block_indent = key_indent if key_indent is not None else len(block.group(1))
                     direct = bool(info and info.get("step") is not None and info.get("direct") and info.get("key") == "run")
-                    condition = bool(info and info.get("step") is not None and step_if.get(info.get("step")))
+                    condition, invalid = step_flags(info)
                     if key == "run":
                         if not direct:
                             reason = "run block is not a direct step key"
                         elif condition:
-                            reason = "step has an if: condition"
+                            reason = "step or job has an if: condition"
+                        elif invalid:
+                            reason = invalid
                         else:
                             reason = "run block header must be exactly run: |"
                         forbidden.append(
@@ -648,7 +890,7 @@ def _install_evidence(repo_root):
                 if yaml_mode:
                     if command == INLINE_INSTALL_LINE:
                         direct = bool(info and info.get("step") is not None and info.get("direct") and info.get("key") == "run")
-                        condition = bool(info and info.get("step") is not None and step_if.get(info.get("step")))
+                        condition, invalid = step_flags(info)
                         if not direct:
                             forbidden.append(
                                 _finding(
@@ -667,7 +909,19 @@ def _install_evidence(repo_root):
                                     path,
                                     root,
                                     line_number,
-                                    "step has an if: condition",
+                                    "step or job has an if: condition",
+                                    raw,
+                                    script=script,
+                                )
+                            )
+                            continue
+                        if invalid:
+                            forbidden.append(
+                                _finding(
+                                    path,
+                                    root,
+                                    line_number,
+                                    invalid,
                                     raw,
                                     script=script,
                                 )
@@ -758,43 +1012,30 @@ def _install_evidence(repo_root):
     candidates = set()
     for dirpath, dirnames, filenames in os.walk(root):
         current = Path(dirpath)
-        for name in list(dirnames):
+        kept_dirs = []
+        for name in dirnames:
             path = current / name
             if path.is_symlink():
-                forbidden.append(_finding(path, root, 1, "symbolic link is not allowed"))
-                dirnames.remove(name)
+                if _candidate_name(path, root) or _symlink_target_has_candidate(path):
+                    forbidden.append(_finding(path, root, 1, "symbolic link reaches a scanned file"))
+                continue
+            kept_dirs.append(name)
         dirnames[:] = [
             name
-            for name in dirnames
+            for name in kept_dirs
             if name not in (".git", "node_modules", "target", "dist", "build", ".venv", "venv")
         ]
         rel_parts = current.relative_to(root).parts
-        in_ci_dir = any(part in CI_DIR_NAMES for part in rel_parts)
         for name in filenames:
             path = current / name
             if path.is_symlink():
-                forbidden.append(_finding(path, root, 1, "symbolic link is not allowed"))
+                if _candidate_name(path, root):
+                    forbidden.append(_finding(path, root, 1, "symbolic link reaches a scanned file"))
                 continue
-            lower = name.lower()
-            if in_ci_dir:
-                candidates.add(path)
-            elif (
-                name == "package.json"
-                or lower in ("makefile", "gnumakefile")
-                or lower.startswith("makefile.")
-                or lower.endswith((".sh", ".bash", ".zsh", ".mk"))
-            ):
-                candidates.add(path)
-            elif lower.startswith(("dockerfile", "containerfile")) or lower in ("justfile", ".justfile", "jenkinsfile"):
-                candidates.add(path)
-            elif lower.startswith("taskfile.") or lower in CI_FILE_NAMES:
-                candidates.add(path)
-            elif lower in (".bashrc", ".bash_profile", ".zshrc", ".zprofile", ".envrc"):
-                candidates.add(path)
-            elif lower.startswith("lefthook") and lower.endswith((".yml", ".yaml")):
-                candidates.add(path)
-            elif not path.suffix and _has_shebang(path):
-                candidates.add(path)
+            if not _candidate_name(path, root):
+                continue
+            candidates.add(path)
+            if not path.suffix and _has_shebang(path):
                 shebang_paths.add(path)
     for path in sorted(candidates):
         try:
@@ -811,6 +1052,16 @@ def _install_evidence(repo_root):
         if text.startswith("\ufeff"):
             text = text[1:]
         if yaml_mode:
+            document_problem = _yaml_document_problem(text)
+            if document_problem:
+                forbidden.append(_finding(path, root, 1, document_problem))
+                continue
+            duplicate_line, duplicate_key = _yaml_duplicate_key(text.split("\n"))
+            if duplicate_line is not None:
+                forbidden.append(
+                    _finding(path, root, duplicate_line, "duplicate YAML key: " + duplicate_key)
+                )
+                continue
             meta = _yaml_meta_character(text)
             if meta:
                 ch, line, _column = meta
@@ -1346,7 +1597,13 @@ def self_test():
         )
         expect(found["status"] == "PASS" and len(found["evidence"]) == 1, "cache: npm beside inline evidence passes")
         expect_evidence(
-            {".github/workflows/ci.yml": "run: pnpm install\nrun: npm-run-all build\n"},
+            {
+                ".github/workflows/ci.yml": (
+                    "jobs:\n  b:\n    steps:\n"
+                    "      - run: pnpm install\n"
+                    "      - run: npm-run-all build\n"
+                )
+            },
             "MISSING",
             "pnpm and npm-run-all are not the npm word",
         )
@@ -1435,6 +1692,14 @@ def self_test():
 
         step_layout_pass = (
             (
+                "same-indent steps list",
+                "jobs:\n  b:\n    steps:\n    - run: npm ci --ignore-scripts\n",
+            ),
+            (
+                "same-indent steps block",
+                "jobs:\n  b:\n    steps:\n    - run: |\n        npm ci --ignore-scripts\n",
+            ),
+            (
                 "direct run with env sibling",
                 "jobs:\n  b:\n    steps:\n      - env:\n          FOO: bar\n        run: |\n          npm ci --ignore-scripts\n",
             ),
@@ -1484,6 +1749,103 @@ def self_test():
             },
             "FAIL",
             "extra inner white space inside a step is not the exact line",
+        )
+
+        job_layout_fail = (
+            (
+                "job if before steps",
+                "jobs:\n  b:\n    if: false\n    steps:\n      - run: npm ci --ignore-scripts\n",
+            ),
+            (
+                "job if after steps",
+                "jobs:\n  b:\n    steps:\n      - run: npm ci --ignore-scripts\n    if: false\n",
+            ),
+            (
+                "explicit step if",
+                "jobs:\n  b:\n    steps:\n      - ? if\n        : false\n        run: npm ci --ignore-scripts\n",
+            ),
+            (
+                "matrix steps key",
+                "jobs:\n  b:\n    strategy:\n      matrix:\n        steps:\n          - run: npm ci --ignore-scripts\n",
+            ),
+            (
+                "step shell override",
+                "jobs:\n  b:\n    steps:\n      - shell: bash\n        run: npm ci --ignore-scripts\n",
+            ),
+            (
+                "job defaults shell override",
+                "jobs:\n  b:\n    defaults:\n      run:\n        shell: bash\n    steps:\n      - run: npm ci --ignore-scripts\n",
+            ),
+        )
+        for label, content in job_layout_fail:
+            found = evidence_fixture({".github/workflows/ci.yml": content})
+            expect(found["status"] == "FAIL" and not found["evidence"], "job layout fails with no evidence: " + label)
+
+        expect_evidence(
+            {
+                ".github/workflows/ci.yml": (
+                    "---\njobs:\n  b:\n    steps:\n      - run: npm ci --ignore-scripts\n"
+                )
+            },
+            "PASS",
+            "a single leading document marker is allowed",
+        )
+        expect_evidence(
+            {
+                ".github/workflows/ci.yml": (
+                    "jobs:\n  a:\n    steps:\n      - run: npm ci --ignore-scripts\n"
+                    "---\njobs:\n  b:\n    steps:\n      - run: npm ci --ignore-scripts\n"
+                )
+            },
+            "FAIL",
+            "multiple YAML documents fail",
+        )
+        expect_evidence(
+            {
+                ".github/workflows/ci.yml": (
+                    "description: first\n---\njobs:\n  b:\n    steps:\n"
+                    "      - run: npm ci --ignore-scripts\n"
+                )
+            },
+            "FAIL",
+            "a separator after content means multiple YAML documents",
+        )
+        expect_evidence(
+            {
+                ".github/workflows/ci.yml": (
+                    "---\n---\njobs:\n  b:\n    steps:\n"
+                    "      - run: npm ci --ignore-scripts\n"
+                )
+            },
+            "FAIL",
+            "two leading document markers fail",
+        )
+        duplicate_cases = (
+            (
+                "duplicate step run key",
+                "jobs:\n  b:\n    steps:\n      - run: npm ci --ignore-scripts\n        run: npm ci --ignore-scripts\n",
+            ),
+            (
+                "duplicate job steps key",
+                "jobs:\n  b:\n    steps:\n      - run: npm ci --ignore-scripts\n    steps:\n      - run: npm ci --ignore-scripts\n",
+            ),
+            (
+                "duplicate top-level jobs key",
+                "jobs:\n  a:\n    steps:\n      - run: npm ci --ignore-scripts\njobs:\n  b:\n    steps:\n      - run: npm ci --ignore-scripts\n",
+            ),
+        )
+        for label, content in duplicate_cases:
+            expect_evidence({".github/workflows/ci.yml": content}, "FAIL", "duplicate key fails: " + label)
+        expect_evidence(
+            {
+                ".github/workflows/ci.yml": (
+                    "jobs:\n  b:\n    steps:\n"
+                    "      - name: same\n        run: npm ci --ignore-scripts\n"
+                    "      - name: same\n        run: echo hi\n"
+                )
+            },
+            "PASS",
+            "the same key in separate steps is not a duplicate",
         )
 
         # L-1 boundaries: blank, spaces and tab lines between an inline run
@@ -1546,6 +1908,47 @@ def self_test():
         expect_evidence({"makefile": "install:\n\tcargo build\n"}, "MISSING", "lowercase makefile without npm is fine")
         expect_evidence({"script/bootstrap": "#!/bin/sh\ncargo build\n"}, "MISSING", "shebang script without npm is fine")
 
+        scope_more_names = (
+            (".lefthook.yml npm install", {".lefthook.yml": "run: npm install\n"}),
+            ("lefthook.json npm install", {"lefthook.json": json.dumps({"run": "npm install"})}),
+            ("suffix Dockerfile npm install", {"docker/app.Dockerfile": "RUN npm install\n"}),
+            ("compose npm install", {"compose.yml": "services:\n  app:\n    command: npm install\n"}),
+            ("docker compose npm install", {"docker-compose.override.yml": "services:\n  app:\n    entrypoint: npm install\n"}),
+            ("pre-commit npm install", {".pre-commit-config.yaml": "repos:\n  - repo: local\n    hooks:\n      - id: x\n        entry: npm install\n"}),
+            ("gitlab ci include npm install", {".gitlab/ci/build.yml": "run: npm install\n"}),
+            ("zshenv npm install", {".zshenv": "npm install\n"}),
+            ("profile npm install", {".profile": "npm install\n"}),
+            ("powershell npm install", {"script.ps1": "npm install\n"}),
+            ("fish npm install", {"script.fish": "npm install\n"}),
+        )
+        for label, files in scope_more_names:
+            expect_evidence(files, "FAIL", "expanded name scope fails: " + label)
+
+        unrelated_link_root = root / "unrelated-link-tree"
+        unrelated_link_root.mkdir()
+        docs_dir = unrelated_link_root / "docs"
+        docs_dir.mkdir()
+        (docs_dir / "README.md").write_text("# docs\n", encoding="utf-8")
+        os.symlink(docs_dir, unrelated_link_root / "docs-link")
+        found = _install_evidence(unrelated_link_root)
+        expect(found["status"] == "MISSING", "unrelated directory symlink is ignored")
+        readme = unrelated_link_root / "README.md"
+        readme.write_text("# readme\n", encoding="utf-8")
+        os.symlink(readme, unrelated_link_root / "readme-link")
+        found = _install_evidence(unrelated_link_root)
+        expect(found["status"] == "MISSING", "unrelated file symlink is ignored")
+        linked_candidate_root = root / "linked-candidate-tree"
+        linked_candidate_root.mkdir()
+        target_dir = linked_candidate_root / "target"
+        target_dir.mkdir()
+        (target_dir / "install.sh").write_text("npm install\n", encoding="utf-8")
+        os.symlink(target_dir, linked_candidate_root / "tools-link")
+        found = _install_evidence(linked_candidate_root)
+        expect(
+            found["status"] == "FAIL" and any("symbolic link" in item["reason"] for item in found["forbidden"]),
+            "symlink to a folder containing a scanned file fails",
+        )
+
         link_dir_root = root / "link-dir-tree"
         (link_dir_root / ".github").mkdir(parents=True)
         real_dir = link_dir_root / "real"
@@ -1575,6 +1978,29 @@ def self_test():
         expect_evidence({"script/ci.sh": "echo \u202e\nnpm ci --ignore-scripts\n"}, "FAIL", "RLO fails the file")
         expect_evidence({"script/ci.sh": "echo \u200d\nnpm ci --ignore-scripts\n"}, "FAIL", "ZWJ fails the file")
         expect_evidence({"script/ci.sh": "npm ci --ignore-scripts\u00ad\n"}, "FAIL", "soft hyphen fails the file")
+
+        for label, char in (
+            ("Hangul filler U+115F", "\u115f"),
+            ("Hangul filler U+1160", "\u1160"),
+            ("Hangul filler U+3164", "\u3164"),
+            ("Hangul filler U+FFA0", "\uffa0"),
+            ("Braille blank U+2800", "\u2800"),
+            ("Combining grapheme joiner U+034F", "\u034f"),
+            ("Variation selector U+FE0F", "\ufe0f"),
+            ("Variation selector U+E0100", "\U000e0100"),
+            ("Private use U+E000", "\ue000"),
+            ("Unassigned U+0378", "\u0378"),
+        ):
+            expect_evidence(
+                {"script/ci.sh": "echo " + char + "\nnpm ci --ignore-scripts\n"},
+                "FAIL",
+                "L-3 character fails: " + label,
+            )
+        expect_evidence(
+            {"script/ci.sh": "echo \U0001f600\nnpm ci --ignore-scripts\n"},
+            "PASS",
+            "a printable emoji is allowed",
+        )
 
         # L-3: package.json and file-wide hidden characters match the README.
         expect_evidence(

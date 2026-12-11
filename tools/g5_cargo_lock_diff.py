@@ -83,7 +83,9 @@ def metadata_map(metadata):
         packages[key] = {
             "license": item.get("license"),
             "source": item.get("source"),
-            "features": [],
+            "features": None,
+            "features_present": False,
+            "resolve_present": False,
         }
     resolve = metadata.get("resolve") or {}
     for node in resolve.get("nodes", []):
@@ -95,8 +97,24 @@ def metadata_map(metadata):
         if "@" not in frag:
             continue
         name, version = frag.rsplit("@", 1)
-        slot = packages.setdefault(name + "@" + version, {"license": None, "source": None, "features": []})
-        slot["features"] = sorted(node.get("features", []))
+        slot = packages.setdefault(
+            name + "@" + version,
+            {
+                "license": None,
+                "source": None,
+                "features": None,
+                "features_present": False,
+                "resolve_present": False,
+            },
+        )
+        slot["resolve_present"] = True
+        raw_features = node.get("features")
+        if isinstance(raw_features, list):
+            slot["features"] = sorted(str(value) for value in raw_features)
+            slot["features_present"] = True
+        else:
+            slot["features"] = None
+            slot["features_present"] = False
     return packages
 
 
@@ -179,9 +197,14 @@ def run(before_path, after_path, metadata_path, advisory_path):
             else:
                 if not info.get("license"):
                     reasons.append("license missing")
-            features = info.get("features", [])
-            if registry and not features:
-                reasons.append("features missing")
+            features = info.get("features")
+            resolve_present = bool(info.get("resolve_present"))
+            features_present = bool(info.get("features_present"))
+            if registry:
+                if not resolve_present:
+                    reasons.append("resolve node missing")
+                elif not features_present:
+                    reasons.append("features missing")
             if reasons:
                 failures += 1
             if pkg["name"] in CRYPTO:
@@ -232,7 +255,10 @@ def _metadata(packages):
                 "id": ident,
             }
         )
-        body["resolve"]["nodes"].append({"id": ident, "features": pkg.get("features", [])})
+        node = {"id": ident}
+        if "features" in pkg:
+            node["features"] = pkg["features"]
+        body["resolve"]["nodes"].append(node)
     return body
 
 
@@ -275,6 +301,84 @@ def self_test():
         a_entry = next(item for item in result["entries"] if item["name"] == "a")
         expect(a_entry["features"] == ["std"], "features preserved")
 
+        empty_meta = _metadata(
+            [
+                {"name": "a", "version": "1.1.0", "license": "MIT", "source": "registry+x", "features": []},
+                {"name": "newcrate", "version": "2.0.0", "license": "Apache-2.0", "source": "registry+x", "features": []},
+                {"name": "local", "version": "0.1.0", "license": "MIT", "source": None, "features": []},
+            ]
+        )
+        empty_p = write("meta-empty-features.json", json.dumps(empty_meta))
+        result, rc = run(before_p, after_p, empty_p, adv_p)
+        expect(rc == 0 and result["status"] == "PASS", "empty features array is valid")
+        expect(next(item for item in result["entries"] if item["name"] == "a")["features"] == [], "empty features recorded")
+
+        missing_features_meta = _metadata(
+            [
+                {"name": "a", "version": "1.1.0", "license": "MIT", "source": "registry+x"},
+                {"name": "newcrate", "version": "2.0.0", "license": "Apache-2.0", "source": "registry+x"},
+                {"name": "local", "version": "0.1.0", "license": "MIT", "source": None, "features": []},
+            ]
+        )
+        missing_features_p = write("meta-missing-features.json", json.dumps(missing_features_meta))
+        result, rc = run(before_p, after_p, missing_features_p, adv_p)
+        expect(
+            rc == 1 and any("features missing" in item["reasons"] for item in result["entries"]),
+            "missing features key fails",
+        )
+
+        no_node_meta = {
+            "packages": [
+                {"name": "a", "version": "1.1.0", "license": "MIT", "source": "registry+x"},
+                {"name": "newcrate", "version": "2.0.0", "license": "Apache-2.0", "source": "registry+x"},
+                {"name": "local", "version": "0.1.0", "license": "MIT", "source": None},
+            ],
+            "resolve": {"nodes": []},
+        }
+        no_node_p = write("meta-no-node.json", json.dumps(no_node_meta))
+        result, rc = run(before_p, after_p, no_node_p, adv_p)
+        expect(
+            rc == 1 and any("resolve node missing" in item["reasons"] for item in result["entries"]),
+            "missing resolve node fails",
+        )
+
+        bad_features_meta = _metadata(
+            [
+                {"name": "a", "version": "1.1.0", "license": "MIT", "source": "registry+x", "features": "std"},
+                {"name": "newcrate", "version": "2.0.0", "license": "Apache-2.0", "source": "registry+x", "features": []},
+                {"name": "local", "version": "0.1.0", "license": "MIT", "source": None, "features": []},
+            ]
+        )
+        bad_features_p = write("meta-bad-features.json", json.dumps(bad_features_meta))
+        result, rc = run(before_p, after_p, bad_features_p, adv_p)
+        expect(
+            rc == 1 and any("features missing" in item["reasons"] for item in result["entries"]),
+            "non-list features fails",
+        )
+
+        cookie_before = write(
+            "cookie-before.lock",
+            _lock([{"name": "cookie", "version": "0.18.4", "source": "registry+x", "checksum": "old"}]),
+        )
+        cookie_after = write(
+            "cookie-after.lock",
+            _lock([{"name": "cookie", "version": "0.18.3", "source": "registry+x", "checksum": "new"}]),
+        )
+        cookie_meta = _metadata(
+            [
+                {
+                    "name": "cookie",
+                    "version": "0.18.3",
+                    "license": "MIT OR Apache-2.0",
+                    "source": "registry+x",
+                    "features": [],
+                }
+            ]
+        )
+        cookie_meta_p = write("cookie-meta.json", json.dumps(cookie_meta))
+        result, rc = run(cookie_before, cookie_after, cookie_meta_p, adv_p)
+        expect(rc == 0 and result["entries"][0]["features"] == [], "cookie empty features passes")
+
         meta_missing = _metadata(
             [
                 {"name": "a", "version": "1.1.0", "license": None, "source": "registry+x", "features": []},
@@ -283,7 +387,7 @@ def self_test():
             ]
         )
         meta_bad = write("meta-bad.json", json.dumps(meta_missing))
-        expect(run(before_p, after_p, meta_bad, adv_p)[1] == 1, "missing license/features fails")
+        expect(run(before_p, after_p, meta_bad, adv_p)[1] == 1, "missing license fails")
 
         meta_license = _metadata(
             [

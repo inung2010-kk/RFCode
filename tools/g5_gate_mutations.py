@@ -254,37 +254,6 @@ MUTATIONS = [
                 forbidden.append(''',
     ),
     (
-        ".github only scanned inside CI dirs",
-        HERE / "g5_npm_lock_check.py",
-        '''            if in_ci_dir:
-                candidates.add(path)''',
-        '''            if in_ci_dir and ".github" in rel_parts:
-                candidates.add(path)''',
-    ),
-    (
-        "shell and mk files not scanned",
-        HERE / "g5_npm_lock_check.py",
-        '''            elif (
-                name == "package.json"
-                or lower in ("makefile", "gnumakefile")
-                or lower.startswith("makefile.")
-                or lower.endswith((".sh", ".bash", ".zsh", ".mk"))
-            ):''',
-        '''            elif (
-                name == "package.json"
-                or lower in ("makefile", "gnumakefile")
-                or lower.startswith("makefile.")
-            ):''',
-    ),
-    (
-        "Dockerfile and justfile not scanned",
-        HERE / "g5_npm_lock_check.py",
-        '''            elif lower.startswith(("dockerfile", "containerfile")) or lower in ("justfile", ".justfile", "jenkinsfile"):
-                candidates.add(path)''',
-        '''            elif False:
-                candidates.add(path)''',
-    ),
-    (
         "package.json scripts not isolated",
         HERE / "g5_npm_lock_check.py",
         '''        if path.name == "package.json":
@@ -361,36 +330,6 @@ MUTATIONS = [
                         reason = "run block is not a direct step key"''',
     ),
     (
-        "if step run block allowed",
-        HERE / "g5_npm_lock_check.py",
-        '''                    elif condition:
-                        reason = "step has an if: condition"
-                    else:
-                        reason = None''',
-        '''                    elif False:
-                        reason = "step has an if: condition"
-                    else:
-                        reason = None''',
-    ),
-    (
-        "if step inline run allowed",
-        HERE / "g5_npm_lock_check.py",
-        '''                        if condition:
-                            forbidden.append(
-                                _finding(
-                                    path,
-                                    root,
-                                    line_number,
-                                    "step has an if: condition",''',
-        '''                        if False:
-                            forbidden.append(
-                                _finding(
-                                    path,
-                                    root,
-                                    line_number,
-                                    "step has an if: condition",''',
-    ),
-    (
         "non-run block content accepted",
         HERE / "g5_npm_lock_check.py",
         '''                    elif NPM_WORD.search(raw) or IGNORE_SCRIPTS_WORD.search(raw):
@@ -431,82 +370,10 @@ MUTATIONS = [
             continue''',
     ),
     (
-        "CR accepted",
-        HERE / "g5_npm_lock_check.py",
-        r'''        if ch == "\r" or ch == "\ufffd":
-            return ch, line, column
-        if ch == "\ufeff" and line == 1 and column == 1:
-            column += 1
-            continue
-        if ch not in (" ", "\t") and (
-            ch.isspace() or unicodedata.category(ch) in ("Cc", "Cf")
-        ):''',
-        r'''        if ch == "\ufffd":
-            return ch, line, column
-        if ch == "\ufeff" and line == 1 and column == 1:
-            column += 1
-            continue
-        if ch not in (" ", "\t", "\r") and (
-            ch.isspace() or unicodedata.category(ch) in ("Cc", "Cf")
-        ):''',
-    ),
-    (
         "case-insensitive npm word removed",
         HERE / "g5_npm_lock_check.py",
         '''NPM_WORD = re.compile(r"(?<![\w-])npm(?![\w-])", re.IGNORECASE)''',
         '''NPM_WORD = re.compile(r"(?<![\w-])npm(?![\w-])")''',
-    ),
-    (
-        "Containerfile not scanned",
-        HERE / "g5_npm_lock_check.py",
-        '''            elif lower.startswith(("dockerfile", "containerfile")) or lower in ("justfile", ".justfile", "jenkinsfile"):''',
-        '''            elif lower.startswith("dockerfile") or lower in ("justfile", ".justfile", "jenkinsfile"):''',
-    ),
-    (
-        "lowercase makefile not scanned",
-        HERE / "g5_npm_lock_check.py",
-        '''                or lower in ("makefile", "gnumakefile")''',
-        '''                or lower in ("gnumakefile",)''',
-    ),
-    (
-        "shebang script not scanned",
-        HERE / "g5_npm_lock_check.py",
-        '''            elif not path.suffix and _has_shebang(path):''',
-        '''            elif False:''',
-    ),
-    (
-        "symlink directory accepted",
-        HERE / "g5_npm_lock_check.py",
-        '''        for name in list(dirnames):
-            path = current / name
-            if path.is_symlink():
-                forbidden.append(_finding(path, root, 1, "symbolic link is not allowed"))
-                dirnames.remove(name)''',
-        '''        for name in list(dirnames):
-            path = current / name
-            if False:
-                forbidden.append(_finding(path, root, 1, "symbolic link is not allowed"))
-                dirnames.remove(name)''',
-    ),
-    (
-        "symlink file accepted",
-        HERE / "g5_npm_lock_check.py",
-        '''        for name in filenames:
-            path = current / name
-            if path.is_symlink():
-                forbidden.append(_finding(path, root, 1, "symbolic link is not allowed"))
-                continue''',
-        '''        for name in filenames:
-            path = current / name
-            if False:
-                forbidden.append(_finding(path, root, 1, "symbolic link is not allowed"))
-                continue''',
-    ),
-    (
-        "Cf characters accepted",
-        HERE / "g5_npm_lock_check.py",
-        '''unicodedata.category(ch) in ("Cc", "Cf")''',
-        '''unicodedata.category(ch) == "Cc"''',
     ),
     (
         "BOM at file start rejected",
@@ -559,6 +426,257 @@ MUTATIONS = [
         '''            if False:
                 key, _key_indent = _yaml_key(raw)
                 if key == "run":''',
+    ),
+    (
+        "empty features rejected",
+        HERE / "g5_cargo_lock_diff.py",
+        '''                elif not features_present:''',
+        '''                elif not features:''',
+    ),
+    (
+        "missing features accepted",
+        HERE / "g5_cargo_lock_diff.py",
+        '''                elif not features_present:''',
+        '''                elif False:''',
+    ),
+    (
+        "missing resolve node accepted",
+        HERE / "g5_cargo_lock_diff.py",
+        '''                if not resolve_present:''',
+        '''                if False:''',
+    ),
+    (
+        "non-list features accepted",
+        HERE / "g5_cargo_lock_diff.py",
+        '''        if isinstance(raw_features, list):''',
+        '''        if True:''',
+    ),
+    (
+        ".github only scanned inside CI dirs",
+        HERE / "g5_npm_lock_check.py",
+        '''    if any(part in CI_DIR_NAMES for part in rel_parts[:-1]):
+        return True''',
+        '''    if False:
+        return True''',
+    ),
+    (
+        "shell and mk files not scanned",
+        HERE / "g5_npm_lock_check.py",
+        '''        or lower.endswith((".sh", ".bash", ".zsh", ".mk", ".ps1", ".fish", ".dockerfile"))''',
+        '''        or lower.endswith((".ps1", ".fish", ".dockerfile"))''',
+    ),
+    (
+        "Dockerfile and justfile not scanned",
+        HERE / "g5_npm_lock_check.py",
+        '''    if lower.startswith(("dockerfile", "containerfile")) or lower in ("justfile", ".justfile", "jenkinsfile"):
+        return True''',
+        '''    if False:
+        return True''',
+    ),
+    (
+        "if step run block allowed",
+        HERE / "g5_npm_lock_check.py",
+        '''                    elif condition:
+                        reason = "step or job has an if: condition"
+                    elif invalid:''',
+        '''                    elif False:
+                        reason = "step or job has an if: condition"
+                    elif invalid:''',
+    ),
+    (
+        "if step inline run allowed",
+        HERE / "g5_npm_lock_check.py",
+        '''                        if condition:
+                            forbidden.append(
+                                _finding(
+                                    path,
+                                    root,
+                                    line_number,
+                                    "step or job has an if: condition",''',
+        '''                        if False:
+                            forbidden.append(
+                                _finding(
+                                    path,
+                                    root,
+                                    line_number,
+                                    "step or job has an if: condition",''',
+    ),
+    (
+        "CR accepted",
+        HERE / "g5_npm_lock_check.py",
+        r'''        if ch == "\r" or ch == "\ufffd":
+            return ch, line, column
+        if ch == "\ufeff" and line == 1 and column == 1:
+            column += 1
+            continue
+        if ch in "\u115f\u1160\u3164\uffa0\u2800\u034f":
+            return ch, line, column
+        if "\ufe00" <= ch <= "\ufe0f" or "\U000e0100" <= ch <= "\U000e01ef":
+            return ch, line, column
+        if ch not in (" ", "\t") and (
+            ch.isspace() or unicodedata.category(ch) in ("Cc", "Cf", "Co", "Cn")
+        ):''',
+        r'''        if ch == "\ufffd":
+            return ch, line, column
+        if ch == "\ufeff" and line == 1 and column == 1:
+            column += 1
+            continue
+        if ch in "\u115f\u1160\u3164\uffa0\u2800\u034f":
+            return ch, line, column
+        if "\ufe00" <= ch <= "\ufe0f" or "\U000e0100" <= ch <= "\U000e01ef":
+            return ch, line, column
+        if ch not in (" ", "\t", "\r") and (
+            ch.isspace() or unicodedata.category(ch) in ("Cc", "Cf", "Co", "Cn")
+        ):''',
+    ),
+    (
+        "Containerfile not scanned",
+        HERE / "g5_npm_lock_check.py",
+        '''    if lower.startswith(("dockerfile", "containerfile")) or lower in ("justfile", ".justfile", "jenkinsfile"):''',
+        '''    if lower.startswith("dockerfile") or lower in ("justfile", ".justfile", "jenkinsfile"):''',
+    ),
+    (
+        "lowercase makefile not scanned",
+        HERE / "g5_npm_lock_check.py",
+        '''        or lower in ("makefile", "gnumakefile", ".pre-commit-config.yaml")''',
+        '''        or lower in ("gnumakefile", ".pre-commit-config.yaml")''',
+    ),
+    (
+        "shebang script not scanned",
+        HERE / "g5_npm_lock_check.py",
+        '''    if not path.suffix and _has_shebang(path):
+        return True''',
+        '''    if False:
+        return True''',
+    ),
+    (
+        "symlink directory accepted",
+        HERE / "g5_npm_lock_check.py",
+        '''            if path.is_symlink():
+                if _candidate_name(path, root) or _symlink_target_has_candidate(path):
+                    forbidden.append(_finding(path, root, 1, "symbolic link reaches a scanned file"))
+                continue''',
+        '''            if False:
+                if _candidate_name(path, root) or _symlink_target_has_candidate(path):
+                    forbidden.append(_finding(path, root, 1, "symbolic link reaches a scanned file"))
+                continue''',
+    ),
+    (
+        "symlink file accepted",
+        HERE / "g5_npm_lock_check.py",
+        '''            if path.is_symlink():
+                if _candidate_name(path, root):
+                    forbidden.append(_finding(path, root, 1, "symbolic link reaches a scanned file"))
+                continue''',
+        '''            if False:
+                if _candidate_name(path, root):
+                    forbidden.append(_finding(path, root, 1, "symbolic link reaches a scanned file"))
+                continue''',
+    ),
+    (
+        "Cf characters accepted",
+        HERE / "g5_npm_lock_check.py",
+        '''unicodedata.category(ch) in ("Cc", "Cf", "Co", "Cn")''',
+        '''unicodedata.category(ch) in ("Cc", "Co", "Cn")''',
+    ),
+    (
+        "same-indent steps rejected",
+        HERE / "g5_npm_lock_check.py",
+        '''        if steps_indent is not None and (
+            indent < steps_indent
+            or (indent == steps_indent and not raw.lstrip().startswith("-"))
+        ):''',
+        '''        if steps_indent is not None and indent <= steps_indent:''',
+    ),
+    (
+        "job if ignored",
+        HERE / "g5_npm_lock_check.py",
+        '''            if key == "if" or EXPLICIT_IF.match(raw):
+                job_if = True''',
+        '''            if False:
+                job_if = True''',
+    ),
+    (
+        "explicit step if ignored",
+        HERE / "g5_npm_lock_check.py",
+        '''        elif EXPLICIT_IF.match(raw):
+            step_if[step] = True''',
+        '''        elif False:
+            step_if[step] = True''',
+    ),
+    (
+        "matrix steps accepted",
+        HERE / "g5_npm_lock_check.py",
+        '''        valid = grand_key == "jobs"''',
+        '''        valid = True''',
+    ),
+    (
+        "step shell ignored",
+        HERE / "g5_npm_lock_check.py",
+        '''            if key == "shell":
+                step_invalid[step] = "step has a shell: override"''',
+        '''            if False:
+                step_invalid[step] = "step has a shell: override"''',
+    ),
+    (
+        "job defaults shell ignored",
+        HERE / "g5_npm_lock_check.py",
+        '''            elif key == "shell" and defaults_run_indent is not None and indent > defaults_run_indent:
+                job_shell = True''',
+        '''            elif False:
+                job_shell = True''',
+    ),
+    (
+        "multiple documents accepted",
+        HERE / "g5_npm_lock_check.py",
+        '''            if starts > 1:
+                return "multiple YAML documents are not allowed"''',
+        '''            if False:
+                return "multiple YAML documents are not allowed"''',
+    ),
+    (
+        "duplicate keys accepted",
+        HERE / "g5_npm_lock_check.py",
+        '''            if key in scopes[-1][1]:
+                return index + 1, key''',
+        '''            if False:
+                return index + 1, key''',
+    ),
+    (
+        "Hangul fillers accepted",
+        HERE / "g5_npm_lock_check.py",
+        r'''        if ch in "\u115f\u1160\u3164\uffa0\u2800\u034f":''',
+        r'''        if False:''',
+    ),
+    (
+        "variation selectors accepted",
+        HERE / "g5_npm_lock_check.py",
+        r'''        if "\ufe00" <= ch <= "\ufe0f" or "\U000e0100" <= ch <= "\U000e01ef":''',
+        r'''        if False:''',
+    ),
+    (
+        "private use accepted",
+        HERE / "g5_npm_lock_check.py",
+        '''unicodedata.category(ch) in ("Cc", "Cf", "Co", "Cn")''',
+        '''unicodedata.category(ch) in ("Cc", "Cf", "Cn")''',
+    ),
+    (
+        "unassigned accepted",
+        HERE / "g5_npm_lock_check.py",
+        '''unicodedata.category(ch) in ("Cc", "Cf", "Co", "Cn")''',
+        '''unicodedata.category(ch) in ("Cc", "Cf", "Co")''',
+    ),
+    (
+        "symlink target not inspected",
+        HERE / "g5_npm_lock_check.py",
+        '''                if _candidate_name(path, root) or _symlink_target_has_candidate(path):''',
+        '''                if _candidate_name(path, root):''',
+    ),
+    (
+        "unrelated symlinks rejected",
+        HERE / "g5_npm_lock_check.py",
+        '''                if _candidate_name(path, root) or _symlink_target_has_candidate(path):''',
+        '''                if True:''',
     ),
 ]
 

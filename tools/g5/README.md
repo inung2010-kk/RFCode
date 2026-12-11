@@ -47,17 +47,27 @@ general YAML parser. Install evidence is an exact-line allowlist:
 - In `.github/**/*.yml` and `.github/**/*.yaml`, evidence is one of:
   - an exact inline `run: npm ci --ignore-scripts` (with an optional `- ` list
     marker) on a direct `run` key of a `steps:` list item, where the next
-    non-empty line is not more indented than the `run` key. Blank and
-    spaces-only lines are skipped; a tab-only line or a deeper comment counts
-    as a continuation and fails; or
+    non-empty line is not more indented than the `run` key. A `steps:` list
+    may place its `- ` items at the same indentation as the `steps:` key or
+    deeper. Blank and spaces-only lines are skipped; a tab-only line or a
+    deeper comment counts as a continuation and fails; or
   - an exact bare `npm ci --ignore-scripts` line inside a block whose header is
     exactly `run: |` (no `|-`, `|2`, `>`, comment, tag or anchor) and whose
     `run` key is a direct key of a `steps:` list item.
 - A `run` key nested inside a step but not direct is `FAIL`, including `run`
   under `env:`, `with:`, `inputs:` or any other mapping, even when the value is
-  a benign command. A `run` outside any `steps:` list is never evidence; a
-  `run: |` block or an npm line there is `FAIL`. A step with a direct `if:` key
-  is also `FAIL`, even when the condition is expected to be true.
+  a benign command. A `run` outside a workflow job's `steps:` list is never
+  evidence; a `run: |` block or an npm line there is `FAIL`. A `steps:` key
+  under `matrix:`, `with:`, `env:` or another non-job mapping is not a steps
+  list and cannot provide evidence.
+- An `if:` condition on the step or on its job is `FAIL`, even when the
+  condition is expected to be true. The explicit key form `? if` is also
+  `FAIL`. A direct `shell:` key on the step, or a job `defaults.run.shell`, is
+  `FAIL`; any non-default shell override invalidates the step's evidence.
+- A file with more than one YAML document, a `...` document end, or a duplicate
+  mapping key is `FAIL`. A single leading `---` is allowed. Duplicate keys are
+  detected per mapping and per sequence item, so the same key name in separate
+  steps is not a duplicate.
 - In a scanned shell file (`*.sh`, `*.bash`, `*.zsh`, `.husky/**`, a shebang
   script with no extension, `.envrc`), `Makefile`, lowercase `makefile`,
   `GNUmakefile`, `Makefile.*`, `*.mk`, `justfile` or a `package.json` `scripts`
@@ -80,10 +90,13 @@ general YAML parser. Install evidence is an exact-line allowlist:
   other non-ASCII whitespace, NUL, ESC, DEL and other control characters
   (except space, tab and LF) fail the whole file. Unicode format characters
   (Cf) such as ZWSP, ZWNJ, ZWJ, RLO/LRO, bidi isolates and soft hyphen also
-  fail the whole file. A UTF-8 BOM is allowed only at the very start of a
-  file; a BOM anywhere else fails. CRLF files fail; save workflows and scripts
-  as LF. The text is never normalized or stripped of these characters before
-  the check.
+  fail the whole file. Hangul fillers U+115F, U+1160, U+3164 and U+FFA0,
+  braille blank U+2800, combining grapheme joiner U+034F, variation selectors
+  U+FE00 to U+FE0F and U+E0100 to U+E01EF, private-use characters (Co) and
+  unassigned characters (Cn) also fail. Printable emoji (So) are allowed. A
+  UTF-8 BOM is allowed only at the very start of a file; a BOM anywhere else
+  fails. CRLF files fail; save workflows and scripts as LF. The text is never
+  normalized or stripped of these characters before the check.
 - The hidden-character rule applies to the whole text of every scanned file,
   including the whole `package.json`, not only its `scripts` values. A
   package.json `description` with an NBSP or U+3000, or a Latin-1 comment read
@@ -100,17 +113,22 @@ general YAML parser. Install evidence is an exact-line allowlist:
   gate by design.
 
 Scanned inputs are every regular file under `.github/**`, `.circleci/**`,
-`.buildkite/**`, `.husky/**` and `.devcontainer/**`; the CI files
+`.buildkite/**`, `.husky/**`, `.devcontainer/**` and `.gitlab/**`; the CI files
 `.gitlab-ci.yml`, `.travis.yml`, `appveyor.yml`, `azure-pipelines.yml`,
 `bitbucket-pipelines.yml`, `.drone.yml`, `.woodpecker.yml`, `.cirrus.yml`,
 `cloudbuild.yaml` and `Jenkinsfile`; `Taskfile*`; every `package.json` outside
-generated directories; every `*.sh`, `*.bash`, `*.zsh`, `*.mk`, `makefile`,
-`GNUmakefile`, `Makefile.*`, `Makefile`, `justfile`, `.bashrc`,
-`.bash_profile`, `.zshrc`, `.zprofile`, `.envrc`, `Dockerfile*`,
-`Containerfile*` and `lefthook*.yml`; and extensionless files whose first two
-bytes are `#!`. Generated directories (`.git`, `node_modules`, `target`,
-`dist`, `build`, `.venv`, `venv`) are not scanned. Symbolic links, whether
-files or directories, are not followed and make the gate `FAIL`. Only the
+generated directories; every `*.sh`, `*.bash`, `*.zsh`, `*.mk`, `*.ps1`,
+`*.fish`, `makefile`, `GNUmakefile`, `Makefile.*`, `Makefile`, `justfile`,
+`.bashrc`, `.bash_profile`, `.zshrc`, `.zprofile`, `.zshenv`, `.profile`,
+`.envrc`, `Dockerfile*`, `*.Dockerfile`, `Containerfile*`, `compose*.yml`,
+`compose*.yaml`, `docker-compose*`, `.pre-commit-config.yaml`, `lefthook*.yml`,
+`lefthook*.yaml`, `lefthook*.json`, `lefthook*.toml`, `.lefthook*.yml`,
+`.lefthook*.yaml`, `.lefthook*.json` and `.lefthook*.toml`; and extensionless
+files whose first two bytes are `#!`. Generated directories (`.git`,
+`node_modules`, `target`, `dist`, `build`, `.venv`, `venv`) are not scanned.
+Symbolic links are not followed. A link fails only when the link itself is a
+scanned file or path, or when a scanned file is reachable through a linked
+folder; unrelated documentation and build links are ignored. Only the
 `.github` YAML, shell, Makefile/justfile and package.json forms above can
 provide positive evidence; other CI files are scan-only and cannot satisfy
 `--require-install-evidence`.
@@ -118,15 +136,17 @@ provide positive evidence; other CI files are scan-only and cannot satisfy
 Documented limits: extensionless files without a `#!` line, and `.sh` or
 package.json files under `build/` or `dist/`, are not scanned; package.json
 fields other than `scripts` are not judged for npm lines (but the whole file
-still gets the hidden-character check); indirect execution (writing an npm
-command to a file and running that file later) is not detected; spelling
-variants (`n''pm`, `n\pm`, `${N}pm`, a YAML double-quoted `"n\x70m"`), a
-backslash continuation on the line before a command, heredoc bodies, `pnpm`,
-`yarn`, `npx` and `node` child processes are not detected. Files are read as
-UTF-8 with replacement, so any U+FFFD in a scanned file fails even without the
-word `npm`. Add `--require-install-evidence` when the release checklist needs a
-matching CI or script line; without it, a missing line is recorded as `MISSING`,
-not silently treated as proof. A lifecycle allowlist outside this protected
+still gets the hidden-character check); duplicate keys inside a flow mapping
+(`{a: 1, a: 2}`) are not detected; `.gitlab-ci.yml` include targets outside
+`.gitlab/**` are not followed; indirect execution (writing an npm command to a
+file and running that file later) is not detected; spelling variants
+(`n''pm`, `n\pm`, `${N}pm`, a YAML double-quoted `"n\x70m"`), a backslash
+continuation on the line before a command, heredoc bodies, `pnpm`, `yarn`,
+`npx` and `node` child processes are not detected. Files are read as UTF-8 with
+replacement, so any U+FFFD in a scanned file fails even without the word `npm`.
+Add `--require-install-evidence` when the release checklist needs a matching CI
+or script line; without it, a missing line is recorded as `MISSING`, not
+silently treated as proof. A lifecycle allowlist outside this protected
 `tools/g5/` directory is always `INCOMPLETE`; so is a missing or mismatched
 `trust.json`.
 
@@ -135,10 +155,12 @@ not silently treated as proof. A lifecycle allowlist outside this protected
 `tools/g5_cargo_lock_diff.py` compares before/after `apps/desktop/Cargo.lock`
 and combines the after side with a
 `cargo metadata --filter-platform aarch64-apple-darwin --locked --offline` JSON.
-Added/changed registry crates must have a checksum, license and resolved
-features. Advisory data is required for a non-empty diff; missing data is
-`INCOMPLETE`. The tool records the crypto-related set separately and never
-calls cargo itself.
+Added/changed registry crates must have a checksum, license, a resolve node
+and a present `features` key. An empty `features` array is valid. A missing
+`features` key, a non-list `features` value, or a missing resolve node is
+`FAIL`; the three cases are reported separately. Advisory data is required for
+a non-empty diff; missing data is `INCOMPLETE`. The tool records the
+crypto-related set separately and never calls cargo itself.
 
 ## G5-PRO-PUBLIC-ZERO v2
 
