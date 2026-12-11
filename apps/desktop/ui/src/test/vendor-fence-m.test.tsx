@@ -1,4 +1,3 @@
-import * as React from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { Markdown } from "../vendor/chatcn/ui/markdown";

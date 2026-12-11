@@ -1,4 +1,3 @@
-import * as React from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render } from "@testing-library/react";
 import { PromptInput } from "../vendor/chatcn/ui/prompt-input";
