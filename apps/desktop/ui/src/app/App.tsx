@@ -55,7 +55,7 @@ function Sidebar({ snapshot, controls, commands }: { snapshot: Snapshot; control
 
 /**
  * Contract v3.1 replaceRequired: no web command can bring this window back. The only way is the
- * native "Recover display" menu item (or Rust's one automatic replacement); nothing is retried here.
+ * native View > "Recover Display" menu item (or Rust's one automatic replacement); nothing is retried here.
  */
 function RecoverScreen() {
   return <main className="grid h-full place-content-center gap-2 text-center" role="alert">

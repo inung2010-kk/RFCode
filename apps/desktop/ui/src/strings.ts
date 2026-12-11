@@ -38,8 +38,8 @@ export const S = {
   displayCatchingUp: "Updates are delayed. RF Code is catching up.", // [new] saturated (PIXEL)
   displayOutOfDate: "The display may be out of date.", // [new] automatic recovery spent (PIXEL)
   refreshDisplay: "Refresh display", // [new] one rf_ui_resync (PIXEL)
-  recoverTitle: "This window needs to be recovered.", // [new] replaceRequired (PIXEL)
-  recoverHint: "Choose Recover display in the menu bar.", // [new] native menu item "Recover display", contract v3.1 M2 (PIXEL)
+  recoverTitle: "This window stopped updating.", // [new] replaceRequired (PIXEL-reviewed)
+  recoverHint: "Choose Recover Display from the View menu. Your conversations are not affected.", // [new] native View menu item "Recover Display", contract v3.1 M2 (PIXEL-reviewed)
 } as const;
 
 /** "Edit · N files changed +a −d"; counts appear only when Rust sent them. */

@@ -49,7 +49,7 @@ describe("UI source policy", () => {
     // Contract v3.1 channel states; [new], PIXEL review pending.
     expect([S.displayCatchingUp, S.displayOutOfDate, S.refreshDisplay, S.recoverTitle, S.recoverHint]).toEqual([
       "Updates are delayed. RF Code is catching up.", "The display may be out of date.", "Refresh display",
-      "This window needs to be recovered.", "Choose Recover display in the menu bar."]);
+      "This window stopped updating.", "Choose Recover Display from the View menu. Your conversations are not affected."]);
   });
   it("vite config keeps source maps off and one public @rf/pro alias", () => {
     const config = readFileSync(join(root, "vite.config.ts"), "utf8");
