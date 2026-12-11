@@ -847,6 +847,14 @@ MUTATIONS = [
         '''    if False:''',
     ),
     (
+        "unclosed quoted scalar check removed",
+        HERE / "g5_npm_lock_check.py",
+        '''            quote_line = _yaml_multiline_quote_line(text.split("\\n"))
+            if quote_line is not None:''',
+        '''            quote_line = None
+            if quote_line is not None:''',
+    ),
+    (
         "flow mid-key quote hides the flow start",
         HERE / "g5_npm_lock_check.py",
         '''    index = 0

@@ -679,6 +679,117 @@ def _yaml_quoted_key_problem(lines):
     return None, None
 
 
+def _quoted_token_end(text, start):
+    """Return the index just past a quoted token, or None when it is unclosed."""
+    quote = text[start]
+    index = start + 1
+    length = len(text)
+    if quote == '"':
+        while index < length:
+            if text[index] == "\\":
+                index += 2
+                continue
+            if text[index] == '"':
+                return index + 1
+            index += 1
+        return None
+    while index < length:
+        if text[index] == "'":
+            if index + 1 < length and text[index + 1] == "'":
+                index += 2
+                continue
+            return index + 1
+        index += 1
+    return None
+
+
+def _line_has_open_quote(raw):
+    """True when a quoted scalar starts on this line and stays open at EOL.
+
+    A quote only starts a scalar at a token position: the first character
+    after indentation and list markers, after a mapping colon, or after a flow
+    indicator. A quote inside a plain scalar (``run: echo "hi``) or a comment
+    is ordinary text and does not start a scalar.
+    """
+    text = raw.rstrip()
+    length = len(text)
+    index = 0
+    while index < length and text[index] in " \t":
+        index += 1
+    flow_depth = 0
+    token_start = True
+    while index < length:
+        ch = text[index]
+        if token_start:
+            if ch == "#":
+                return False
+            if ch in "\"'":
+                end = _quoted_token_end(text, index)
+                if end is None:
+                    return True
+                index = end
+                token_start = False
+                continue
+            if ch in "[{":
+                flow_depth += 1
+                index += 1
+                token_start = True
+                continue
+            if ch in "]}":
+                flow_depth = max(0, flow_depth - 1)
+                index += 1
+                token_start = True
+                continue
+            if ch == "," and flow_depth:
+                index += 1
+                token_start = True
+                continue
+            if ch == "-" and (index + 1 >= length or text[index + 1] in " \t"):
+                index += 1
+                while index < length and text[index] in " \t":
+                    index += 1
+                token_start = True
+                continue
+            if ch == ":" and (index + 1 >= length or text[index + 1] in " \t"):
+                index += 1
+                while index < length and text[index] in " \t":
+                    index += 1
+                token_start = True
+                continue
+            token_start = False
+            index += 1
+            continue
+        if ch == "#" and (index == 0 or text[index - 1] in " \t"):
+            return False
+        if ch == ":" and (index + 1 >= length or text[index + 1] in " \t"):
+            index += 1
+            while index < length and text[index] in " \t":
+                index += 1
+            token_start = True
+            continue
+        if flow_depth and ch in ",]}":
+            token_start = True
+            continue
+        index += 1
+    return False
+
+
+def _yaml_multiline_quote_line(lines):
+    """Return the 1-based line where a quoted scalar stays open past EOL.
+
+    A multi-line quoted scalar can hide a real mapping key behind a fake block
+    scalar header. The gate bans it instead of tracking quote context through
+    every later rule. Block scalar content is plain text and is skipped.
+    """
+    content = _yaml_block_content(lines)
+    for index, raw in enumerate(lines):
+        if content[index]:
+            continue
+        if _line_has_open_quote(raw):
+            return index + 1
+    return None
+
+
 def _flow_value_start(raw):
     """True when a YAML line's value starts with a flow collection token.
 
@@ -1081,6 +1192,8 @@ def _install_evidence(repo_root):
     finding. A step or defaults.run.shell value other than exactly ``bash`` is
     a finding. jobs must be a top-level workflow mapping; runs is accepted only
     in action.yml/action.yaml. Any explicit YAML key (``? key``) is a finding.
+    A quoted scalar that does not close on the same line is a finding; it can
+    hide a real key behind a fake block header.
     A flow collection anywhere inside a jobs.*.steps or runs.steps subtree, or
     a flow value of jobs/steps/runs or a job name under jobs, is a finding.
     YAML anchors, aliases and tags fail the whole file, as do CR, non-ASCII
@@ -1493,6 +1606,18 @@ def _install_evidence(repo_root):
             if quoted_line is not None:
                 forbidden.append(
                     _finding(path, root, quoted_line, quoted_reason, text.split("\n")[quoted_line - 1])
+                )
+                continue
+            quote_line = _yaml_multiline_quote_line(text.split("\n"))
+            if quote_line is not None:
+                forbidden.append(
+                    _finding(
+                        path,
+                        root,
+                        quote_line,
+                        "quoted YAML scalar does not close on the same line",
+                        text.split("\n")[quote_line - 1],
+                    )
                 )
                 continue
             flow_key_line = _yaml_flow_key_problem(text.split("\n"))
@@ -2619,6 +2744,111 @@ def self_test():
         expect(
             _yaml_meta_character("run: |\n  echo ok\nx: &a 1\n") == ("&", 3, 4),
             "an anchor after a block scalar is still a finding",
+        )
+
+        # M-1 r17: a quoted scalar that stays open past the line can hide a
+        # real mapping key behind a fake block header. GUARD t25 B1-B3 and
+        # t26 A2.
+        multiline_quote_cases = (
+            (
+                "B1 double-quoted fake header hides if",
+                "jobs:\n  b:\n    runs-on: x\n    steps:\n      - run: npm ci --ignore-scripts\n        name: \"x\n     a: |\n        \"\n        if: false\n",
+            ),
+            (
+                "B2 single-quoted fake header hides if",
+                "jobs:\n  b:\n    runs-on: x\n    steps:\n      - run: npm ci --ignore-scripts\n        name: 'x\n     a: |\n        '\n        if: false\n",
+            ),
+            (
+                "B3 double-quoted fake header hides shell",
+                "jobs:\n  b:\n    runs-on: x\n    steps:\n      - run: npm ci --ignore-scripts\n        name: \"x\n     a: >\n        \"\n        shell: python\n",
+            ),
+            (
+                "A2 tag in fake zone",
+                "jobs:\n  b:\n    runs-on: x\n    steps:\n      - run: npm ci --ignore-scripts\n        name: \"x\n     a: |\n        \"\n        if: !!bool false\n",
+            ),
+        )
+        for label, content in multiline_quote_cases:
+            found = evidence_fixture({".github/workflows/ci.yml": content})
+            expect(
+                found["status"] == "FAIL"
+                and not found["evidence"]
+                and any("quoted YAML scalar" in item["reason"] for item in found["forbidden"]),
+                "multi-line quoted scalar fails: " + label,
+            )
+        same_line_quotes = (
+            (
+                "double-quoted escaped quote",
+                'jobs:\n  b:\n    steps:\n      - name: "a\\"b"\n        run: npm ci --ignore-scripts\n',
+            ),
+            (
+                "single-quoted escaped quote",
+                "jobs:\n  b:\n    steps:\n      - name: 'it''s'\n        run: npm ci --ignore-scripts\n",
+            ),
+            (
+                "quote inside a plain scalar",
+                'jobs:\n  b:\n    steps:\n      - run: echo "hello\n      - run: npm ci --ignore-scripts\n',
+            ),
+            (
+                "quote at the start of block content",
+                'jobs:\n  b:\n    steps:\n      - run: |\n          "hello\n      - run: npm ci --ignore-scripts\n',
+            ),
+            (
+                "quote inside an expression",
+                "jobs:\n  b:\n    steps:\n      - run: npm ci --ignore-scripts\n      - run: echo ${{ github.event_name == 'push' }}\n",
+            ),
+        )
+        for label, content in same_line_quotes:
+            expect_evidence(
+                {".github/workflows/ci.yml": content},
+                "PASS",
+                "same-line quote passes: " + label,
+            )
+        for raw, expected in (
+            ('name: "x', True),
+            ("name: 'x", True),
+            ('run: echo "x', False),
+            ('run: "a\\"b"', False),
+            ("name: 'it''s'", False),
+            ('if: ${{ x == "a" }}', False),
+            ('# "x', False),
+        ):
+            expect(
+                _line_has_open_quote(raw) is expected,
+                "single-line quote scan: " + raw,
+            )
+
+        # L-2 r17: the documented normal Node CI example must stay valid.
+        normal_node_ci = (
+            "name: CI\n\n"
+            "on:\n  push:\n    branches: [main]\n  pull_request:\n    branches: [main]\n\n"
+            "permissions:\n  contents: read\n\n"
+            "concurrency:\n  group: ci-${{ github.ref }}\n  cancel-in-progress: true\n\n"
+            "jobs:\n  test:\n"
+            "    name: Test (Node ${{ matrix.node }}, ${{ matrix.os }})\n"
+            "    runs-on: ${{ matrix.os }}\n"
+            "    timeout-minutes: 15\n"
+            "    strategy:\n      fail-fast: false\n      matrix:\n"
+            "        os: [ubuntu-latest, macos-latest]\n        node: [18, 20, 22]\n"
+            "        include:\n          - os: ubuntu-latest\n            node: 20\n            coverage: true\n"
+            "    env:\n      CI: true\n      NODE_OPTIONS: --max-old-space-size=4096\n"
+            "    steps:\n"
+            "      - name: Checkout\n        uses: actions/checkout@v4\n\n"
+            "      - name: Setup Node\n        uses: actions/setup-node@v4\n"
+            "        with:\n          node-version: ${{ matrix.node }}\n          cache: npm\n\n"
+            "      - name: Install\n        run: npm ci --ignore-scripts\n\n"
+            "      - name: Lint\n        run: node --run lint\n\n"
+            "      - name: Test\n        run: |\n          node --run test\n"
+            "          if [ -f coverage/lcov.info ] && [ \"${{ matrix.coverage }}\" = \"true\" ]; then\n"
+            "            echo \"coverage ok\"\n          fi\n\n"
+            "      - name: Build\n        run: |\n          node --run build && ls dist/*.js\n\n"
+            "      - name: Upload coverage\n        if: ${{ matrix.coverage }}\n"
+            "        uses: actions/upload-artifact@v4\n"
+            "        with:\n          name: coverage\n          path: coverage/\n          retention-days: 7\n"
+        )
+        expect_evidence(
+            {".github/workflows/ci.yml": normal_node_ci},
+            "PASS",
+            "the normal Node CI example passes",
         )
         expect_evidence(
             {

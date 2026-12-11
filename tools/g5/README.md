@@ -205,6 +205,87 @@ silently treated as proof. A lifecycle allowlist outside this protected
 `tools/g5/` directory is always `INCOMPLETE`; so is a missing or mismatched
 `trust.json`.
 
+## Normal Node CI example
+
+The install-evidence gate deliberately fails on every npm line except the
+exact install line and the exact `cache: npm` key. This is a policy, not a
+parser limitation: a normal Node workflow must write other package scripts as
+`node --run <script>`, `npx`, or a separate script file. The workflow below is
+the supported shape and is kept as a PASS self-test case.
+
+```yaml
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Test (Node ${{ matrix.node }}, ${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        node: [18, 20, 22]
+        include:
+          - os: ubuntu-latest
+            node: 20
+            coverage: true
+    env:
+      CI: true
+      NODE_OPTIONS: --max-old-space-size=4096
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+
+      - name: Install
+        run: npm ci --ignore-scripts
+
+      - name: Lint
+        run: node --run lint
+
+      - name: Test
+        run: |
+          node --run test
+          if [ -f coverage/lcov.info ] && [ "${{ matrix.coverage }}" = "true" ]; then
+            echo "coverage ok"
+          fi
+
+      - name: Build
+        run: |
+          node --run build && ls dist/*.js
+
+      - name: Upload coverage
+        if: ${{ matrix.coverage }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage
+          path: coverage/
+          retention-days: 7
+```
+
+A one-line flow `with: { k: v }` is not part of this shape: write `with:` and
+an indented block mapping. A quoted scalar must close on its own line; use a
+`run: |` block for multi-line shell text.
+
 ## desktop Cargo.lock gate
 
 `tools/g5_cargo_lock_diff.py` compares before/after `apps/desktop/Cargo.lock`
