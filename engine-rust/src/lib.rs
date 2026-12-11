@@ -17,6 +17,7 @@ pub mod sse;
 #[cfg(feature = "test-provider")]
 pub mod test_provider;
 pub mod tools;
+pub mod workspace;
 
 /// Exit codes the app relies on (§2.4): 0 = stdin EOF or the app closed our stdout, 2 = broken peer.
 pub const EXIT_OK: i32 = 0;

@@ -10,6 +10,7 @@ build = "build.rs"
 
 [dependencies]
 getrandom = "0.3"
+rf-path-policy = { path = "../crates/rf-path-policy" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1.0.157"
 sha2 = { version = "0.10", default-features = false }

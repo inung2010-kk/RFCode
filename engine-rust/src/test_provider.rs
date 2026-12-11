@@ -34,6 +34,7 @@ impl Model for TestModel {
             "[g2:permission]" => Scenario::Permission,
             "[g2:slow]" => Scenario::Slow,
             "[g2:load]" => Scenario::Load,
+            "[g4b:simulation]" => Scenario::G4b,
             _ => return Box::pin(async { Err(OpenError::InvalidParams) }),
         };
         Box::pin(async move {
@@ -59,6 +60,7 @@ enum Scenario {
     Permission,
     Slow,
     Load,
+    G4b,
 }
 
 impl Scenario {
@@ -69,6 +71,16 @@ impl Scenario {
                 sse([
                     text("Preparing simulated tool."),
                     tool_call("g2_demo_1", "write_file", r#"{"path":"/tmp/rf-g2-simulation.txt"}"#),
+                    finish("tool_calls"),
+                    done(),
+                ]),
+                16 * 1024,
+                None,
+            ),
+            Self::G4b => (
+                sse([
+                    text("Preparing simulated write."),
+                    tool_call("g4b_demo_1", "write_file", r#"{"path":"g4b-simulation.txt"}"#),
                     finish("tool_calls"),
                     done(),
                 ]),

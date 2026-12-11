@@ -35,8 +35,10 @@ fn main() {
     // G2-E adds the one-session guard and session/new; no provider is opened by session creation.
     let connections = Connections::new(Box::new(Unwired), default_store());
     let sessions = rf_engine::session::Sessions::new();
-    register_with_sessions(&mut engine, &connections, sessions.clone());
-    rf_engine::session::register(&mut engine, sessions);
+    let workspace = rf_engine::workspace::WorkspaceState::new();
+    register_with_sessions(&mut engine, &connections, sessions.clone(), Some(workspace.clone()));
+    rf_engine::session::register(&mut engine, sessions.clone());
+    rf_engine::workspace::register(&mut engine, workspace, sessions);
     let input = tokio::io::BufReader::with_capacity(64 * 1024, tokio::io::stdin());
     let code = rt.block_on(engine.serve(input, tokio::io::stdout()));
     // Exit without dropping the runtime: a blocking stdin read may still be parked on its thread.

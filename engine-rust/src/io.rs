@@ -52,6 +52,10 @@ pub enum HandlerError {
     SessionLimit,
     /// G4-A: a well-formed session id that the process does not hold.
     SessionNotFound,
+    /// G4-B: a path-policy refusal, carried as `error.data.code`.
+    Path(&'static str),
+    /// G4-B: root IO/identity/local-filesystem failure (-32603 + workspace_unavailable).
+    WorkspaceUnavailable,
 }
 
 impl HandlerError {
@@ -62,6 +66,8 @@ impl HandlerError {
             Self::ServerBusy => SERVER_BUSY,
             Self::SessionLimit => SESSION_LIMIT,
             Self::SessionNotFound => INVALID_PARAMS,
+            Self::Path(_) => INVALID_PARAMS,
+            Self::WorkspaceUnavailable => INTERNAL_ERROR,
         }
     }
 
@@ -72,6 +78,8 @@ impl HandlerError {
             Self::ServerBusy => "Server busy",
             Self::SessionLimit => "Session limit reached",
             Self::SessionNotFound => "Invalid params",
+            Self::Path(_) => "Invalid params",
+            Self::WorkspaceUnavailable => "Internal error",
         }
     }
 
@@ -80,6 +88,8 @@ impl HandlerError {
         match self {
             Self::SessionLimit => Some("session_limit"),
             Self::SessionNotFound => Some("session_not_found"),
+            Self::Path(code) => Some(code),
+            Self::WorkspaceUnavailable => Some("workspace_unavailable"),
             _ => None,
         }
     }
@@ -144,6 +154,11 @@ impl Ctx {
     /// G4-A: close drops only this session's pending approval.
     pub(crate) fn cancel_session_permissions(&self, session: &str) {
         self.permissions.cancel_session(session);
+    }
+
+    /// G4-B: a root change cancels every pending approval in this engine.
+    pub(crate) fn cancel_all_permissions(&self) {
+        self.permissions.cancel_all();
     }
 
     /// Send one `session/request_permission` and wait for its JSON-RPC response. The reader keeps

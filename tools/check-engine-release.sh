@@ -67,7 +67,8 @@ if cargo build --locked --offline --release --features test-provider --bin rf-en
 fi
 
 # 5. No synthetic scenario, model or success text is in the release binary.
-for needle in '[g2:permission]' 'g2-synthetic' 'Simulated tool (no execution)' \
+for needle in '[g2:permission]' '[g4b:simulation]' 'g2-synthetic' 'g4b-simulation.txt' \
+    'Simulated tool (no execution)' 'Simulated write (no file changes)' \
     'Simulated approval accepted; no tool executed.'; do
     if strings -a "$BIN" | grep -Fq "$needle"; then
         fail "release binary contains $needle"

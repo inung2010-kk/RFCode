@@ -80,6 +80,10 @@ fn selection_rejects_forbidden_home_temp_and_protected_components() {
         validate_selection(&library, &fx.home).unwrap_err(),
         PathError::Forbidden
     );
+    // `/home/Library2` is a sibling, not `Library`: a string prefix check would wrongly reject it.
+    let library2 = fx.home.join("Library2");
+    fs::create_dir_all(&library2).unwrap();
+    assert!(validate_selection(&library2, &fx.home).is_ok());
 
     let git = fx.home.join("Projects/.git");
     fs::create_dir_all(&git).unwrap();
@@ -302,6 +306,19 @@ fn branch_reads_only_a_plain_bounded_head() {
     write(&git_link.join("HEAD"), b"ref: refs/heads/main\n");
     symlink(&git_link, fx.root.join(".git")).unwrap();
     assert_eq!(root.branch().unwrap(), None);
+}
+
+#[test]
+fn a_root_without_search_permission_is_unavailable() {
+    use std::os::unix::fs::PermissionsExt;
+    let fx = Fixture::new("permission");
+    let original = fs::metadata(&fx.root).unwrap().permissions();
+    let mut denied = original.clone();
+    denied.set_mode(0o000);
+    fs::set_permissions(&fx.root, denied).unwrap();
+    let result = validate_selection(&fx.root, &fx.home);
+    fs::set_permissions(&fx.root, original).unwrap();
+    assert_eq!(result.unwrap_err(), PathError::Unavailable);
 }
 
 #[test]

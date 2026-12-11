@@ -7,6 +7,7 @@
 use crate::io::{AsyncHandler, Engine};
 use crate::prompt::{handler_from, Model, OpenError, Opening, Pick};
 use crate::session::Sessions;
+use crate::workspace::WorkspaceState;
 use serde_json::{json, Map, Value};
 use std::{cell::Cell, cell::RefCell, path::PathBuf, rc::Rc};
 
@@ -445,16 +446,26 @@ pub const CHATGPT_METHODS: [&str; 6] = [
 /// Registers `session/prompt` (its model comes from `picker`, so every turn goes through `open_kind`) and
 /// the connection methods. `_rf/connection` goes out when a request changed the Status.
 pub fn register(engine: &mut Engine, c: &Rc<Connections>) {
-    register_inner(engine, c, None);
+    register_inner(engine, c, None, None);
 }
 
-/// G2 production entry: the same registration, with the one-session guard on prompt.
-pub fn register_with_sessions(engine: &mut Engine, c: &Rc<Connections>, sessions: Rc<Sessions>) {
-    register_inner(engine, c, Some(sessions));
+/// G2-G4 production entry: the session guard and the G4-B workspace binding for prompt.
+pub fn register_with_sessions(
+    engine: &mut Engine,
+    c: &Rc<Connections>,
+    sessions: Rc<Sessions>,
+    workspace: Option<Rc<WorkspaceState>>,
+) {
+    register_inner(engine, c, Some(sessions), workspace);
 }
 
-fn register_inner(engine: &mut Engine, c: &Rc<Connections>, sessions: Option<Rc<Sessions>>) {
-    engine.register("session/prompt", handler_from(c.picker(), sessions));
+fn register_inner(
+    engine: &mut Engine,
+    c: &Rc<Connections>,
+    sessions: Option<Rc<Sessions>>,
+    workspace: Option<Rc<WorkspaceState>>,
+) {
+    engine.register("session/prompt", handler_from(c.picker(), sessions, workspace));
     let h = |f: fn(&Connections, Option<Value>) -> (Value, bool)| -> AsyncHandler {
         let c = c.clone();
         Rc::new(move |p, ctx| {

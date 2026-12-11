@@ -11,6 +11,9 @@ use crate::provider::{Delta, Stream, StreamError};
 use crate::session::Sessions;
 #[cfg(feature = "test-provider")]
 use crate::session::TurnGuard;
+#[cfg(feature = "test-provider")]
+use crate::workspace::identity_json;
+use crate::workspace::WorkspaceState;
 use serde_json::{json, Value};
 use std::{future::Future, pin::Pin, rc::Rc};
 use tokio::io::{AsyncRead, AsyncReadExt};
@@ -49,17 +52,23 @@ pub(crate) type Pick = Rc<dyn Fn() -> Result<Rc<dyn Model>, &'static str>>;
 
 /// The `session/prompt` handler. `sessions` is `Some` in the production/test engine; existing
 /// connection unit tests pass `None` and keep their old no-session behaviour.
-pub(crate) fn handler_from(pick: Pick, sessions: Option<Rc<Sessions>>) -> AsyncHandler {
+pub(crate) fn handler_from(
+    pick: Pick,
+    sessions: Option<Rc<Sessions>>,
+    workspace: Option<Rc<WorkspaceState>>,
+) -> AsyncHandler {
     Rc::new(move |params, ctx| {
         let pick = pick.clone();
         let sessions = sessions.clone();
-        Box::pin(async move { run(pick, sessions, params, ctx).await })
+        let workspace = workspace.clone();
+        Box::pin(async move { run(pick, sessions, workspace, params, ctx).await })
     })
 }
 
 async fn run(
     pick: Pick,
     sessions: Option<Rc<Sessions>>,
+    workspace: Option<Rc<WorkspaceState>>,
     params: Option<Value>,
     mut ctx: Ctx,
 ) -> Result<Value, HandlerError> {
@@ -84,6 +93,10 @@ async fn run(
     }
     #[cfg(feature = "test-provider")]
     let turn = guard.as_ref().map_or(0, |guard| guard.turn());
+    #[cfg(feature = "test-provider")]
+    let g4b = text == "[g4b:simulation]";
+    #[cfg(not(feature = "test-provider"))]
+    let _ = &workspace;
     let session_value = Value::String(session.clone());
     let model = match pick() {
         Ok(m) => m,
@@ -153,7 +166,16 @@ async fn run(
             if tools.seen {
                 #[cfg(feature = "test-provider")]
                 {
-                    return finish_tools(&ctx, &session, turn, session_value, tools, stop, guard.as_ref()).await;
+                    let turn_ctx = ToolTurn {
+                        session: &session,
+                        turn,
+                        session_value,
+                        stop,
+                        guard: guard.as_ref(),
+                        workspace: workspace.as_deref(),
+                        g4b,
+                    };
+                    return finish_tools(&ctx, tools, &turn_ctx).await;
                 }
                 #[cfg(not(feature = "test-provider"))]
                 {
@@ -170,48 +192,89 @@ async fn run(
 /// A complete tool call must end with `tool_calls` and a normal stream end. Only one call is
 /// accepted; it is a simulation and never reaches any executor.
 #[cfg(feature = "test-provider")]
-async fn finish_tools(
-    ctx: &Ctx,
-    session: &str,
+struct ToolTurn<'a> {
+    session: &'a str,
     turn: u64,
     session_value: Value,
-    mut tools: ToolCalls,
-    stop: &str,
-    guard: Option<&TurnGuard>,
-) -> Result<Value, HandlerError> {
-    if !tools.tool_finish || stop != "end_turn" {
-        return tool_failure(ctx, session_value, "tool_execution_unavailable").await;
+    stop: &'a str,
+    guard: Option<&'a TurnGuard>,
+    workspace: Option<&'a WorkspaceState>,
+    g4b: bool,
+}
+
+/// A complete tool call must end with `tool_calls` and a normal stream end. Only one call is
+/// accepted; it is a simulation and never reaches any executor.
+#[cfg(feature = "test-provider")]
+async fn finish_tools(ctx: &Ctx, mut tools: ToolCalls, turn: &ToolTurn<'_>) -> Result<Value, HandlerError> {
+    if !tools.tool_finish || turn.stop != "end_turn" {
+        return tool_failure(ctx, turn.session_value.clone(), "tool_execution_unavailable").await;
     }
     let Some(call) = tools.one_complete() else {
-        return tool_failure(ctx, session_value, "tool_execution_unavailable").await;
+        return tool_failure(ctx, turn.session_value.clone(), "tool_execution_unavailable").await;
     };
     let Some(call_id) = call.id.filter(|id| !id.is_empty()) else {
-        return tool_failure(ctx, session_value, "tool_execution_unavailable").await;
+        return tool_failure(ctx, turn.session_value.clone(), "tool_execution_unavailable").await;
     };
     if !call.name.as_deref().is_some_and(|name| !name.is_empty()) {
-        return tool_failure(ctx, session_value, "tool_execution_unavailable").await;
+        return tool_failure(ctx, turn.session_value.clone(), "tool_execution_unavailable").await;
     }
     // Reject duplicate JSON keys after unescaping as well as shape/size problems (ARCH §3.1).
     let Ok(args) = crate::jsonrpc::parse_strict_value(&call.args) else {
-        return tool_failure(ctx, session_value, "tool_execution_unavailable").await;
+        return tool_failure(ctx, turn.session_value.clone(), "tool_execution_unavailable").await;
     };
     if !args.is_object()
         || call.args.len() > MAX_SYNTHETIC_ARGS_BYTES
         || args.to_string().len() > MAX_SYNTHETIC_ARGS_BYTES
     {
-        return tool_failure(ctx, session_value, "tool_execution_unavailable").await;
+        return tool_failure(ctx, turn.session_value.clone(), "tool_execution_unavailable").await;
     }
-    let params = permission::request_params(session, &call_id, &args);
-    if let Some(guard) = guard {
+    let (target, title, hash, binding) = if turn.g4b {
+        let Some(workspace) = turn.workspace else {
+            return tool_failure(ctx, turn.session_value.clone(), "workspace_not_bound").await;
+        };
+        if !args.as_object().is_some_and(|object| {
+            object.len() == 1 && object.get("path").and_then(Value::as_str) == Some("g4b-simulation.txt")
+        }) {
+            return tool_failure(ctx, turn.session_value.clone(), "path_invalid").await;
+        }
+        let preview = match workspace.preview("g4b-simulation.txt") {
+            Ok(preview) => preview,
+            Err(error) => return tool_failure(ctx, turn.session_value.clone(), error.code()).await,
+        };
+        let Some(target) = preview.path().to_str().map(str::to_owned) else {
+            return tool_failure(ctx, turn.session_value.clone(), "path_invalid").await;
+        };
+        let leaf = preview.leaf_identity().map(identity_json).unwrap_or(Value::Null);
+        let binding = json!({
+            "args": &args,
+            "root": identity_json(preview.root_identity()),
+            "target": "g4b-simulation.txt",
+            "leaf": leaf,
+        });
+        (target, "Simulated write (no file changes)", permission::digest_hex(&binding), Some((preview, workspace)))
+    } else {
+        ("simulation-only".to_owned(), "Simulated tool (no execution)", permission::digest_hex(&args), None)
+    };
+    let params = permission::request_params_at(turn.session, &call_id, &target, title, hash);
+    if let Some(guard) = turn.guard {
         guard.awaiting_permission();
     }
-    let decision = ctx.request_permission(session, turn, &call_id, &params).await;
-    if let Some(guard) = guard {
+    let decision = ctx.request_permission(turn.session, turn.turn, &call_id, &params).await;
+    if let Some(guard) = turn.guard {
         guard.running();
     }
     match decision {
         PermissionDecision::Allowed => {
-            let update = json!({"sessionId": session, "update": {
+            if let Some((first, workspace)) = binding {
+                let again = match workspace.preview("g4b-simulation.txt") {
+                    Ok(preview) => preview,
+                    Err(error) => return tool_failure(ctx, turn.session_value.clone(), error.code()).await,
+                };
+                if again != first {
+                    return tool_failure(ctx, turn.session_value.clone(), "path_race").await;
+                }
+            }
+            let update = json!({"sessionId": turn.session, "update": {
                 "sessionUpdate": "agent_message_chunk",
                 "content": {"type": "text", "text": SIMULATED_TEXT}
             }});
@@ -223,16 +286,18 @@ async fn finish_tools(
         PermissionDecision::Denied => Ok(json!({"stopReason": "refusal"})),
         PermissionDecision::Cancelled => Ok(cancelled()),
         PermissionDecision::Timeout => {
-            let _ = ctx.notify("_rf/error", &json!({"sessionId": session, "code": "permission_timeout"})).await;
+            let _ = ctx.notify("_rf/error", &json!({"sessionId": turn.session, "code": "permission_timeout"})).await;
             Ok(json!({"stopReason": "refusal"}))
         }
         PermissionDecision::Invalid => {
-            let _ =
-                ctx.notify("_rf/error", &json!({"sessionId": session, "code": "permission_invalid_response"})).await;
+            let _ = ctx
+                .notify("_rf/error", &json!({"sessionId": turn.session, "code": "permission_invalid_response"}))
+                .await;
             Err(HandlerError::Internal)
         }
         PermissionDecision::Unavailable => {
-            let _ = ctx.notify("_rf/error", &json!({"sessionId": session, "code": "permission_unavailable"})).await;
+            let _ =
+                ctx.notify("_rf/error", &json!({"sessionId": turn.session, "code": "permission_unavailable"})).await;
             Err(HandlerError::Internal)
         }
     }

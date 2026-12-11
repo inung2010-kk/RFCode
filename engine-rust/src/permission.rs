@@ -240,14 +240,14 @@ pub fn digest_hex(value: &Value) -> String {
 /// The fixed request params for one synthetic call. Debug/test builds only (G2E-L2): release
 /// must not carry the synthetic wording even if LTO settings change.
 #[cfg(any(test, feature = "test-provider"))]
-pub fn request_params(session: &str, call_id: &str, args: &Value) -> Value {
+pub fn request_params_at(session: &str, call_id: &str, target: &str, title: &str, hash: String) -> Value {
     json!({
         "sessionId": session,
         "toolCall": {
             "toolCallId": call_id,
-            "title": "Simulated tool (no execution)",
-            "target": "simulation-only",
-            "contentHash": digest_hex(args),
+            "title": title,
+            "target": target,
+            "contentHash": hash,
             "status": "pending"
         },
         "options": [
@@ -255,6 +255,12 @@ pub fn request_params(session: &str, call_id: &str, args: &Value) -> Value {
             {"optionId": "reject-once", "name": "Deny", "kind": "reject_once"}
         ]
     })
+}
+
+/// The G2-E simulation card (target `simulation-only`, hash over the synthetic args).
+#[cfg(any(test, feature = "test-provider"))]
+pub fn request_params(session: &str, call_id: &str, args: &Value) -> Value {
+    request_params_at(session, call_id, "simulation-only", "Simulated tool (no execution)", digest_hex(args))
 }
 
 /// The option ids/kind pairs the prompt offers to the app.

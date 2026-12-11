@@ -31,8 +31,10 @@ fn main() {
 
     let mut engine = rf_engine::io::Engine::new(env!("CARGO_PKG_VERSION"), Default::default(), diag);
     let sessions = Sessions::new();
-    register_with_sessions(&mut engine, &connections, sessions.clone());
-    rf_engine::session::register(&mut engine, sessions);
+    let workspace = rf_engine::workspace::WorkspaceState::new();
+    register_with_sessions(&mut engine, &connections, sessions.clone(), Some(workspace.clone()));
+    rf_engine::session::register(&mut engine, sessions.clone());
+    rf_engine::workspace::register(&mut engine, workspace, sessions);
 
     let input = tokio::io::BufReader::with_capacity(64 * 1024, tokio::io::stdin());
     let code = rt.block_on(engine.serve(input, tokio::io::stdout()));

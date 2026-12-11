@@ -178,7 +178,7 @@ impl WorkspaceRoot {
             Ok(stat) => stat,
             Err(_) => return Ok(None),
         };
-        if !is_dir(&git_stat) || dev_of(&git_stat)? != self.dev {
+        if !is_dir(&git_stat) || dev_of(&git_stat).ok() != Some(self.dev) {
             return Ok(None);
         }
         let git = match openat(&self.fd, ".git", dir_flags(), Mode::empty()) {
@@ -191,7 +191,7 @@ impl WorkspaceRoot {
         };
         if !is_dir(&git_fd_stat)
             || git_fd_stat.st_ino != git_stat.st_ino
-            || dev_of(&git_fd_stat)? != self.dev
+            || dev_of(&git_fd_stat).ok() != Some(self.dev)
         {
             return Ok(None);
         }
@@ -205,7 +205,7 @@ impl WorkspaceRoot {
         ) || head_stat.st_nlink != 1
             || head_stat.st_size < 1
             || head_stat.st_size as u64 > MAX_HEAD_BYTES
-            || dev_of(&head_stat)? != self.dev
+            || dev_of(&head_stat).ok() != Some(self.dev)
         {
             return Ok(None);
         }
@@ -238,12 +238,19 @@ impl WorkspaceRoot {
             return Ok(None);
         }
         self.revalidate()?;
-        // The `.git` directory itself must not have been swapped while HEAD was read.
+        // The `.git` directory and the HEAD path must still name the objects that were read.
         let git_after = match statat(&self.fd, ".git", AtFlags::SYMLINK_NOFOLLOW) {
             Ok(stat) => stat,
             Err(_) => return Ok(None),
         };
-        if git_after.st_ino != git_fd_stat.st_ino || dev_of(&git_after)? != self.dev {
+        if git_after.st_ino != git_fd_stat.st_ino || dev_of(&git_after).ok() != Some(self.dev) {
+            return Ok(None);
+        }
+        let head_after = match statat(&git, "HEAD", AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(stat) => stat,
+            Err(_) => return Ok(None),
+        };
+        if Identity::from_stat(&head_after).ok().as_ref() != Some(&head_identity) {
             return Ok(None);
         }
         Ok(parse_head(&bytes))
