@@ -48,9 +48,35 @@ impl ConnectionInfo {
         self.active.as_ref().is_some_and(|s| s.kind.as_deref() == Some(provider.wire()))
     }
 
-    /// Start a sign-in, check or switch: nothing else runs and the engine has the provider.
+    /// The engine lists the provider as not available in this build (`release_gate`).
+    pub fn locked(&self, provider: Provider) -> bool {
+        self.kinds.iter().any(|k| k.kind == provider.wire() && !k.available)
+    }
+
+    /// Start a sign-in, check or switch: nothing else runs, the engine has the provider and it is
+    /// not locked (BUG-G4C1-4: a locked provider's Check connection only fails).
     pub fn can_start(&self, provider: Provider) -> bool {
-        self.can_change && self.task == ConnectionTask::Idle && self.capability(provider).is_some()
+        self.can_change
+            && self.task == ConnectionTask::Idle
+            && self.capability(provider).is_some()
+            && !self.locked(provider)
+    }
+
+    /// Why the provider's buttons are off, for `AXHelp` (only the reason the window can name).
+    pub fn start_help(&self, provider: Provider) -> Option<&'static str> {
+        self.locked(provider).then_some(LOCKED)
+    }
+
+    /// The last result's line. A sign-in says it is still checking only while the check it
+    /// started runs (BUG-G4C1-5); the provider's status line then shows the engine's answer.
+    pub fn outcome_line(&self) -> Option<String> {
+        let outcome = self.outcome.as_ref()?;
+        Some(match outcome {
+            ConnectionOutcome::SignedIn(provider) if self.task != ConnectionTask::Checking => {
+                format!("Signed in to {}.", provider_name(*provider))
+            }
+            other => outcome_text(other),
+        })
     }
 
     pub fn can_sign_in(&self, provider: Provider) -> bool {
@@ -95,7 +121,7 @@ impl ConnectionInfo {
         }
         let Some(status) = self.active.as_ref().filter(|_| self.is_active(provider)) else {
             return match self.kinds.iter().find(|k| k.kind == provider.wire()) {
-                Some(kind) if !kind.available => "Locked in this version".into(),
+                Some(kind) if !kind.available => LOCKED.into(),
                 _ => "Not connected".into(),
             };
         };
@@ -125,6 +151,7 @@ pub const CLAUDE_NOTE: &str = "Uses the Claude Code app installed on this Mac. C
 pub const CHATGPT_NOTE: &str = "Signs in through your browser. The RF Code engine keeps the sign-in on this Mac; \
                                 this window never sees it.";
 pub const NO_FOLDER: &str = "Open a folder to connect a provider";
+pub const LOCKED: &str = "Locked in this version";
 
 /// A fixed engine code in words. Unknown codes are a general error, never ready.
 pub fn code_text(code: Option<&str>) -> String {
@@ -347,6 +374,57 @@ mod tests {
             outcome_text(&failed),
             "Signing in with ChatGPT failed: the sign-in page was not the expected ChatGPT page."
         );
+    }
+
+    fn locked_claude() -> ConnectionInfo {
+        let mut i = info();
+        i.active = Some(ConnectionStatus {
+            seq: 0,
+            kind: None,
+            state: ConnectionState::None,
+            code: None,
+            model: None,
+            key_hint: None,
+            account: None,
+        });
+        i.kinds = vec![KindInfo {
+            kind: "claude_code".into(),
+            label: "Claude Code".into(),
+            available: false,
+            locked: Some("release_gate".into()),
+            signed_in: None,
+        }];
+        i
+    }
+
+    #[test]
+    fn bug_g4c1_4_a_locked_provider_cannot_be_checked_and_says_why() {
+        let i = locked_claude();
+        assert_eq!(i.status_text(Provider::ClaudeCode), LOCKED);
+        // Before: the capability alone enabled Check connection, which then only failed with
+        // "this provider is locked in this version".
+        assert!(!i.can_start(Provider::ClaudeCode), "Check connection is off");
+        assert!(!i.can_sign_in(Provider::ClaudeCode));
+        assert_eq!(i.start_help(Provider::ClaudeCode), Some(LOCKED));
+        // The other, unlocked provider is not affected.
+        assert!(i.can_start(Provider::ChatGpt));
+        assert_eq!(i.start_help(Provider::ChatGpt), None);
+    }
+
+    #[test]
+    fn bug_g4c1_5_signed_in_stops_saying_checking_when_the_check_ends() {
+        let mut i = info();
+        i.outcome = Some(ConnectionOutcome::SignedIn(Provider::ClaudeCode));
+        i.task = ConnectionTask::Checking;
+        assert_eq!(i.outcome_line().unwrap(), "Signed in to Claude Code. Checking the connection\u{2026}");
+        i.task = ConnectionTask::Idle;
+        assert_eq!(i.outcome_line().unwrap(), "Signed in to Claude Code.");
+        i.outcome = Some(ConnectionOutcome::SignedIn(Provider::ChatGpt));
+        assert_eq!(i.outcome_line().unwrap(), "Signed in to ChatGPT.");
+        i.outcome = Some(ConnectionOutcome::SignInCancelled(Provider::ChatGpt));
+        assert_eq!(i.outcome_line().unwrap(), "Sign-in cancelled.");
+        i.outcome = None;
+        assert_eq!(i.outcome_line(), None);
     }
 
     #[test]

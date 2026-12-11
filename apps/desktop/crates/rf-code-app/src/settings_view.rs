@@ -18,7 +18,7 @@ use rf_code_state::{Account, ConnectTarget, Input, Provider, is_label};
 use crate::a11y::DisabledButton;
 use crate::app_view::{AppView, CloseWindow, Escape, NewLine, Quit, Submit};
 use crate::composer_view::ComposerInput;
-use crate::connection_view::{self, CHATGPT_NOTE, CLAUDE_NOTE, ConnectionInfo, NO_FOLDER, provider_name};
+use crate::connection_view::{CHATGPT_NOTE, CLAUDE_NOTE, ConnectionInfo, NO_FOLDER, provider_name};
 use crate::icons::Icon;
 use crate::keys::{self, ReturnAction};
 use crate::store::{self, Usage};
@@ -275,8 +275,7 @@ impl SettingsView {
         let claude = self.claude(info, window, cx);
         let chatgpt = self.chatgpt(info, window, cx);
         let mut body = body.child(claude).child(chatgpt);
-        if let Some(outcome) = &info.outcome {
-            let text = connection_view::outcome_text(outcome);
+        if let Some(text) = info.outcome_line() {
             body = body.child(
                 theme::META
                     .on(div().id("connection-outcome"))
@@ -297,18 +296,30 @@ impl SettingsView {
                 this.send(Input::CancelSignIn, cx)
             }));
         } else {
-            buttons = buttons
-                .child(self.act(
-                    "sign-in-claude",
-                    "Sign in to Claude Code",
-                    info.can_sign_in(p),
-                    window,
-                    cx,
-                    |this, _, cx| this.send(Input::SignIn { provider: Provider::ClaudeCode, local_id: None }, cx),
-                ))
-                .child(self.act("check-claude", "Check connection", info.can_start(p), window, cx, |this, _, cx| {
-                    this.send(Input::Connect(ConnectTarget::ClaudeCode { model: None }), cx)
-                }));
+            if let Some(help) = info.start_help(p) {
+                // BUG-G4C1-4: a locked provider's buttons are off and say why.
+                buttons = buttons
+                    .child(disabled("sign-in-claude", "Sign in to Claude Code").description(help))
+                    .child(disabled("check-claude", "Check connection").description(help));
+            } else {
+                buttons = buttons
+                    .child(self.act(
+                        "sign-in-claude",
+                        "Sign in to Claude Code",
+                        info.can_sign_in(p),
+                        window,
+                        cx,
+                        |this, _, cx| this.send(Input::SignIn { provider: Provider::ClaudeCode, local_id: None }, cx),
+                    ))
+                    .child(self.act(
+                        "check-claude",
+                        "Check connection",
+                        info.can_start(p),
+                        window,
+                        cx,
+                        |this, _, cx| this.send(Input::Connect(ConnectTarget::ClaudeCode { model: None }), cx),
+                    ));
+            }
         }
         if info.can_disconnect(p) {
             buttons = buttons.child(self.act("disconnect-claude", "Disconnect", true, window, cx, |this, _, cx| {
@@ -333,6 +344,8 @@ impl SettingsView {
                 buttons.child(self.act("cancel-chatgpt", "Cancel", info.can_change, window, cx, |this, _, cx| {
                     this.send(Input::CancelSignIn, cx)
                 }));
+        } else if let Some(help) = info.start_help(p) {
+            buttons = buttons.child(disabled("sign-in-chatgpt", "Sign in with ChatGPT").description(help));
         } else {
             buttons = buttons.child(self.act(
                 "sign-in-chatgpt",
@@ -516,8 +529,10 @@ fn size_text(bytes: u64) -> String {
     }
 }
 
+/// One Settings section. It keeps its own height (`flex_none`) so a long Connection section makes
+/// the window's content taller and scrollable instead of squeezing the sections (BUG-G4C1-2).
 fn section(title: &'static str) -> Div {
-    div().flex().flex_col().gap(theme::SP2).pb(theme::SP4).child(
+    div().flex_none().flex().flex_col().gap(theme::SP2).pb(theme::SP4).child(
         theme::SECTION
             .on(div().id(title))
             .role(Role::Heading)
@@ -605,6 +620,21 @@ fn ring(focused: bool, control: impl IntoElement) -> Div {
         .child(control)
 }
 
+/// The scrolling part of Settings, below the title bar: it takes the window's remaining height
+/// (`flex_1` with no minimum, so it never grows past the window) and scrolls its sections when
+/// they are taller (BUG-G4C1-2: the fixed 520x560 window clipped About with no scroll).
+fn scroll_body() -> Stateful<Div> {
+    div()
+        .id("settings-scroll")
+        .flex_1()
+        .min_h(px(0.))
+        .overflow_y_scroll()
+        .px(theme::SP4 * 2.)
+        .pb(theme::SP4)
+        .flex()
+        .flex_col()
+}
+
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let root = theme::BODY
@@ -626,19 +656,18 @@ impl Render for SettingsView {
             .font_family(theme::UI_FONT)
             .bg(theme::bg_window())
             .text_color(theme::text_primary())
-            .px(theme::SP4 * 2.)
             .pt(theme::TITLEBAR)
-            .pb(theme::SP4)
             .flex()
-            .flex_col()
-            .overflow_y_scroll();
+            .flex_col();
         let Some(info) = self.info(cx) else {
-            return root.child(note("RF Code is closing."));
+            return root.child(scroll_body().child(note("RF Code is closing.")));
         };
-        root.child(self.appearance(&info, window, cx))
+        let body = scroll_body()
+            .child(self.appearance(&info, window, cx))
             .child(self.conversations(&info, window, cx))
             .child(self.connection(&info.connection, window, cx))
-            .child(self.about())
+            .child(self.about());
+        root.child(body)
     }
 }
 
@@ -687,5 +716,30 @@ mod tests {
         assert_eq!(size_text(820 * 1024), "820 KB");
         assert_eq!(size_text(1024 * 1024 + 300 * 1024), "1.2 MB");
         assert_eq!(size_text(50 * 1024 * 1024), "50.0 MB");
+    }
+
+    #[test]
+    fn bug_g4c1_2_sections_keep_their_height_and_the_body_scrolls() {
+        // Before: the window root was the scroll box and its sections could shrink, so a long
+        // Connection section squeezed About out of view and nothing scrolled.
+        for title in ["Appearance", "Conversations", "Connection", "About"] {
+            let mut s = section(title);
+            assert_eq!(s.style().flex_shrink, Some(0.), "{title} must not shrink");
+        }
+        let mut body = scroll_body();
+        let style = body.style();
+        assert_eq!(style.overflow.y, Some(gpui::Overflow::Scroll));
+        assert_eq!(style.flex_grow, Some(1.), "the body takes the window's remaining height");
+        assert!(style.min_size.height.is_some(), "no content minimum, so it cannot grow past the window");
+    }
+
+    #[test]
+    fn bug_g4c1_4_a_locked_button_is_disabled_and_says_why() {
+        let button = disabled("check-claude", "Check connection").description(crate::connection_view::LOCKED);
+        let mut node = gpui::accesskit::Node::new(Role::Button);
+        gpui::Element::write_a11y_info(&button, &mut node);
+        assert!(node.is_disabled());
+        assert_eq!(node.label(), Some("Check connection"));
+        assert_eq!(node.description(), Some("Locked in this version"));
     }
 }

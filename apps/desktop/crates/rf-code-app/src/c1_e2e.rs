@@ -162,6 +162,13 @@ impl Harness {
         self.state.accounts().expect("listed").to_vec()
     }
 
+    /// BUG-G4C1-5: once the check the sign-in started has answered, Settings' result line no
+    /// longer says it is checking.
+    fn settled_line(&mut self) -> String {
+        self.until("the sign-in's check to answer", |s| s.connection_task() == rf_code_state::ConnectionTask::Idle);
+        crate::connection_view::ConnectionInfo::of(&self.state).outcome_line().expect("a result line")
+    }
+
     /// Shut the engine down, then check every output and the disk.
     fn finish(mut self) {
         if let Some(mut client) = self.client.take() {
@@ -190,6 +197,7 @@ fn c1_chatgpt_new_sign_in_ignores_the_page_and_lists_one_account() {
     assert_eq!(outcome, Some(ConnectionOutcome::SignedIn(Provider::ChatGpt)));
     let accounts = app.accounts(1);
     assert!(accounts[0].active && accounts[0].plan_enabled);
+    assert_eq!(app.settled_line(), "Signed in to ChatGPT.");
     assert!(!app.state.can_send(), "a sign-in alone never makes Send ready");
     app.finish();
 }
@@ -219,6 +227,7 @@ fn c1_claude_code_sign_in_has_no_page() {
     let outcome = app.sign_in(Provider::ClaudeCode, None);
     assert!(app.decisions.is_empty());
     assert_eq!(outcome, Some(ConnectionOutcome::SignedIn(Provider::ClaudeCode)));
+    assert_eq!(app.settled_line(), "Signed in to Claude Code.");
     assert!(!app.state.can_send());
     app.finish();
 }
