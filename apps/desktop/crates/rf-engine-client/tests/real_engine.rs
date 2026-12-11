@@ -31,8 +31,12 @@ fn limits() -> EngineLimits {
 }
 
 fn spawn(path: &Path) -> (EngineClient, rf_engine_client::EventReceiver) {
+    spawn_in(path, cwd())
+}
+
+fn spawn_in(path: &Path, cwd: PathBuf) -> (EngineClient, rf_engine_client::EventReceiver) {
     let mut client =
-        EngineClient::spawn(EngineConfig::for_test(path, cwd(), Generation(1), limits())).expect("spawn engine");
+        EngineClient::spawn(EngineConfig::for_test(path, cwd, Generation(1), limits())).expect("spawn engine");
     let events = client.take_events().expect("one event receiver");
     (client, events)
 }
@@ -315,4 +319,62 @@ fn g4a_test_engine_sessions_list_close_and_limit() {
     let report = client.shutdown(Duration::from_secs(1));
     assert_eq!(report.exit_code, Some(0), "{report:?}");
     assert_eq!(report.joined_threads, 5, "{report:?}");
+}
+
+/// G4-B: the production engine started in a chosen folder binds it only with the identity the
+/// app's own check produced; a wrong identity is `workspace_changed`; refresh answers the same
+/// folder; session/new then works in it. The folder is under the test target dir (not temp, not
+/// home itself), made fresh for this run.
+#[test]
+#[ignore = "needs the built rf-engine with _rf/workspace/open; run tests/real_engine.sh"]
+fn g4b_production_engine_binds_the_chosen_folder_only() {
+    use rf_code_state::{Folder, FolderIdentity, WorkspaceError};
+    let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("g4b-root-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).expect("root");
+    let home = env::home_dir().expect("home");
+    let selected = rf_path_policy::validate_selection(&root, &home).expect("the app accepts this folder");
+    let id = selected.identity();
+    let folder = Folder {
+        path: selected.path().to_str().expect("utf-8").to_owned(),
+        identity: FolderIdentity {
+            dev: id.dev.clone(),
+            ino: id.ino.clone(),
+            birth_sec: id.birth_sec.clone(),
+            birth_nsec: id.birth_nsec,
+        },
+    };
+    let (mut client, events) = spawn_in(&binary("RF_ENGINE_REAL_BINARY"), selected.path().to_path_buf());
+    init(&mut client, &events);
+
+    let mut wrong = folder.clone();
+    wrong.identity.ino = format!("{}", wrong.identity.ino.parse::<u64>().unwrap() + 1);
+    let refused =
+        ask(&mut client, &events, Command::OpenWorkspace { generation: Generation(1), op: OpId(2), folder: wrong }, 2);
+    assert_eq!(refused, Err(ReplyError::Workspace(WorkspaceError::Changed)), "{refused:?}");
+
+    // The app ends a run whose folder was refused (the state loses the folder): a fresh engine.
+    drop(client);
+    let (mut client, events) = spawn_in(&binary("RF_ENGINE_REAL_BINARY"), selected.path().to_path_buf());
+    init(&mut client, &events);
+    let opened = ask(
+        &mut client,
+        &events,
+        Command::OpenWorkspace { generation: Generation(1), op: OpId(2), folder: folder.clone() },
+        2,
+    );
+    match opened {
+        Ok(ReplyBody::WorkspaceOpened(info)) => {
+            assert_eq!(info.folder, folder);
+            assert_eq!(info.branch, None, "not a git work tree");
+        }
+        other => panic!("open: {other:?}"),
+    }
+    let refreshed = ask(&mut client, &events, Command::RefreshWorkspace { generation: Generation(1), op: OpId(3) }, 3);
+    assert!(matches!(&refreshed, Ok(ReplyBody::WorkspaceOpened(info)) if info.folder == folder), "{refreshed:?}");
+    let session = open(&mut client, &events, 4).expect("session in the bound folder");
+    assert!(session.starts_with("s_"), "{session}");
+    let report = client.shutdown(Duration::from_secs(1));
+    assert_eq!(report.exit_code, Some(0), "{report:?}");
+    let _ = fs::remove_dir_all(&root);
 }

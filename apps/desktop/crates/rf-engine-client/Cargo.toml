@@ -12,5 +12,9 @@ rf-code-state = { path = "../rf-code-state" }
 serde.workspace = true
 serde_json.workspace = true
 
+[dev-dependencies]
+# G4-B real-engine test only: the same folder check the app uses.
+rf-path-policy = { path = "../../../../crates/rf-path-policy" }
+
 [lints]
 workspace = true
