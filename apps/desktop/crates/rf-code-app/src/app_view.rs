@@ -128,8 +128,9 @@ pub struct AppView {
     /// The code card (message, fence row start) that says "Copied", and the reset it waits for.
     copied: Option<(usize, usize)>,
     copy_epoch: u64,
-    /// The row of the "Engine stopped" notice while the engine error card says the same thing; it
-    /// is drawn empty until a restart (GUARD3 G3-L4: the text showed twice).
+    /// The message of the "Engine stopped" notice while the engine error card says the same thing;
+    /// all its rows are drawn empty until a restart (GUARD3 G3-L4: the text showed twice). A
+    /// message, not a row: a long engine error is more than one row (GUARD3 G4-0-L3).
     hidden_notice: Option<usize>,
     /// Last change to the transcript, for the session row's time.
     last_activity: Option<Instant>,
@@ -408,10 +409,13 @@ impl AppView {
         }
         let hidden = (matches!(self.state.phase(), EnginePhase::Failed(_))
             && matches!(self.state.messages().last(), Some(Message::Notice(Notice::EngineFailed(_)))))
-        .then(|| self.rows.len().saturating_sub(1));
+        .then(|| self.state.messages().len() - 1);
         if hidden != self.hidden_notice {
-            for ix in [self.hidden_notice, hidden].into_iter().flatten().filter(|&ix| ix < self.rows.len()) {
-                self.list.remeasure_items(ix..ix + 1);
+            for msg in [self.hidden_notice, hidden].into_iter().flatten() {
+                let rows = self.rows.range_of(msg);
+                if !rows.is_empty() {
+                    self.list.remeasure_items(rows);
+                }
             }
             self.hidden_notice = hidden;
         }

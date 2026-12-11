@@ -17,11 +17,13 @@ use crate::theme;
 
 /// The static streaming mark (no blinking, v0.1 §2.5).
 const STREAM_MARK: &str = "▍";
+/// Above the first [`Kind::Plain`] row of a very long answer (GUARD3 G3-L3).
+const PLAIN_NOTE: &str = "Formatting stops here: the rest of this long answer is shown as plain text.";
 
 impl AppView {
     pub(super) fn render_row(&mut self, ix: usize, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(row) = self.rows.get(ix) else { return div().into_any_element() };
-        if self.hidden_notice == Some(ix) {
+        if self.hidden_notice == Some(row.msg) {
             // The engine error card shows this text now (GUARD3 G3-L4).
             return div().into_any_element();
         }
@@ -43,6 +45,7 @@ impl AppView {
                 language => format!("Code block, {language}"),
             },
             Kind::FenceClose => "End of code block".to_string(),
+            Kind::Plain if self.plain_starts(ix) => format!("{PLAIN_NOTE} {body}"),
             _ => body.to_string(),
         };
         let label = if first { format!("{who}: {spoken}") } else { spoken };
@@ -166,7 +169,32 @@ impl AppView {
                 )
                 .into_any_element(),
             Kind::FenceClose => card(div(), true).h(theme::SP2).into_any_element(),
+            Kind::Plain => theme::BODY
+                .on(div())
+                .flex()
+                .flex_col()
+                .text_color(theme::text_primary())
+                .when(self.plain_starts(ix), |d| {
+                    d.child(
+                        theme::META
+                            .on(div())
+                            .mt(theme::SP2)
+                            .mb(theme::SP1)
+                            .text_color(theme::text_secondary())
+                            .child(PLAIN_NOTE),
+                    )
+                })
+                .child(mark(body))
+                .into_any_element(),
         }
+    }
+
+    /// Row `ix` is the first plain row of its message (the formatting limit was reached there).
+    fn plain_starts(&self, ix: usize) -> bool {
+        let prev = ix.checked_sub(1).and_then(|p| self.rows.get(p));
+        self.rows
+            .get(ix)
+            .is_some_and(|r| r.kind == Kind::Plain && prev.is_none_or(|p| p.msg != r.msg || p.kind != Kind::Plain))
     }
 
     fn copy_button(&self, ix: usize, row: Row, cx: &mut Context<Self>) -> Stateful<Div> {
