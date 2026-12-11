@@ -10,9 +10,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use rf_code_state::{
-    AppState, AttemptId, Capabilities, CodexAuth, Command, ConnectTarget, ConnectionAction, ConnectionFailure,
-    ConnectionOutcome, ConnectionState, ConnectionStatus, EngineEvent, EngineStop, ExecutionPolicy, Folder,
-    FolderIdentity, Generation, Input, KindCapability, OpId, Provider, ReplyBody, ReplyError, WorkspaceInfo,
+    AppState, AttemptId, Capabilities, CodexAuth, CodexKey, Command, ConnectTarget, ConnectionAction,
+    ConnectionFailure, ConnectionOutcome, ConnectionState, ConnectionStatus, EngineEvent, EngineStop, ExecutionPolicy,
+    Folder, FolderIdentity, Generation, Input, KindCapability, OpId, Provider, ReplyBody, ReplyError, RequestId,
+    WorkspaceInfo,
 };
 use rf_engine_client::{EngineClient, EngineConfig, EngineLimits, EventReceiver};
 use serde_json::{Value, json};
@@ -49,7 +50,7 @@ impl Probe {
         let mut script = "#!/bin/sh\nset -eu\n".to_owned();
         for line in lines {
             script.push_str(&format!(
-                "IFS= read -r line || exit 0\nprintf '%s\\n' \"$line\" >> {}\nid=$(printf '%s' \"$line\" | /usr/bin/sed -E 's/.*\"id\":([0-9]+).*/\\1/')\nprintf '%s\\n' {} | /usr/bin/sed \"s/__ID__/$id/g\"\n",
+                "IFS= read -r line || exit 0\nprintf '%s\\n' \"$line\" >> {}\nid=$(printf '%s' \"$line\" | /usr/bin/sed -E 's/\"params\":.*//; s/.*\"id\":([0-9]+).*/\\1/')\nprintf '%s\\n' {} | /usr/bin/sed \"s/__ID__/$id/g\"\n",
                 shell_quote(dir.join("requests.ndjson").to_str().unwrap()), shell_quote(line),
             ));
         }
@@ -862,4 +863,72 @@ fn codex_login_and_cancel_are_refused_before_any_write() {
     assert_eq!(requests.len(), 1, "{requests:?}");
     assert_eq!(requests[0]["method"], "_rf/codex/status");
     assert_eq!(requests[0]["params"], json!({}));
+}
+
+// ── G4-C2 contract v1.1: respond / dismiss ───────────────────────────────────────────────
+
+fn codex_key(generation: u64, id: RequestId) -> CodexKey {
+    CodexKey { generation, id }
+}
+
+fn respond(op: u64, key: CodexKey) -> Command {
+    Command::CodexRespond { generation: Generation(1), op: OpId(op), key, index: 0, fields: None }
+}
+
+#[test]
+fn c2_respond_and_dismiss_carry_exact_keys_and_read_queued() {
+    let big = codex_key(u64::MAX, RequestId::Str("7".into()));
+    let lines = [
+        result_line(r#"{"key":{"generation":3,"id":7},"delivery":"queued"}"#),
+        result_line(r#"{"key":{"generation":18446744073709551615,"id":"7"},"delivery":"queued"}"#),
+        error_line(r#"{"code":-32602,"message":"engine text","data":{"code":"codex_invalid_choice"}}"#),
+    ];
+    let mut probe = Probe::new(&lines);
+    let seven = codex_key(3, RequestId::Int(7));
+    assert_eq!(probe.exchange(respond(1, seven.clone())), Ok(ReplyBody::CodexDelivery { key: seven.clone() }));
+    let dismiss = Command::CodexDismiss { generation: Generation(1), op: OpId(2), key: big.clone() };
+    assert_eq!(probe.exchange(dismiss), Ok(ReplyBody::CodexDelivery { key: big }));
+    // A refused answer is a typed error, not a violation.
+    match probe.exchange(respond(3, codex_key(3, RequestId::Int(i64::MIN)))) {
+        Err(ReplyError::Connection { .. }) => {}
+        other => panic!("expected a connection error, got {other:?}"),
+    }
+    let requests = probe.requests();
+    let params: Vec<_> = requests.iter().map(|r| (r["method"].clone(), r["params"].clone())).collect();
+    assert_eq!(
+        params,
+        vec![
+            (json!("_rf/codex/respond"), json!({"key":{"generation":3,"id":7},"index":0})),
+            (json!("_rf/codex/dismiss"), json!({"key":{"generation":18446744073709551615u64,"id":"7"}})),
+            (json!("_rf/codex/respond"), json!({"key":{"generation":3,"id":i64::MIN},"index":0})),
+        ]
+    );
+}
+
+#[test]
+fn c2_a_malformed_delivery_result_stops_the_client() {
+    let bad = [
+        r#"{"key":{"generation":3,"id":7},"delivery":"written"}"#,
+        r#"{"key":{"generation":3,"id":7}}"#,
+        r#"{"key":{"generation":3,"id":7},"delivery":"queued","extra":1}"#,
+        r#"{"key":{"generation":3,"id":7.0},"delivery":"queued"}"#,
+        r#"{"key":{"generation":-1,"id":7},"delivery":"queued"}"#,
+        r#"{"key":{"generation":3,"id":null},"delivery":"queued"}"#,
+        r#"{"key":{"generation":3,"id":""},"delivery":"queued"}"#,
+        r#"{"key":{"generation":3,"id":9223372036854775808},"delivery":"queued"}"#,
+        r#"{"key":{"generation":3},"delivery":"queued"}"#,
+        r#"{"delivery":"queued"}"#,
+        r#"null"#,
+    ];
+    for raw in bad {
+        let mut probe = Probe::new(&[result_line(raw)]);
+        probe.client.send(respond(1, codex_key(3, RequestId::Int(7)))).unwrap();
+        loop {
+            match probe.next() {
+                EngineEvent::Reply { result: Err(ReplyError::Closed), .. } => {}
+                EngineEvent::Stopped(EngineStop::ProtocolViolation) => break,
+                other => panic!("malformed delivery {raw} escaped as {other:?}"),
+            }
+        }
+    }
 }
