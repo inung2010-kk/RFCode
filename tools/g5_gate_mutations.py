@@ -189,12 +189,12 @@ MUTATIONS = [
             continue''',
     ),
     (
-        "exact install line widened to substring",
+        "exact inline line widened to prefix",
         HERE / "g5_npm_lock_check.py",
         '''    if line in INSTALL_EVIDENCE_LINES:
         return line''',
-        '''    if "npm ci --ignore-scripts" in line:
-        return line''',
+        '''    if INLINE_INSTALL_LINE in line:
+        return INLINE_INSTALL_LINE''',
     ),
     (
         "any npm line accepted as evidence",
@@ -203,7 +203,7 @@ MUTATIONS = [
         return line
     return None''',
         '''    if NPM_WORD.search(line):
-        return line
+        return INLINE_INSTALL_LINE if line.startswith("run:") else BARE_INSTALL_LINE
     return None''',
     ),
     (
@@ -211,8 +211,11 @@ MUTATIONS = [
         HERE / "g5_npm_lock_check.py",
         '''    if line in INSTALL_EVIDENCE_LINES:
         return line''',
-        '''    if line.replace("'", "").replace('"', "") in INSTALL_EVIDENCE_LINES:
-        return line''',
+        '''    clean = line.replace("'", "").replace('"', "")
+    if clean == INLINE_INSTALL_LINE:
+        return INLINE_INSTALL_LINE
+    if clean == BARE_INSTALL_LINE:
+        return BARE_INSTALL_LINE''',
     ),
     (
         "YAML list marker no longer stripped",
@@ -225,54 +228,68 @@ MUTATIONS = [
     (
         "exact cache line exception removed",
         HERE / "g5_npm_lock_check.py",
-        '''            if raw.strip() == YAML_CACHE_LINE:''',
+        '''            if yaml_mode and raw.strip() == YAML_CACHE_LINE:''',
         '''            if False:''',
     ),
     (
         "cache prefix accepted as exception",
         HERE / "g5_npm_lock_check.py",
-        '''            if raw.strip() == YAML_CACHE_LINE:''',
-        '''            if raw.strip().startswith("cache:"):''',
+        '''            if yaml_mode and raw.strip() == YAML_CACHE_LINE:''',
+        '''            if yaml_mode and raw.strip().startswith("cache:"):''',
     ),
     (
         "comment lines skipped",
         HERE / "g5_npm_lock_check.py",
-        '''            if NPM_WORD.search(raw) or IGNORE_SCRIPTS_WORD.search(raw):''',
-        '''            if (NPM_WORD.search(raw) or IGNORE_SCRIPTS_WORD.search(raw)) and not raw.strip().startswith("#"):''',
+        '''            if NPM_WORD.search(raw) or IGNORE_SCRIPTS_WORD.search(raw):
+                forbidden.append(''',
+        '''            if (NPM_WORD.search(raw) or IGNORE_SCRIPTS_WORD.search(raw)) and not raw.strip().startswith("#"):
+                forbidden.append(''',
     ),
     (
         "npm word boundary ignored",
         HERE / "g5_npm_lock_check.py",
-        '''            if NPM_WORD.search(raw) or IGNORE_SCRIPTS_WORD.search(raw):''',
-        '''            if "npm" in raw or IGNORE_SCRIPTS_WORD.search(raw):''',
+        '''            if NPM_WORD.search(raw) or IGNORE_SCRIPTS_WORD.search(raw):
+                forbidden.append(''',
+        '''            if "npm" in raw.lower() or IGNORE_SCRIPTS_WORD.search(raw):
+                forbidden.append(''',
     ),
     (
-        ".github files not scanned",
+        ".github only scanned inside CI dirs",
         HERE / "g5_npm_lock_check.py",
-        '''            if in_github:
+        '''            if in_ci_dir:
                 candidates.add(path)''',
-        '''            if False:
+        '''            if in_ci_dir and ".github" in rel_parts:
                 candidates.add(path)''',
     ),
     (
         "shell and mk files not scanned",
         HERE / "g5_npm_lock_check.py",
-        '''            elif name == "package.json" or name == "Makefile" or name.endswith((".sh", ".mk")):''',
+        '''            elif name == "package.json" or name == "Makefile" or lower.endswith((".sh", ".bash", ".zsh", ".mk")):''',
         '''            elif name == "package.json" or name == "Makefile":''',
+    ),
+    (
+        "Dockerfile and justfile not scanned",
+        HERE / "g5_npm_lock_check.py",
+        '''            elif lower.startswith("dockerfile") or lower in ("justfile", ".justfile", "jenkinsfile"):
+                candidates.add(path)''',
+        '''            elif False:
+                candidates.add(path)''',
     ),
     (
         "package.json scripts not isolated",
         HERE / "g5_npm_lock_check.py",
-        '''        if path.name == "package.json" and not in_github:''',
-        '''        if False:''',
+        '''        if path.name == "package.json":
+            try:''',
+        '''        if False:
+            try:''',
     ),
     (
         "package.json scripts skipped",
         HERE / "g5_npm_lock_check.py",
-        '''            scripts = body.get("scripts") if isinstance(body, dict) else None
-            if isinstance(scripts, dict):''',
-        '''            scripts = body.get("scripts") if isinstance(body, dict) else None
-            if False:''',
+        '''            if isinstance(scripts, dict):
+                for key, command in scripts.items():''',
+        '''            if False:
+                for key, command in scripts.items():''',
     ),
     (
         "forbidden findings ignored",
@@ -293,20 +310,90 @@ MUTATIONS = [
     (
         "standalone ignore-scripts lines ignored",
         HERE / "g5_npm_lock_check.py",
-        '''            if NPM_WORD.search(raw) or IGNORE_SCRIPTS_WORD.search(raw):''',
-        '''            if NPM_WORD.search(raw):''',
+        '''            if NPM_WORD.search(raw) or IGNORE_SCRIPTS_WORD.search(raw):
+                forbidden.append(''',
+        '''            if NPM_WORD.search(raw):
+                forbidden.append(''',
     ),
     (
-        "folded run header accepted",
+        "run block header check widened",
         HERE / "g5_npm_lock_check.py",
-        '''            if yaml_mode and FOLDED_RUN.match(raw):''',
-        '''            if False:''',
+        '''RUN_LITERAL_HEADER = re.compile(r"^(\s*)(?:-\s+)?run:[ ]+\|[ ]*$")''',
+        '''RUN_LITERAL_HEADER = re.compile(r"^(\s*)(?:-\s+)?run:[ ]+\|.*$")''',
     ),
     (
-        "shell continuation after run accepted",
+        "inline continuation accepted",
         HERE / "g5_npm_lock_check.py",
-        '''                    if SHELL_CONTINUATION.match(lines[index + 1]):''',
+        '''                        if next_indent is not None and next_indent > key_indent:''',
+        '''                        if False:''',
+    ),
+    (
+        "with folded block accepted",
+        HERE / "g5_npm_lock_check.py",
+        '''                    elif with_indent is not None and block_indent > with_indent and value.startswith(">"):''',
+        '''                    elif False:''',
+    ),
+    (
+        "run block under with accepted",
+        HERE / "g5_npm_lock_check.py",
+        '''                    if with_indent is not None and len(header.group(1)) > with_indent:''',
         '''                    if False:''',
+    ),
+    (
+        "non-run block content accepted",
+        HERE / "g5_npm_lock_check.py",
+        '''                    elif NPM_WORD.search(raw) or IGNORE_SCRIPTS_WORD.search(raw):
+                        forbidden.append(
+                            _finding(
+                                path,
+                                root,
+                                line_number,
+                                "npm inside a non-run YAML block",''',
+        '''                    elif False:
+                        forbidden.append(
+                            _finding(
+                                path,
+                                root,
+                                line_number,
+                                "npm inside a non-run YAML block",''',
+    ),
+    (
+        "YAML anchor check removed",
+        HERE / "g5_npm_lock_check.py",
+        '''            meta = _yaml_meta_character(text)
+            if meta:''',
+        '''            meta = _yaml_meta_character(text)
+            if False:''',
+    ),
+    (
+        "hidden character check removed",
+        HERE / "g5_npm_lock_check.py",
+        '''        hidden = _hidden_character(text)
+        if hidden:
+            ch, line, _column = hidden
+            forbidden.append(_finding(path, root, line, "hidden or control character", character=ch))
+            continue''',
+        '''        hidden = _hidden_character(text)
+        if False:
+            ch, line, _column = hidden
+            forbidden.append(_finding(path, root, line, "hidden or control character", character=ch))
+            continue''',
+    ),
+    (
+        "CR accepted",
+        HERE / "g5_npm_lock_check.py",
+        r'''        if ch == "\r" or ch == "\ufffd":
+            return ch, line, column
+        if ch not in (" ", "\t") and (ch.isspace() or unicodedata.category(ch) == "Cc"):''',
+        r'''        if ch == "\ufffd":
+            return ch, line, column
+        if ch not in (" ", "\t", "\r") and (ch.isspace() or unicodedata.category(ch) == "Cc"):''',
+    ),
+    (
+        "case-insensitive npm word removed",
+        HERE / "g5_npm_lock_check.py",
+        '''NPM_WORD = re.compile(r"(?<![\w-])npm(?![\w-])", re.IGNORECASE)''',
+        '''NPM_WORD = re.compile(r"(?<![\w-])npm(?![\w-])")''',
     ),
 ]
 

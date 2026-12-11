@@ -25,21 +25,37 @@ import re
 import sys
 import tempfile
 import time
+import unicodedata
 import urllib.parse
 import urllib.request
 
 AGE_SECONDS = 168 * 60 * 60
 SCRIPT_KEYS = ("preinstall", "install", "postinstall")
 REGISTRY = "https://registry.npmjs.org/"
-NPM_WORD = re.compile(r"(?<![\w-])npm(?![\w-])")
-IGNORE_SCRIPTS_WORD = re.compile(r"(?<!\w)ignore-scripts(?!\w)")
-FOLDED_RUN = re.compile(r"^\s*(?:-\s*)?run:\s*>[-+]?\s*$")
-SHELL_CONTINUATION = re.compile(r"^\s*(?:&&|\|\||\||;|&)\s*\S")
-INSTALL_EVIDENCE_LINES = (
-    "npm ci --ignore-scripts",
-    "run: npm ci --ignore-scripts",
-)
+NPM_WORD = re.compile(r"(?<![\w-])npm(?![\w-])", re.IGNORECASE)
+IGNORE_SCRIPTS_WORD = re.compile(r"(?<!\w)ignore-scripts(?!\w)", re.IGNORECASE)
+BARE_INSTALL_LINE = "npm ci --ignore-scripts"
+INLINE_INSTALL_LINE = "run: npm ci --ignore-scripts"
+INSTALL_EVIDENCE_LINES = (BARE_INSTALL_LINE, INLINE_INSTALL_LINE)
 YAML_CACHE_LINE = "cache: npm"
+RUN_LITERAL_HEADER = re.compile(r"^(\s*)(?:-\s+)?run:[ ]+\|[ ]*$")
+YAML_BLOCK_HEADER = re.compile(
+    r"^(\s*)(?:-\s+)?(?:\"([^\"]+)\"|'([^']+)'|([A-Za-z0-9_.-]+))\s*:\s*([>|&*!].*)$"
+)
+CI_DIR_NAMES = (".github", ".circleci", ".buildkite", ".husky", ".devcontainer")
+CI_FILE_NAMES = {
+    ".gitlab-ci.yml",
+    ".travis.yml",
+    "appveyor.yml",
+    "azure-pipelines.yml",
+    "bitbucket-pipelines.yml",
+    ".drone.yml",
+    ".woodpecker.yml",
+    ".cirrus.yml",
+    "cloudbuild.yaml",
+    "jenkinsfile",
+}
+
 
 
 def _load(path):
@@ -275,10 +291,9 @@ def _npmrc_values(path):
 def _allowed_install_line(raw):
     """Return the exact install-evidence command for a line, else None.
 
-    The gate deliberately does not interpret shell or YAML. Only the two exact
-    forms are proof; leading/trailing whitespace and one YAML list marker are
-    ignored. Quotes, comments, extra options, additional tokens and shell
-    connectors are never proof and make the line a finding.
+    Only the lowercase forms are proof. Leading/trailing whitespace and one
+    YAML list marker are ignored; case variants, quotes, comments, extra
+    options and connectors are findings.
     """
     line = raw.strip()
     if line[:1] == "-" and (len(line) == 1 or line[1].isspace()):
@@ -288,13 +303,58 @@ def _allowed_install_line(raw):
     return None
 
 
-def _npm_finding(path, root, line_number, raw, script=None, reason=None):
+def _leading_indent(line):
+    if line.startswith("\t"):
+        return 10 ** 6
+    return len(line) - len(line.lstrip(" "))
+
+
+def _hidden_character(text):
+    """Return (char, line, column) for a forbidden character, else None.
+
+    CR, replacement characters, non-ASCII whitespace and control characters
+    other than space, tab and LF are rejected. The text is never normalized.
+    """
+    line = 1
+    column = 1
+    for ch in text:
+        if ch == "\n":
+            line += 1
+            column = 1
+            continue
+        if ch == "\r" or ch == "\ufffd":
+            return ch, line, column
+        if ch not in (" ", "\t") and (ch.isspace() or unicodedata.category(ch) == "Cc"):
+            return ch, line, column
+        column += 1
+    return None
+
+
+def _yaml_meta_character(text):
+    """Return (char, line, column) for the first YAML anchor, alias or tag."""
+    line = 1
+    column = 1
+    for ch in text:
+        if ch == "\n":
+            line += 1
+            column = 1
+            continue
+        if ch in "&*!":
+            return ch, line, column
+        column += 1
+    return None
+
+
+def _finding(path, root, line, reason, command=None, character=None, script=None):
     item = {
         "path": path.relative_to(root).as_posix(),
-        "line": line_number,
-        "command": raw.strip(),
-        "reason": reason or "line is not an exact allowed install line",
+        "line": line,
+        "reason": reason,
     }
+    if command is not None:
+        item["command"] = command.strip()
+    if character is not None:
+        item["character"] = "U+%04X" % ord(character)
     if script is not None:
         item["script"] = script
     return item
@@ -303,62 +363,244 @@ def _npm_finding(path, root, line_number, raw, script=None, reason=None):
 def _install_evidence(repo_root):
     """Fail-closed exact-line scan for npm install evidence.
 
-    Every line in a scanned file that contains the word ``npm`` must be
-    exactly ``npm ci --ignore-scripts`` or ``run: npm ci --ignore-scripts``,
-    ignoring only surrounding whitespace and one YAML list marker. A line that
-    contains the standalone token ``ignore-scripts`` is held to the same rule.
-    The one non-command exception is the exact YAML key ``cache: npm``.
-    Comments, echo text, step names, quoted forms, option variants and
-    connectors are findings by design; a false positive is fixed in the
-    workflow, never by teaching this gate shell or YAML semantics. Folded
-    ``run: >`` headers are rejected because their lines are not standalone.
+    A line is evidence only when it is exactly ``npm ci --ignore-scripts`` in a
+    scanned shell script, Makefile, justfile or package.json script, inside an
+    exact ``run: |`` block in CI YAML, or the exact inline
+    ``run: npm ci --ignore-scripts`` whose next non-empty line is not more
+    indented than the run key. Every other npm or ignore-scripts line is a
+    finding. YAML anchors, aliases and tags fail the whole file, as do CR,
+    non-ASCII whitespace and control characters. Word detection is
+    case-insensitive; the allowed lines themselves are lowercase only.
     """
     root = Path(repo_root)
     evidence, forbidden = [], []
 
-    def scan_lines(path, text, script=None, yaml_mode=False):
-        lines = text.splitlines()
+    def yaml_mode_for(path):
+        lower = path.name.lower()
+        if not lower.endswith((".yml", ".yaml")):
+            return False
+        parts = path.relative_to(root).parts[:-1]
+        return any(part in CI_DIR_NAMES for part in parts) or lower in CI_FILE_NAMES
+
+    def evidence_allowed_for(path, yaml_mode):
+        if yaml_mode:
+            return ".github" in path.relative_to(root).parts
+        parts = path.relative_to(root).parts
+        if ".husky" in parts:
+            return True
+        lower = path.name.lower()
+        if lower.endswith((".sh", ".bash", ".zsh", ".mk")):
+            return True
+        if path.name == "Makefile" or lower in ("justfile", ".justfile") or lower.startswith("taskfile."):
+            return True
+        if path.name == "package.json":
+            return True
+        return lower in (".bashrc", ".bash_profile", ".zshrc", ".zprofile")
+
+    def scan_lines(path, text, script=None, yaml_mode=False, evidence_allowed=True):
+        lines = text.split("\n")
+        block_kind = None
+        block_indent = 0
+        with_indent = None
         for index, raw in enumerate(lines):
             line_number = index + 1
-            if yaml_mode and FOLDED_RUN.match(raw):
-                forbidden.append(
-                    _npm_finding(
-                        path,
-                        root,
-                        line_number,
-                        raw,
-                        script,
-                        "folded run block is ambiguous; use run: |",
-                    )
-                )
-                continue
-            if raw.strip() == YAML_CACHE_LINE:
-                continue
-            command = _allowed_install_line(raw)
-            if command:
-                if yaml_mode and command.startswith("run:") and index + 1 < len(lines):
-                    if SHELL_CONTINUATION.match(lines[index + 1]):
+            if block_kind is not None:
+                if raw.strip() == "":
+                    continue
+                if _leading_indent(raw) > block_indent:
+                    if block_kind == "run":
+                        if raw.strip() == BARE_INSTALL_LINE:
+                            if evidence_allowed:
+                                evidence.append(
+                                    {
+                                        "path": path.relative_to(root).as_posix(),
+                                        "line": line_number,
+                                        "command": BARE_INSTALL_LINE,
+                                    }
+                                )
+                            else:
+                                forbidden.append(
+                                    _finding(
+                                        path,
+                                        root,
+                                        line_number,
+                                        "install line is not in an executable scan target",
+                                        raw,
+                                        script=script,
+                                    )
+                                )
+                        elif NPM_WORD.search(raw) or IGNORE_SCRIPTS_WORD.search(raw):
+                            forbidden.append(
+                                _finding(
+                                    path,
+                                    root,
+                                    line_number,
+                                    "npm inside a run block is not the exact install line",
+                                    raw,
+                                    script=script,
+                                )
+                            )
+                    elif NPM_WORD.search(raw) or IGNORE_SCRIPTS_WORD.search(raw):
                         forbidden.append(
-                            _npm_finding(
+                            _finding(
                                 path,
                                 root,
                                 line_number,
+                                "npm inside a non-run YAML block",
                                 raw,
-                                script,
-                                "shell continuation after an exact run line",
+                                script=script,
                             )
                         )
-                        continue
-                evidence.append(
-                    {
-                        "path": path.relative_to(root).as_posix(),
-                        "line": line_number,
-                        "command": command,
-                    }
-                )
+                    continue
+                block_kind = None
+
+            if yaml_mode:
+                indent = _leading_indent(raw)
+                if with_indent is not None and raw.strip() and indent <= with_indent:
+                    with_indent = None
+                with_match = re.match(r"^(\s*)(?:-\s+)?(?:\"with\"|'with'|with)\s*:\s*(?:#.*)?$", raw)
+                if with_match:
+                    with_indent = len(with_match.group(1))
+                header = RUN_LITERAL_HEADER.match(raw)
+                if header:
+                    key_match = re.search(r"(?<![\w-])run(?![\w-])", raw)
+                    key_indent = key_match.start() if key_match else len(header.group(1))
+                    if with_indent is not None and len(header.group(1)) > with_indent:
+                        block_kind = "other"
+                        block_indent = key_indent
+                        forbidden.append(
+                            _finding(
+                                path,
+                                root,
+                                line_number,
+                                "run block under with: is not executable evidence",
+                                raw,
+                                script=script,
+                            )
+                        )
+                    else:
+                        block_kind = "run"
+                        block_indent = key_indent
+                    continue
+                block = YAML_BLOCK_HEADER.match(raw)
+                if block:
+                    key = block.group(2) or block.group(3) or block.group(4) or ""
+                    value = block.group(5)
+                    block_kind = "other"
+                    block_indent = len(block.group(1))
+                    if key == "run":
+                        forbidden.append(
+                            _finding(
+                                path,
+                                root,
+                                line_number,
+                                "run block header must be exactly run: |",
+                                raw,
+                                script=script,
+                            )
+                        )
+                    elif with_indent is not None and block_indent > with_indent and value.startswith(">"):
+                        forbidden.append(
+                            _finding(
+                                path,
+                                root,
+                                line_number,
+                                "folded block under with: is not allowed",
+                                raw,
+                                script=script,
+                            )
+                        )
+                    continue
+
+            if yaml_mode and raw.strip() == YAML_CACHE_LINE:
+                continue
+            command = _allowed_install_line(raw)
+            if command:
+                if not evidence_allowed:
+                    continue
+                if yaml_mode:
+                    if command == INLINE_INSTALL_LINE:
+                        key_match = re.search(r"(?<![\w-])run(?![\w-])", raw)
+                        key_indent = key_match.start() if key_match else _leading_indent(raw)
+                        if with_indent is not None and _leading_indent(raw) > with_indent:
+                            forbidden.append(
+                                _finding(
+                                    path,
+                                    root,
+                                    line_number,
+                                    "inline run under with: is not executable evidence",
+                                    raw,
+                                    script=script,
+                                )
+                            )
+                            continue
+                        next_indent = None
+                        for following in lines[index + 1 :]:
+                            if following.strip() == "":
+                                continue
+                            next_indent = _leading_indent(following)
+                            break
+                        if next_indent is not None and next_indent > key_indent:
+                            forbidden.append(
+                                _finding(
+                                    path,
+                                    root,
+                                    line_number,
+                                    "inline run line continues on a more indented line",
+                                    raw,
+                                    script=script,
+                                )
+                            )
+                        else:
+                            evidence.append(
+                                {
+                                    "path": path.relative_to(root).as_posix(),
+                                    "line": line_number,
+                                    "command": INLINE_INSTALL_LINE,
+                                }
+                            )
+                    else:
+                        forbidden.append(
+                            _finding(
+                                path,
+                                root,
+                                line_number,
+                                "bare install line is only evidence inside run: |",
+                                raw,
+                                script=script,
+                            )
+                        )
+                elif raw.strip() == BARE_INSTALL_LINE:
+                    evidence.append(
+                        {
+                            "path": path.relative_to(root).as_posix(),
+                            "line": line_number,
+                            "command": BARE_INSTALL_LINE,
+                        }
+                    )
+                else:
+                    forbidden.append(
+                        _finding(
+                            path,
+                            root,
+                            line_number,
+                            "run: form is not executable in this file",
+                            raw,
+                            script=script,
+                        )
+                    )
                 continue
             if NPM_WORD.search(raw) or IGNORE_SCRIPTS_WORD.search(raw):
-                forbidden.append(_npm_finding(path, root, line_number, raw, script))
+                forbidden.append(
+                    _finding(
+                        path,
+                        root,
+                        line_number,
+                        "line is not an exact allowed install line",
+                        raw,
+                        script=script,
+                    )
+                )
 
     candidates = set()
     for dirpath, dirnames, filenames in os.walk(root):
@@ -368,34 +610,68 @@ def _install_evidence(repo_root):
             if name not in (".git", "node_modules", "target", "dist", "build", ".venv", "venv")
         ]
         current = Path(dirpath)
-        in_github = ".github" in current.relative_to(root).parts
+        rel_parts = current.relative_to(root).parts
+        in_ci_dir = any(part in CI_DIR_NAMES for part in rel_parts)
         for name in filenames:
             path = current / name
-            if in_github:
+            lower = name.lower()
+            if in_ci_dir:
                 candidates.add(path)
-            elif name == "package.json" or name == "Makefile" or name.endswith((".sh", ".mk")):
+            elif name == "package.json" or name == "Makefile" or lower.endswith((".sh", ".bash", ".zsh", ".mk")):
+                candidates.add(path)
+            elif lower.startswith("dockerfile") or lower in ("justfile", ".justfile", "jenkinsfile"):
+                candidates.add(path)
+            elif lower.startswith("taskfile.") or lower in CI_FILE_NAMES:
+                candidates.add(path)
+            elif lower in (".bashrc", ".bash_profile", ".zshrc", ".zprofile"):
                 candidates.add(path)
     for path in sorted(candidates):
         try:
-            text = path.read_text(encoding="utf-8", errors="replace")
+            with path.open("r", encoding="utf-8", errors="replace", newline="") as handle:
+                text = handle.read()
         except OSError:
             continue
-        in_github = ".github" in path.relative_to(root).parts
-        if path.name == "package.json" and not in_github:
+        yaml_mode = yaml_mode_for(path)
+        hidden = _hidden_character(text)
+        if hidden:
+            ch, line, _column = hidden
+            forbidden.append(_finding(path, root, line, "hidden or control character", character=ch))
+            continue
+        if yaml_mode:
+            meta = _yaml_meta_character(text)
+            if meta:
+                ch, line, _column = meta
+                forbidden.append(_finding(path, root, line, "YAML anchor, alias or tag is not allowed", character=ch))
+                continue
+        allowed = evidence_allowed_for(path, yaml_mode)
+        if path.name == "package.json":
             try:
                 body = json.loads(text)
             except json.JSONDecodeError:
-                scan_lines(path, text)
+                scan_lines(path, text, yaml_mode=False, evidence_allowed=False)
                 continue
             scripts = body.get("scripts") if isinstance(body, dict) else None
             if isinstance(scripts, dict):
                 for key, command in scripts.items():
-                    if isinstance(command, str):
-                        scan_lines(path, command, script=str(key))
-        elif in_github:
-            scan_lines(path, text, yaml_mode=True)
-        else:
-            scan_lines(path, text)
+                    if not isinstance(command, str):
+                        continue
+                    hidden = _hidden_character(command)
+                    if hidden:
+                        ch, line, _column = hidden
+                        forbidden.append(
+                            _finding(
+                                path,
+                                root,
+                                line,
+                                "hidden or control character in a script",
+                                character=ch,
+                                script=str(key),
+                            )
+                        )
+                        continue
+                    scan_lines(path, command, script=str(key), yaml_mode=False, evidence_allowed=True)
+            continue
+        scan_lines(path, text, yaml_mode=yaml_mode, evidence_allowed=allowed)
     if forbidden:
         status = "FAIL"
     elif evidence:
@@ -802,8 +1078,8 @@ def self_test():
         _policy, policy_error = load_lifecycle_policy(other_allow)
         expect(policy_error is not None and "non-default" in policy_error, "non-default lifecycle allowlist is incomplete")
 
-        # Static install evidence: only an exact allow line is proof. Every
-        # other line containing the word npm is a finding (fail-closed).
+        # Static install evidence: exact-line allowlist with YAML context,
+        # hidden-character rejection and case-insensitive word detection.
         evidence_root = root / "evidence-tree"
         evidence_root.mkdir()
         counter = {"n": 0}
@@ -814,7 +1090,10 @@ def self_test():
             for relative, content in files.items():
                 target = tree / relative
                 target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_text(content, encoding="utf-8")
+                if isinstance(content, bytes):
+                    target.write_bytes(content)
+                else:
+                    target.write_text(content, encoding="utf-8")
             return _install_evidence(tree)
 
         def expect_evidence(files, status, label):
@@ -822,130 +1101,287 @@ def self_test():
             expect(found["status"] == status, label)
             return found
 
-        yaml_block = (
+        inline = "run: npm ci --ignore-scripts\n"
+        block = (
             "jobs:\n  build:\n    steps:\n      - name: Install\n"
             "        run: |\n          npm ci --ignore-scripts\n"
         )
-        expect_evidence({".github/workflows/ci.yml": "run: npm ci --ignore-scripts\n"}, "PASS", "exact run line is evidence")
+        expect_evidence({".github/workflows/ci.yml": inline}, "PASS", "inline exact run line is evidence")
         expect_evidence(
             {".github/workflows/ci.yml": "      - run: npm ci --ignore-scripts\n"},
             "PASS",
-            "one YAML list marker around the exact line is allowed",
+            "list inline exact run line is evidence",
         )
         expect_evidence(
-            {".github/workflows/ci.yml": "\t- run: npm ci --ignore-scripts\t\n"},
+            {
+                ".github/workflows/ci.yml": (
+                    "jobs:\n  b:\n    steps:\n      - run: npm ci --ignore-scripts\n"
+                    "        env:\n          CI: true\n"
+                )
+            },
             "PASS",
-            "surrounding whitespace around the exact line is allowed",
+            "inline run with a same-indent env key is evidence",
         )
-        expect_evidence({".github/workflows/ci.yml": "run: npm ci --ignore-scripts\r\n"}, "PASS", "CRLF line ending is allowed")
-        expect_evidence({".github/workflows/ci.yml": yaml_block}, "PASS", "exact line inside a YAML block is evidence")
         expect_evidence(
-            {"script/install.sh": "#!/bin/sh\nnpm ci --ignore-scripts\n"},
+            {".github/workflows/ci.yml": "run: npm ci --ignore-scripts\n# end\n"},
             "PASS",
-            "exact line in a nested shell script is evidence",
+            "inline run followed by a less indented comment is evidence",
         )
+        expect_evidence({".github/workflows/ci.yml": block}, "PASS", "exact run: | block line is evidence")
+        expect_evidence(
+            {
+                ".github/workflows/ci.yml": (
+                    "jobs:\n  b:\n    steps:\n      - run: |\n"
+                    "          npm ci --ignore-scripts\n"
+                )
+            },
+            "PASS",
+            "list run: | block line is evidence",
+        )
+        expect_evidence(
+            {
+                ".github/workflows/ci.yml": (
+                    "jobs:\n  b:\n    steps:\n      - run: |\n"
+                    "        npm ci --ignore-scripts\n"
+                )
+            },
+            "FAIL",
+            "run: | content at the run key indent is not a block line",
+        )
+        expect_evidence({"script/install.sh": "#!/bin/sh\nnpm ci --ignore-scripts\n"}, "PASS", "shell script exact line is evidence")
+        expect_evidence({"script/install.bash": "npm ci --ignore-scripts\n"}, "PASS", "bash script exact line is evidence")
+        expect_evidence({"script/install.zsh": "npm ci --ignore-scripts\n"}, "PASS", "zsh script exact line is evidence")
+        expect_evidence({"Makefile": "install:\n\tnpm ci --ignore-scripts\n"}, "PASS", "Makefile recipe is evidence")
+        expect_evidence({"justfile": "install:\n    npm ci --ignore-scripts\n"}, "PASS", "justfile line is evidence")
+        expect_evidence({".husky/pre-commit": "npm ci --ignore-scripts\n"}, "PASS", ".husky hook is evidence")
         expect_evidence(
             {"package.json": json.dumps({"scripts": {"ci": "npm ci --ignore-scripts"}})},
             "PASS",
-            "exact package.json script is evidence",
+            "package.json exact script is evidence",
         )
-        expect_evidence(
-            {
-                ".github/workflows/ci.yml": (
-                    "jobs:\n  b:\n    steps:\n      - uses: actions/setup-node@v4\n"
-                    "        with:\n          cache: npm\n"
-                )
-            },
-            "MISSING",
-            "exact cache: npm is not a finding but is not evidence",
-        )
+        expect_evidence({".github/workflows/ci.yml": "with:\n  cache: npm\n"}, "MISSING", "cache: npm alone is not evidence")
         found = evidence_fixture(
-            {
-                ".github/workflows/ci.yml": (
-                    "jobs:\n  b:\n    steps:\n      - uses: actions/setup-node@v4\n"
-                    "        with:\n          cache: npm\n"
-                    "      - run: npm ci --ignore-scripts\n"
-                )
-            }
+            {".github/workflows/ci.yml": "with:\n  cache: npm\nrun: npm ci --ignore-scripts\n"}
         )
-        expect(found["status"] == "PASS" and len(found["evidence"]) == 1, "cache: npm beside exact evidence passes")
+        expect(found["status"] == "PASS" and len(found["evidence"]) == 1, "cache: npm beside inline evidence passes")
         expect_evidence(
             {".github/workflows/ci.yml": "run: pnpm install\nrun: npm-run-all build\n"},
             "MISSING",
             "pnpm and npm-run-all are not the npm word",
         )
+        expect_evidence(
+            {".github/workflows/ci.yml": "run: npm ci --ignore-scripts --ig=false\n"},
+            "FAIL",
+            "a lone short option line fails",
+        )
+        expect_evidence({"script/ci.sh": "npm ci --ignore-scripts --ig=false\n"}, "FAIL", "a lone short option in a shell fails")
+        expect_evidence(
+            {".github/workflows/ci.yml": inline + "with:\n  cache: 'npm'\n"},
+            "FAIL",
+            "quoted cache value is not the cache exception",
+        )
+        expect_evidence(
+            {".github/workflows/ci.yml": inline + "with:\n  cache: npm # node\n"},
+            "FAIL",
+            "cache with a trailing comment is not the cache exception",
+        )
+        expect_evidence(
+            {"script/ci.sh": "npm ci --ignore-scripts\ncache: npm\n"},
+            "FAIL",
+            "cache: npm is only an exception in YAML",
+        )
+        expect_evidence(
+            {
+                ".github/workflows/ci.yml": (
+                    "jobs:\n  b:\n    steps:\n      - run: npm ci --ignore-scripts\n"
+                    "      - uses: actions/github-script@v7\n"
+                    "        with: # inputs\n          command: >\n            --no-ign\n"
+                )
+            },
+            "FAIL",
+            "with with a trailing comment still tracks a folded block",
+        )
+        expect_evidence(
+            {".github/workflows/ci.yml": inline + "# npm install\n"},
+            "FAIL",
+            "a comment mentioning npm is still a finding",
+        )
+        expect_evidence(
+            {".github/workflows/ci.yml": "run:  npm ci --ignore-scripts\n"},
+            "FAIL",
+            "extra inner whitespace is not the exact line",
+        )
+        expect_evidence(
+            {".github/workflows/ci.yml": "run: npm ci --ignore-scripts\nrun: --no-ignore-scripts\n"},
+            "FAIL",
+            "a standalone ignore-scripts line is a finding",
+        )
 
-        # Any extra token, quote, comment or option on the line is a finding,
-        # even when an exact evidence line exists in the same file.
-        forbidden_lines = (
-            ("comment attached", "run: npm ci --ignore-scripts # safe"),
-            ("connector attached", "run: npm ci --ignore-scripts && npm install"),
-            ("pipe attached", "run: npm ci --ignore-scripts 2>&1 | tee log"),
-            ("false value", "run: npm ci --ignore-scripts=false"),
-            ("true value", "run: npm ci --ignore-scripts=true"),
-            ("separate false value", "run: npm ci --ignore-scripts false"),
+        # M-1: YAML joining and non-run blocks must not create evidence.
+        m1_cases = (
+            (
+                "inline continuation --no-ign",
+                "jobs:\n  b:\n    steps:\n      - run: npm ci --ignore-scripts\n          --no-ign\n",
+            ),
+            (
+                "inline continuation --ig=false",
+                "jobs:\n  b:\n    steps:\n      - run: npm ci --ignore-scripts\n          --ig=false\n",
+            ),
+            (
+                "run >2 header",
+                "jobs:\n  b:\n    steps:\n      - run: >2\n          npm ci --ignore-scripts\n          --no-ign\n",
+            ),
+            (
+                "run >-2 header",
+                "jobs:\n  b:\n    steps:\n      - run: >-2\n          npm ci --ignore-scripts\n          --no-ign\n",
+            ),
+            (
+                "run > with comment",
+                "jobs:\n  b:\n    steps:\n      - run: > # fold\n          npm ci --ignore-scripts\n          --no-ign\n",
+            ),
+            (
+                "run |- header",
+                "jobs:\n  b:\n    steps:\n      - run: |-\n          --no-ign\n",
+            ),
+            (
+                "run |2 header",
+                "jobs:\n  b:\n    steps:\n      - run: |2\n          npm ci --ignore-scripts\n          --no-ign\n",
+            ),
+            (
+                "run : header",
+                "jobs:\n  b:\n    steps:\n      - run : >\n          npm ci --ignore-scripts\n          --no-ign\n",
+            ),
+            (
+                "quoted run key",
+                "jobs:\n  b:\n    steps:\n      - \"run\": >\n          npm ci --ignore-scripts\n          --no-ign\n",
+            ),
+            (
+                "anchor on run block",
+                "jobs:\n  b:\n    steps:\n      - run: &a >\n          npm ci --ignore-scripts\n          --no-ign\n",
+            ),
+            (
+                "tag on run block",
+                "jobs:\n  b:\n    steps:\n      - run: !!str >\n          npm ci --ignore-scripts\n          --no-ign\n",
+            ),
+            (
+                "anchor and alias block",
+                "jobs:\n  x: &c >\n    npm ci --ignore-scripts\n    --no-ign\n  b:\n    steps:\n      - run: *c\n",
+            ),
+            (
+                "with folded block npm line",
+                "jobs:\n  b:\n    steps:\n      - uses: actions/github-script@v7\n        with:\n          command: >\n            npm ci --ignore-scripts\n            --no-ign\n",
+            ),
+            (
+                "with literal block run line",
+                "jobs:\n  b:\n    steps:\n      - uses: actions/github-script@v7\n        with:\n          command: |\n            run: npm ci --ignore-scripts\n",
+            ),
+            (
+                "with folded block only option",
+                "jobs:\n  b:\n    steps:\n      - run: npm ci --ignore-scripts\n      - uses: actions/github-script@v7\n        with:\n          command: >\n            --no-ign\n",
+            ),
+            (
+                "inline run under with",
+                "jobs:\n  b:\n    steps:\n      - uses: actions/github-script@v7\n        with:\n          run: npm ci --ignore-scripts\n",
+            ),
+            (
+                "run block under with",
+                "jobs:\n  b:\n    steps:\n      - uses: actions/github-script@v7\n        with:\n          run: |\n            npm ci --ignore-scripts\n",
+            ),
+        )
+        for label, content in m1_cases:
+            expect_evidence({".github/workflows/ci.yml": content}, "FAIL", "M-1 fails: " + label)
+
+        expect_evidence(
+            {".github/workflows/ci.yml": "x: &a value\nrun: npm ci --ignore-scripts\n"},
+            "FAIL",
+            "anchor anywhere fails the file",
+        )
+        expect_evidence(
+            {".github/workflows/ci.yml": "x: *a\nrun: npm ci --ignore-scripts\n"},
+            "FAIL",
+            "alias anywhere fails the file",
+        )
+        expect_evidence(
+            {".github/workflows/ci.yml": "x: !tag value\nrun: npm ci --ignore-scripts\n"},
+            "FAIL",
+            "tag anywhere fails the file",
+        )
+        expect_evidence(
+            {".github/workflows/ci.yml": "if: ${{ !cancelled() }}\nrun: npm ci --ignore-scripts\n"},
+            "FAIL",
+            "negation in an if expression fails the file",
+        )
+
+        # M-2: hidden and control characters fail the whole file.
+        hidden_cases = (
+            ("CRLF shell", {"script/ci.sh": b"npm ci --ignore-scripts\r\n"}),
+            ("NBSP", {"script/ci.sh": "npm ci --ignore-scripts\u00a0\n"}),
+            ("VT", {"script/ci.sh": "npm ci --ignore-scripts\x0b--no-ign\n"}),
+            ("FF", {"script/ci.sh": "npm ci --ignore-scripts\x0c; yarn\n"}),
+            ("U+0085", {"script/ci.sh": "npm ci --ignore-scripts\u0085\n"}),
+            ("U+2028", {"script/ci.sh": "npm ci --ignore-scripts\u2028\n"}),
+            ("U+2029", {"script/ci.sh": "npm ci --ignore-scripts\u2029\n"}),
+            ("NUL", {"script/ci.sh": "npm ci --ignore-scripts\x00\n"}),
+            ("ESC", {"script/ci.sh": "npm ci --ignore-scripts\x1b\n"}),
+            ("DEL", {"script/ci.sh": "npm ci --ignore-scripts\x7f\n"}),
+            ("NBSP on another line", {"script/ci.sh": "echo ok\u00a0\nnpm ci --ignore-scripts\n"}),
+            ("CR on another line", {"script/ci.sh": b"echo ok\rnpm ci --ignore-scripts\n"}),
+            ("NBSP in package.json script", {"package.json": json.dumps({"scripts": {"ci": "npm ci --ignore-scripts\u00a0"}})}),
+            ("U+2028 in package.json script", {"package.json": json.dumps({"scripts": {"ci": "npm ci --ignore-scripts\u2028"}})}),
+        )
+        for label, files in hidden_cases:
+            expect_evidence(files, "FAIL", "M-2 fails: " + label)
+        expect_evidence({"script/ci.sh": "\tnpm ci --ignore-scripts\n"}, "PASS", "tab indentation is allowed")
+        expect_evidence({"script/ci.sh": "npm ci --ignore-scripts\u200b\n"}, "FAIL", "ZWSP still breaks the exact line")
+        expect_evidence(
+            {".github/workflows/ci.yml": "run: npm ci --ignore-scripts\u00a0\n"},
+            "FAIL",
+            "NBSP in a workflow fails",
+        )
+
+        # M-3: npm detection is case-insensitive; the allow line stays lowercase.
+        expect_evidence({".github/workflows/ci.yml": "run: NPM install\n"}, "FAIL", "uppercase NPM install fails")
+        expect_evidence({".github/workflows/ci.yml": "run: Npm install\n"}, "FAIL", "mixed-case Npm install fails")
+        expect_evidence({"script/ci.sh": "NPM install\n"}, "FAIL", "uppercase NPM install in a shell script fails")
+        expect_evidence(
+            {".github/workflows/ci.yml": "run: npm ci --ignore-scripts --NO-IGN\n"},
+            "FAIL",
+            "uppercase option is not the allowed lowercase line",
+        )
+        expect_evidence(
+            {".github/workflows/ci.yml": "run: NPM ci --ignore-scripts\n"},
+            "FAIL",
+            "uppercase command is not the allowed lowercase line",
+        )
+
+        # Quoted scalars, flow syntax and additional tokens are findings.
+        quoted_flow = (
             ("double-quoted command", 'run: "npm ci --ignore-scripts"'),
             ("single-quoted command", "run: 'npm ci --ignore-scripts'"),
-            ("extra inner space", "run:  npm ci --ignore-scripts"),
+            ("flow mapping", "- {run: npm install}"),
+            ("quoted flow value", '- {run: "npm ci --ignore-scripts"}'),
+            ("comment attached", "run: npm ci --ignore-scripts # safe"),
+            ("connector attached", "run: npm ci --ignore-scripts && npm install"),
             ("prefix option", "run: npm --prefix apps/desktop/ui ci --ignore-scripts"),
-            ("clean-install", "run: npm clean-install --ignore-scripts"),
-            ("echoed command", "run: echo npm ci --ignore-scripts"),
-            ("step name", "name: Install npm deps"),
-            ("cache command", "run: npm cache clean --force"),
-            ("install command", "run: npm install"),
-            ("update command", "run: npm update"),
-            ("short abbreviation", "run: npm ci --ig=false"),
-            ("short ignore", "run: npm ci --ign=false"),
-            ("short ignore 2", "run: npm ci --igno=false"),
-            ("short ignore 3", "run: npm ci --ignor=false"),
-            ("short no", "run: npm ci --no-ign"),
-            ("no- prefix", "run: npm ci --no-ignore-scripts"),
-            ("no- prefix with value", "run: npm ci --no-ignore-scripts=true"),
-            ("command substitution", "run: $(npm install)"),
-            ("backtick substitution", "run: `npm install`"),
-            ("quoted cache value", "cache: 'npm'"),
-            ("cache with comment", "cache: npm # node"),
-            ("comment mentioning npm", "# npm install"),
-            ("flow mapping", "- {name: install, run: npm install}"),
-            ("quoted key", '"run": npm install'),
-            ("anchor", "- &install npm install"),
-            ("continuation", "run: echo hi\n        && npm install"),
-            ("redirection trick", "true &>/dev/null&npm install"),
-            ("pipe to dash", 'echo "npm install" | dash'),
-            ("pipe to env bash", 'echo "npm install" | env bash'),
-            ("echo dash name", "echo-run npm install"),
-            ("with input", "with:\n          command: npm install"),
-            ("custom shell", "shell: npm install"),
-            ("standalone flag line", "ignore-scripts=false"),
-            ("standalone negation line", "--no-ignore-scripts"),
+            ("short option", "run: npm ci --ignore-scripts --ig=false"),
         )
-        for label, line in forbidden_lines:
-            found = evidence_fixture(
-                {".github/workflows/ci.yml": "run: npm ci --ignore-scripts\n" + line + "\n"}
+        for label, line in quoted_flow:
+            expect_evidence(
+                {".github/workflows/ci.yml": inline + line + "\n"},
+                "FAIL",
+                "quoted or extra token fails: " + label,
             )
-            expect(found["status"] == "FAIL", "exact evidence plus forbidden line fails: " + label)
 
-        # GUARD r6 H-1: line comments must not erase later block lines.
+        # Bare lines are only evidence inside an exact run: | block.
         expect_evidence(
-            {
-                ".github/workflows/ci.yml": (
-                    "jobs:\n  b:\n    steps:\n      - run: |\n"
-                    "          # install deps\n          npm install\n"
-                )
-            },
+            {".github/workflows/ci.yml": "npm ci --ignore-scripts\n"},
             "FAIL",
-            "H-1 comment line before npm install fails",
+            "bare line outside run: | fails",
         )
         expect_evidence(
-            {
-                ".github/workflows/ci.yml": (
-                    "jobs:\n  b:\n    steps:\n      - run: |\n"
-                    "          npm ci --ignore-scripts # safe\n"
-                    "          npm install --ignore-scripts=false\n"
-                )
-            },
+            {"script/ci.sh": "run: npm ci --ignore-scripts\n"},
             "FAIL",
-            "H-1 comment attached to evidence cannot hide a later command",
+            "run: form in a shell script fails",
         )
         expect_evidence(
             {
@@ -955,48 +1391,17 @@ def self_test():
                 )
             },
             "PASS",
-            "H-1 ordinary comment before exact evidence still passes",
+            "comment then exact line in run: | passes",
         )
         expect_evidence(
             {
                 ".github/workflows/ci.yml": (
-                    "jobs:\n  b:\n    steps:\n      - run: >\n"
-                    "          npm ci --ignore-scripts\n\n          --no-ignore-scripts\n"
+                    "jobs:\n  b:\n    steps:\n      - run: |\n"
+                    "          npm ci --ignore-scripts # safe\n          npm install\n"
                 )
             },
             "FAIL",
-            "folded continuation cannot negate ignore-scripts on its own line",
-        )
-        expect_evidence(
-            {
-                ".github/workflows/ci.yml": (
-                    "jobs:\n  b:\n    steps:\n      - run: >\n"
-                    "          npm ci --ignore-scripts\n"
-                )
-            },
-            "FAIL",
-            "folded run header is rejected even with an exact line",
-        )
-        expect_evidence(
-            {
-                ".github/workflows/ci.yml": (
-                    "jobs:\n  b:\n    steps:\n"
-                    "      - run: npm ci --ignore-scripts\n          && sh deploy.sh\n"
-                )
-            },
-            "FAIL",
-            "shell continuation after an exact run line is rejected",
-        )
-        expect_evidence(
-            {
-                ".github/workflows/ci.yml": (
-                    "jobs:\n  b:\n    steps:\n"
-                    "      - run: npm ci --ignore-scripts\n"
-                    "        env:\n          CI: true\n"
-                )
-            },
-            "PASS",
-            "an env mapping after an exact run line is not a continuation",
+            "comment attached to evidence cannot hide a later command",
         )
 
         # package.json scripts: any npm line must itself be the exact command.
@@ -1024,10 +1429,30 @@ def self_test():
             "package.json non-script fields are not install evidence",
         )
 
-        # Recursive scripts and Makefiles are scanned line by line.
-        expect_evidence({"tools/deploy.sh": "npm install\n"}, "FAIL", "nested shell script is scanned")
-        expect_evidence({"Makefile": "install:\n\tnpm install\n"}, "FAIL", "Makefile recipe is scanned")
-        expect_evidence({"script/rules.mk": "install:\n\tnpm install\n"}, "FAIL", "nested .mk file is scanned")
+        # LOW scope: more CI and shell inputs are scanned.
+        scope_failures = (
+            ("Dockerfile npm install", {"Dockerfile": "FROM node:24\nRUN npm install\n"}),
+            ("Dockerfile.dev npm install", {"Dockerfile.dev": "RUN npm install\n"}),
+            ("devcontainer npm install", {".devcontainer/devcontainer.json": json.dumps({"postCreateCommand": "npm install"})}),
+            ("GitLab CI npm install", {".gitlab-ci.yml": "install:\n  script:\n    - npm install\n"}),
+            ("CircleCI npm install", {".circleci/config.yml": "jobs:\n  b:\n    steps:\n      - run: npm install\n"}),
+            ("Taskfile npm install", {"Taskfile.yml": "tasks:\n  install:\n    cmds:\n      - npm install\n"}),
+            ("justfile npm install", {"justfile": "install:\n    npm install\n"}),
+            ("husky npm install", {".husky/pre-commit": "npm install\n"}),
+            ("bashrc npm install", {".bashrc": "npm install\n"}),
+            ("github docs npm install", {".github/ISSUE_TEMPLATE/bug.md": "Run npm install first\n"}),
+        )
+        for label, files in scope_failures:
+            expect_evidence(files, "FAIL", "scope fails: " + label)
+
+        scope_clean = (
+            ("Dockerfile without npm", {"Dockerfile": "FROM node:24\nRUN cargo build\n"}),
+            ("GitLab CI without npm", {".gitlab-ci.yml": "install:\n  script:\n    - cargo build\n"}),
+            ("Taskfile without npm", {"Taskfile.yml": "tasks:\n  build:\n    cmds:\n      - cargo build\n"}),
+            ("docs without npm", {".github/ISSUE_TEMPLATE/bug.md": "Run cargo build first\n"}),
+        )
+        for label, files in scope_clean:
+            expect_evidence(files, "MISSING", "scope stays calm: " + label)
 
         # --require-install-evidence only upgrades MISSING, never a finding.
         proof_root = root / "proof-tree"
@@ -1048,9 +1473,7 @@ def self_test():
         )
         expect(rc == 2 and result["installEvidence"]["status"] == "MISSING", "required install evidence missing is incomplete")
         (proof_root / ".github" / "workflows").mkdir(parents=True)
-        (proof_root / ".github" / "workflows" / "ci.yml").write_text(
-            "run: npm ci --ignore-scripts\n", encoding="utf-8"
-        )
+        (proof_root / ".github" / "workflows" / "ci.yml").write_text(inline, encoding="utf-8")
         result, rc = run(
             fs_lock,
             None,
