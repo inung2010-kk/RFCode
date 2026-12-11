@@ -10,6 +10,7 @@ mod batch;
 mod bridge;
 mod composer;
 mod composer_view;
+mod connection_view;
 mod folders;
 #[cfg(feature = "dev-frames")]
 mod frames;

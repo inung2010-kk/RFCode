@@ -7,7 +7,7 @@ use gpui::{
     AnyElement, Context, Div, Focusable, KeyDownEvent, MouseButton, Role, SharedString, Stateful, Window, div, list,
     prelude::*, px, uniform_list,
 };
-use rf_code_state::{ConnectionState, Decision, EnginePhase};
+use rf_code_state::{ConnectionBlock, Decision, EnginePhase};
 
 use super::{AppView, Tone, failure_text, session_time};
 use crate::a11y::DisabledButton;
@@ -279,7 +279,7 @@ impl AppView {
                             .w_full()
                             .child(messages)
                             .when(empty && self.state.folder().is_none(), |d| d.child(self.no_folder_state(cx)))
-                            .when(empty && self.state.folder().is_some(), |d| d.child(self.empty_state()))
+                            .when(empty && self.state.folder().is_some(), |d| d.child(self.empty_state(cx)))
                             .when(show_jump, |d| d.child(self.jump_button(cx))),
                     )
                     .child(
@@ -354,14 +354,20 @@ impl AppView {
     }
 
     /// v0.1 §3 empty state, the "Connecting" notice and the no-provider card (ATLAS 2026-12-11).
-    fn empty_state(&self) -> Div {
+    fn empty_state(&self, cx: &mut Context<Self>) -> Div {
         let phase = self.state.phase();
         let connecting = matches!(phase, EnginePhase::Idle | EnginePhase::Starting { .. })
             || (matches!(phase, EnginePhase::Ready)
                 && self.state.session_id().is_none()
                 && self.state.active().is_loaded());
+        // G4-C: the card follows Send's rule; a sign-in or check in progress says so in the bar.
+        let block = self.state.connection_block();
         let no_provider = matches!(phase, EnginePhase::Ready)
-            && !self.state.connection().is_some_and(|c| c.state == ConnectionState::Ready);
+            && matches!(block, Some(ConnectionBlock::NoProvider | ConnectionBlock::Unavailable));
+        let card = match block {
+            Some(ConnectionBlock::Unavailable) => "The AI provider is not available.",
+            _ => "No AI provider connected.",
+        };
         let place: Vec<String> = self.workspace.folder.iter().chain(self.workspace.branch.iter()).cloned().collect();
         div()
             .absolute()
@@ -400,7 +406,7 @@ impl AppView {
                         .id("provider")
                         .role(Role::Group)
                         .accessibility_id("provider")
-                        .aria_label("No AI provider connected.")
+                        .aria_label(card)
                         .mt(theme::SP3)
                         .p(theme::SP3)
                         .rounded(theme::R_CARD)
@@ -410,20 +416,24 @@ impl AppView {
                         .flex()
                         .flex_col()
                         .gap(theme::SP2)
-                        .child(
-                            theme::LABEL.on(div()).text_color(theme::text_primary()).child("No AI provider connected."),
-                        )
+                        .child(theme::LABEL.on(div()).text_color(theme::text_primary()).child(card))
                         .child(
                             div()
                                 .flex()
                                 .items_center()
                                 .gap(theme::SP2)
-                                .child(disabled_neutral("open-settings", "Open Settings"))
+                                .child(
+                                    neutral_button("open-settings", "Open Settings")
+                                        .aria_keyshortcuts("Command+Comma")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.on_open_settings(&super::OpenSettings, window, cx)
+                                        })),
+                                )
                                 .child(
                                     theme::META
                                         .on(div())
                                         .text_color(theme::text_secondary())
-                                        .child("Available in a later version"),
+                                        .child("Connect Claude Code or ChatGPT in Settings."),
                                 ),
                         ),
                 )
@@ -698,7 +708,12 @@ impl AppView {
         let face = circle()
             .bg(theme::bg_raised())
             .child(Icon::Send.element().size(theme::ICON).text_color(theme::text_secondary()));
-        DisabledButton::new("send", "Send", face).into_any_element()
+        // G4-C: the connection's reason is read with the disabled Send (`AXHelp`).
+        let send = DisabledButton::new("send", "Send", face);
+        match self.state.connection_block() {
+            Some(block) if self.state.folder().is_some() => send.description(block.text()).into_any_element(),
+            _ => send.into_any_element(),
+        }
     }
 }
 

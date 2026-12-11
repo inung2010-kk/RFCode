@@ -1,23 +1,31 @@
 //! The Settings window (⌘,, G4-A §1-2): Appearance (translucent window, saved), Conversations
-//! (count, size, Delete All), Connection (shown, disabled until a later version) and About.
+//! (count, size, Delete All), Connection (G4-C: sign in, check, accounts) and About.
 //!
 //! It owns no state: it reads [`AppView::settings_info`] when drawn and changes things through
 //! the main window's view, so the reducer stays the one place that decides. The main view asks it
 //! to redraw when what it shows changes (no observer on every main-window redraw).
 
+use std::collections::HashMap;
+use std::rc::Rc;
+
 use gpui::{
-    AnyWindowHandle, App, Context, Div, FocusHandle, Focusable, KeyDownEvent, PromptButton, PromptLevel, Role,
-    SharedString, Stateful, WeakEntity, Window, accesskit::Toggled, div, prelude::*, px,
+    AnyElement, AnyWindowHandle, App, Context, Div, Entity, FocusHandle, Focusable, KeyDownEvent, PromptButton,
+    PromptLevel, Role, SharedString, Stateful, Subscription, WeakEntity, Window, accesskit::Toggled, div, prelude::*,
+    px,
 };
+use rf_code_state::{Account, ConnectTarget, Input, Provider, is_label};
 
 use crate::a11y::DisabledButton;
-use crate::app_view::{AppView, CloseWindow, Quit};
+use crate::app_view::{AppView, CloseWindow, Escape, NewLine, Quit, Submit};
+use crate::composer_view::ComposerInput;
+use crate::connection_view::{self, CHATGPT_NOTE, CLAUDE_NOTE, ConnectionInfo, NO_FOLDER, provider_name};
 use crate::icons::Icon;
+use crate::keys::{self, ReturnAction};
 use crate::store::{self, Usage};
 use crate::theme;
 
 /// What the Settings window shows, read from the main view.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct SettingsInfo {
     pub translucent: bool,
     /// Reduce transparency or Increase contrast is on: the window stays opaque whatever the choice.
@@ -28,6 +36,8 @@ pub struct SettingsInfo {
     pub unreadable: usize,
     /// Conversations with at least one question, saved or not yet.
     pub conversations: usize,
+    /// Settings › Connection (G4-C).
+    pub connection: ConnectionInfo,
 }
 
 pub struct SettingsView {
@@ -37,12 +47,27 @@ pub struct SettingsView {
     translucent_focus: FocusHandle,
     delete_focus: FocusHandle,
     prompting: bool,
+    /// Connection buttons by id, so each keeps its focus between redraws.
+    buttons: HashMap<SharedString, FocusHandle>,
+    /// The ChatGPT account being renamed and its field.
+    rename: Option<(String, Entity<ComposerInput>)>,
+    _closed: Subscription,
 }
 
 impl SettingsView {
     pub fn new(app: WeakEntity<AppView>, main: AnyWindowHandle, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let translucent_focus = cx.focus_handle().tab_index(0).tab_stop(true);
         window.focus(&translucent_focus, cx);
+        // Closing Settings (any way) cancels only the running sign-in attempt; it signs nothing
+        // out (G4-C §4). Deferred: the main view is not updated inside this window's release.
+        let closed = cx.on_release(|this: &mut Self, cx| {
+            let (app, main) = (this.app.clone(), this.main);
+            cx.defer(move |cx| {
+                let _ = main.update(cx, |_, window, cx| {
+                    let _ = app.update(cx, |app, cx| app.settings_closed(window, cx));
+                });
+            });
+        });
         Self {
             app,
             main,
@@ -50,6 +75,9 @@ impl SettingsView {
             translucent_focus,
             delete_focus: cx.focus_handle().tab_index(1).tab_stop(true),
             prompting: false,
+            buttons: HashMap::new(),
+            rename: None,
+            _closed: closed,
         }
     }
 
@@ -195,19 +223,273 @@ impl SettingsView {
         body.child(div().pt(theme::SP1).child(delete))
     }
 
-    fn connection(&self) -> Div {
-        let row = |id: &'static str, name: &'static str| {
-            div()
+    /// A connection change goes to the main view's reducer, which decides whether it runs.
+    fn send(&self, input: Input, cx: &mut App) {
+        self.on_app(cx, move |app, window, cx| app.connection_input(input, window, cx));
+    }
+
+    /// A focusable button (Return/Space press it), or a disabled one when `enabled` is false.
+    fn act(
+        &mut self,
+        id: impl Into<SharedString>,
+        label: impl Into<SharedString>,
+        enabled: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+        run: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> AnyElement {
+        let (id, label) = (id.into(), label.into());
+        if !enabled {
+            return disabled(id, label).into_any_element();
+        }
+        let focus =
+            self.buttons.entry(id.clone()).or_insert_with(|| cx.focus_handle().tab_index(2).tab_stop(true)).clone();
+        let run = Rc::new(run);
+        let key = run.clone();
+        ring(
+            focus.is_focused(window),
+            button(id, label)
+                .track_focus(&focus)
+                .on_click(cx.listener(move |this, _, window, cx| run(this, window, cx)))
+                .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                    if Self::pressed(event) {
+                        cx.stop_propagation();
+                        key(this, window, cx);
+                    }
+                })),
+        )
+        .into_any_element()
+    }
+
+    fn connection(&mut self, info: &ConnectionInfo, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let body = section("Connection");
+        if !info.folder {
+            let row = |id: &'static str, name: &'static str| {
+                provider_row(name, NO_FOLDER).child(disabled(id, "Connect").description(NO_FOLDER))
+            };
+            return body
+                .child(note(NO_FOLDER))
+                .child(row("connect-claude", "Claude Code"))
+                .child(row("connect-chatgpt", "ChatGPT"));
+        }
+        let claude = self.claude(info, window, cx);
+        let chatgpt = self.chatgpt(info, window, cx);
+        let mut body = body.child(claude).child(chatgpt);
+        if let Some(outcome) = &info.outcome {
+            let text = connection_view::outcome_text(outcome);
+            body = body.child(
+                theme::META
+                    .on(div().id("connection-outcome"))
+                    .role(Role::Status)
+                    .aria_label(text.clone())
+                    .text_color(theme::text_primary())
+                    .child(text),
+            );
+        }
+        body
+    }
+
+    fn claude(&mut self, info: &ConnectionInfo, window: &Window, cx: &mut Context<Self>) -> Div {
+        let p = Provider::ClaudeCode;
+        let mut buttons = div().flex().flex_wrap().gap(theme::SP2);
+        if info.signing_in(p) {
+            buttons = buttons.child(self.act("cancel-claude", "Cancel", info.can_change, window, cx, |this, _, cx| {
+                this.send(Input::CancelSignIn, cx)
+            }));
+        } else {
+            buttons = buttons
+                .child(self.act(
+                    "sign-in-claude",
+                    "Sign in to Claude Code",
+                    info.can_sign_in(p),
+                    window,
+                    cx,
+                    |this, _, cx| this.send(Input::SignIn { provider: Provider::ClaudeCode, local_id: None }, cx),
+                ))
+                .child(self.act("check-claude", "Check connection", info.can_start(p), window, cx, |this, _, cx| {
+                    this.send(Input::Connect(ConnectTarget::ClaudeCode { model: None }), cx)
+                }));
+        }
+        if info.can_disconnect(p) {
+            buttons = buttons.child(self.act("disconnect-claude", "Disconnect", true, window, cx, |this, _, cx| {
+                this.send(Input::Disconnect(Provider::ClaudeCode), cx)
+            }));
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap(theme::SP2)
+            .pb(theme::SP3)
+            .child(provider_row(provider_name(p), &info.status_text(p)))
+            .child(note(CLAUDE_NOTE))
+            .child(buttons)
+    }
+
+    fn chatgpt(&mut self, info: &ConnectionInfo, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let p = Provider::ChatGpt;
+        let mut buttons = div().flex().flex_wrap().gap(theme::SP2);
+        if info.signing_in(p) {
+            buttons =
+                buttons.child(self.act("cancel-chatgpt", "Cancel", info.can_change, window, cx, |this, _, cx| {
+                    this.send(Input::CancelSignIn, cx)
+                }));
+        } else {
+            buttons = buttons.child(self.act(
+                "sign-in-chatgpt",
+                "Sign in with ChatGPT",
+                info.can_sign_in(p),
+                window,
+                cx,
+                |this, _, cx| this.send(Input::SignIn { provider: Provider::ChatGpt, local_id: None }, cx),
+            ));
+        }
+        if info.can_disconnect(p) {
+            buttons = buttons.child(self.act("disconnect-chatgpt", "Disconnect", true, window, cx, |this, _, cx| {
+                this.send(Input::Disconnect(Provider::ChatGpt), cx)
+            }));
+        }
+        let mut block = div()
+            .flex()
+            .flex_col()
+            .gap(theme::SP2)
+            .child(provider_row(provider_name(p), &info.status_text(p)))
+            .child(note(CHATGPT_NOTE))
+            .child(buttons);
+        match &info.accounts {
+            Some(accounts) if accounts.is_empty() => block = block.child(note("No ChatGPT accounts on this Mac.")),
+            Some(accounts) => {
+                for (ix, account) in accounts.iter().enumerate() {
+                    let row = self.account(info, ix, account, window, cx);
+                    block = block.child(row);
+                }
+            }
+            None => {}
+        }
+        block
+    }
+
+    fn account(
+        &mut self,
+        info: &ConnectionInfo,
+        ix: usize,
+        account: &Account,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let mut detail = account.email.clone().unwrap_or_default();
+        if account.active {
+            detail = if detail.is_empty() { "Active".into() } else { format!("{detail} \u{b7} Active") };
+        }
+        if !account.plan_enabled {
+            detail = if detail.is_empty() {
+                "This plan cannot be used here".into()
+            } else {
+                format!("{detail} \u{b7} This plan cannot be used here")
+            };
+        }
+        let row = provider_row(&account.label, &detail);
+        let manage = info.can_manage_accounts();
+        let id = account.local_id.clone();
+        if let Some((_, field)) = self.rename.as_ref().filter(|(local, _)| *local == account.local_id) {
+            let field = field.clone();
+            let save_id = id.clone();
+            let edit = div()
                 .flex()
                 .items_center()
                 .gap(theme::SP2)
-                .child(theme::LABEL.on(div()).flex_1().text_color(theme::text_primary()).child(name))
-                .child(disabled(id, "Connect"))
-        };
-        section("Connection")
-            .child(row("connect-claude", "Claude Code"))
-            .child(row("connect-chatgpt", "ChatGPT"))
-            .child(note("Available in a later version"))
+                .child(
+                    div()
+                        .flex_1()
+                        .px(theme::SP2)
+                        .rounded(theme::R_CONTROL)
+                        .border_1()
+                        .border_color(theme::border_control())
+                        .child(field),
+                )
+                .child(self.act(format!("rename-save-{ix}"), "Save", manage, window, cx, move |this, window, cx| {
+                    this.save_rename(&save_id, window, cx)
+                }))
+                .child(self.act(format!("rename-cancel-{ix}"), "Cancel", true, window, cx, |this, _, cx| {
+                    this.rename = None;
+                    cx.notify();
+                }));
+            return div().flex().flex_col().gap(theme::SP1).pl(theme::SP3).child(row).child(edit);
+        }
+        let mut buttons = div().flex().flex_wrap().gap(theme::SP2);
+        let can_use = manage && account.plan_enabled && info.can_start(Provider::ChatGpt);
+        if account.active {
+            let target = id.clone();
+            buttons =
+                buttons.child(self.act(format!("connect-{ix}"), "Connect", can_use, window, cx, move |this, _, cx| {
+                    this.send(Input::Connect(ConnectTarget::ChatGpt { local_id: target.clone(), model: None }), cx)
+                }));
+        } else {
+            let target = id.clone();
+            buttons = buttons.child(self.act(format!("use-{ix}"), "Use", can_use, window, cx, move |this, _, cx| {
+                this.send(Input::UseAccount(target.clone()), cx)
+            }));
+        }
+        let target = id.clone();
+        let label = account.label.clone();
+        buttons = buttons.child(self.act(
+            format!("rename-{ix}"),
+            "Rename\u{2026}",
+            manage,
+            window,
+            cx,
+            move |this, window, cx| this.start_rename(&target, &label, window, cx),
+        ));
+        buttons =
+            buttons.child(self.act(format!("sign-out-{ix}"), "Sign Out", manage, window, cx, move |this, _, cx| {
+                this.send(Input::SignOutAccount(id.clone()), cx)
+            }));
+        div().flex().flex_col().gap(theme::SP1).pl(theme::SP3).child(row).child(buttons)
+    }
+
+    fn start_rename(&mut self, local_id: &str, label: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let field = cx.new(|cx| ComposerInput::named("rename-account", "Account name", cx));
+        field.update(cx, |f, cx| f.set_text(label, window, cx));
+        window.focus(&field.focus_handle(cx), cx);
+        self.rename = Some((local_id.to_string(), field));
+        cx.notify();
+    }
+
+    /// Save the typed name when it is a valid label (one line, not empty, short).
+    fn save_rename(&mut self, local_id: &str, _: &mut Window, cx: &mut Context<Self>) {
+        let Some((_, field)) = self.rename.as_ref().filter(|(local, _)| local == local_id) else { return };
+        let label = field.read(cx).text().trim().to_string();
+        if !is_label(&label) {
+            return;
+        }
+        self.rename = None;
+        self.send(Input::RenameAccount { local_id: local_id.to_string(), label }, cx);
+        cx.notify();
+    }
+
+    /// Return in the rename field saves (not while the input method composes).
+    fn on_submit(&mut self, _: &Submit, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((local_id, field)) = self.rename.clone() else { return };
+        if !field.focus_handle(cx).is_focused(window) {
+            return;
+        }
+        let mut ime = field.read(cx).ime();
+        if ime.inline_syllable && !ime.busy() {
+            field.update(cx, |f, _| f.close_inline_syllable());
+            ime.inline_syllable = true;
+        }
+        if keys::composer_return(ime, false, true) == ReturnAction::Submit {
+            self.save_rename(&local_id, window, cx);
+        }
+    }
+
+    fn on_escape(&mut self, _: &Escape, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((_, field)) = &self.rename
+            && !field.read(cx).ime().busy()
+        {
+            self.rename = None;
+            window.focus(&self.focus_handle, cx);
+            cx.notify();
+        }
     }
 
     fn about(&self) -> Div {
@@ -249,12 +531,35 @@ fn note(text: &str) -> Div {
     theme::META.on(div()).text_color(theme::text_secondary()).child(SharedString::from(text.to_string()))
 }
 
-fn button(id: &'static str, label: &'static str) -> Stateful<Div> {
+/// A provider or account name with one line of state beside it.
+fn provider_row(name: &str, state: &str) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(theme::SP2)
+        .child(
+            theme::LABEL
+                .on(div())
+                .flex_none()
+                .text_color(theme::text_primary())
+                .child(SharedString::from(name.to_string())),
+        )
+        .child(
+            theme::META
+                .on(div())
+                .flex_1()
+                .text_color(theme::text_secondary())
+                .child(SharedString::from(state.to_string())),
+        )
+}
+
+fn button(id: impl Into<SharedString>, label: impl Into<SharedString>) -> Stateful<Div> {
+    let (id, label): (SharedString, SharedString) = (id.into(), label.into());
     theme::LABEL
-        .on(div().id(id))
+        .on(div().id(id.clone()))
         .role(Role::Button)
         .accessibility_id(id)
-        .aria_label(label)
+        .aria_label(label.clone())
         .h(theme::CONTROL_H)
         .px(theme::SP3)
         .flex()
@@ -265,9 +570,11 @@ fn button(id: &'static str, label: &'static str) -> Stateful<Div> {
         .border_color(theme::border_control())
         .text_color(theme::text_primary())
         .cursor_pointer()
+        .child(label)
 }
 
-fn disabled(id: &'static str, label: &'static str) -> DisabledButton {
+fn disabled(id: impl Into<SharedString>, label: impl Into<SharedString>) -> DisabledButton {
+    let label: SharedString = label.into();
     let face = theme::LABEL
         .on(div())
         .h(theme::CONTROL_H)
@@ -279,7 +586,7 @@ fn disabled(id: &'static str, label: &'static str) -> DisabledButton {
         .border_1()
         .border_color(theme::border_subtle())
         .text_color(theme::text_secondary())
-        .child(label);
+        .child(label.clone());
     DisabledButton::new(id, label, face)
 }
 
@@ -306,6 +613,9 @@ impl Render for SettingsView {
             .on_action(cx.listener(|this, _: &Quit, _, cx| {
                 this.on_app(cx, |app, window, cx| app.begin_close(window, cx));
             }))
+            .on_action(cx.listener(Self::on_submit))
+            .on_action(cx.listener(|_, _: &NewLine, _, _| {}))
+            .on_action(cx.listener(Self::on_escape))
             .on_action(cx.listener(|_, _: &crate::app_view::FocusNext, window, cx| window.focus_next(cx)))
             .on_action(cx.listener(|_, _: &crate::app_view::FocusPrev, window, cx| window.focus_prev(cx)))
             .size_full()
@@ -323,7 +633,7 @@ impl Render for SettingsView {
         };
         root.child(self.appearance(&info, window, cx))
             .child(self.conversations(&info, window, cx))
-            .child(self.connection())
+            .child(self.connection(&info.connection, window, cx))
             .child(self.about())
     }
 }

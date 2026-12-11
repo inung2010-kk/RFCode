@@ -25,13 +25,14 @@ use gpui::{
     WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowOptions, actions, div, prelude::*, px, size,
 };
 use rf_code_state::{
-    AppState, Command, ConnectionState, ConvId, Decision, EnginePhase, EngineStop, Failure, HandshakeStep, Input,
-    Message, Notice, OptionKind, ReplyError, RequestId, StopReason,
+    AppState, Command, ConnectionBlock, ConnectionState, ConvId, Decision, EnginePhase, EngineStop, ExecutionPolicy,
+    Failure, HandshakeStep, Input, Message, Notice, OptionKind, ReplyError, RequestId, StopReason,
 };
 
 use crate::batch;
 use crate::bridge::{Bridge, SpawnReply};
 use crate::composer_view::{ComposerInput, Edited};
+use crate::connection_view::{self, ConnectionInfo};
 use crate::keys::{self, ButtonKey, EscapeAction, ReturnAction};
 use crate::rows::{Rows, Source};
 use crate::settings_view::{SettingsInfo, SettingsView};
@@ -235,6 +236,8 @@ pub struct AppView {
     /// A delete confirmation is open (one at a time).
     prompting: bool,
     settings_window: Option<WindowHandle<SettingsView>>,
+    /// What Settings › Connection last showed: it is redrawn only when this changes.
+    settings_connection: Option<ConnectionInfo>,
     /// The Settings window is being opened (a second ⌘, waits for it).
     settings_opening: bool,
     /// Conversation files (G4-A). Taken when the window closes, after the last save is queued.
@@ -379,6 +382,7 @@ impl AppView {
             utc_offset: rf_display_options::utc_offset_seconds(),
             prompting: false,
             settings_window: None,
+            settings_connection: None,
             settings_opening: false,
             storage_problem: store.is_none().then_some(StorageProblem::Unavailable),
             store,
@@ -538,6 +542,10 @@ impl AppView {
             self.flush_saves(window, cx);
             return;
         }
+        if let Command::OpenSignInPage(url) = command {
+            open_sign_in_page(&url, cx);
+            return;
+        }
         let Some(answer) = self.queue_store(&command) else {
             match command {
                 // No file thread: the conversation cannot be read.
@@ -694,6 +702,13 @@ impl AppView {
             }
         }
         self.workspace = Workspace::of(&self.state);
+        if self.settings_window.is_some() {
+            let shown = ConnectionInfo::of(&self.state);
+            if self.settings_connection.as_ref() != Some(&shown) {
+                self.settings_connection = Some(shown);
+                self.refresh_settings(cx);
+            }
+        }
         self.note_recent(window, cx);
         let hidden = (self.failed()
             && matches!(self.state.messages().last(), Some(Message::Notice(Notice::EngineFailed(_)))))
@@ -908,7 +923,23 @@ impl AppView {
             usage: self.usage,
             unreadable: self.unreadable_files,
             conversations: self.state.conversations().iter().filter(|c| !c.is_blank()).count(),
+            connection: ConnectionInfo::of(&self.state),
         }
+    }
+
+    /// A Settings › Connection button (G4-C): the reducer decides whether it does anything.
+    pub(crate) fn connection_input(&mut self, input: Input, window: &mut Window, cx: &mut Context<Self>) {
+        if self.close == Close::Open {
+            self.apply(input, window, cx);
+            cx.notify();
+        }
+    }
+
+    /// The Settings window closed: only the running sign-in attempt is cancelled (no sign-out).
+    pub(crate) fn settings_closed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings_window = None;
+        self.settings_connection = None;
+        self.connection_input(Input::CancelSignIn, window, cx);
     }
 
     fn refresh_settings(&self, cx: &mut App) {
@@ -926,6 +957,8 @@ impl AppView {
         {
             return;
         }
+        // G4-C: opening Settings asks the engine once for its connections (no polling).
+        self.connection_input(Input::CheckConnections, window, cx);
         let app = cx.entity().downgrade();
         let main = window.window_handle();
         let bounds = Bounds::centered(None, size(px(theme::SETTINGS_W), px(theme::SETTINGS_H)), cx);
@@ -1180,7 +1213,7 @@ impl AppView {
     /// simulated reply is never mistaken for a real AI answer (ATLAS 2026-12-11).
     fn status(&self) -> Status {
         let connection = self.state.connection();
-        let provider = connection.is_some_and(|c| c.state == ConnectionState::Ready);
+        let provider = self.state.connection_block().is_none();
         let plain = |text: String, tone| Status { label: format!("Engine: {text}"), text, tone };
         let busy = |text: &str| {
             let text = if provider { text.to_string() } else { format!("{text} · no provider") };
@@ -1219,19 +1252,31 @@ impl AppView {
         {
             return plain("Opening conversation…".into(), Tone::Busy);
         }
-        match connection {
-            Some(c) if c.state == ConnectionState::Error => {
-                plain(format!("Provider not connected ({})", c.code.as_deref().unwrap_or("error")), Tone::Danger)
+        // G4-C: Send's own rule decides what the bar says; a sign-in is not a connection.
+        match (self.state.connection_block(), connection) {
+            (Some(ConnectionBlock::NoProvider), _) | (_, None) => {
+                plain("Engine ready · no provider".into(), Tone::Quiet)
             }
-            Some(c) if c.state == ConnectionState::Ready => match c.model.as_deref() {
-                Some(model) => Status {
-                    text: format!("Connected · {model}"),
-                    label: format!("Engine: Connected, {model}"),
-                    tone: Tone::Good,
-                },
-                None => plain("Connected".into(), Tone::Good),
-            },
-            _ => plain("Engine ready · no provider".into(), Tone::Quiet),
+            (Some(ConnectionBlock::Unavailable), Some(c)) if c.state == ConnectionState::Error => plain(
+                format!("Provider not connected ({})", connection_view::code_text(c.code.as_deref())),
+                Tone::Danger,
+            ),
+            (Some(block), _) => {
+                let tone = if block == ConnectionBlock::Unavailable { Tone::Danger } else { Tone::Busy };
+                plain(block.text().into(), tone)
+            }
+            (None, Some(c)) => {
+                let test = self.state.active_capability().is_some_and(|k| k.policy == ExecutionPolicy::Fixture);
+                let name = if test { "Test connection" } else { "Connected" };
+                match c.model.as_deref() {
+                    Some(model) => Status {
+                        text: format!("{name} · {model}"),
+                        label: format!("Engine: {name}, {model}"),
+                        tone: Tone::Good,
+                    },
+                    None => plain(name.into(), Tone::Good),
+                }
+            }
         }
     }
 
@@ -1383,12 +1428,23 @@ fn failure_text(f: &Failure) -> String {
     }
 }
 
+/// G4-C: the only place a sign-in page opens, in the system browser (no web view). The reducer
+/// already checked the link; it is checked again here and never logged or stored.
+/// SWIFT2's `open_url` check joins here at integration.
+fn open_sign_in_page(url: &rf_code_state::SignInUrl, cx: &mut App) {
+    if url.is_allowed() {
+        cx.open_url(url.expose());
+    }
+}
+
 fn reply_error_text(e: &ReplyError) -> String {
     match e {
         ReplyError::Remote { code, message } => format!("error {code}: {message}"),
         ReplyError::Timeout => "timed out".into(),
         ReplyError::Closed => "connection closed".into(),
         ReplyError::Workspace(e) => format!("folder error {}", e.code()),
+        ReplyError::Connection { code, data: Some(data) } => format!("connection error {code} ({data})"),
+        ReplyError::Connection { code, data: None } => format!("connection error {code}"),
     }
 }
 

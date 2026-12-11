@@ -708,6 +708,7 @@ mod tests {
         let opened = WorkspaceInfo { folder: project(), branch: Some("main".into()) };
         let open = reply(&mut state, op(&bind), Ok(ReplyBody::WorkspaceOpened(opened)));
         reply(&mut state, op(&open), Ok(ReplyBody::SessionCreated { session_id: "secret-session".into() }));
+        crate::connection_view::connect_for_tests(&mut state, generation, &open);
         state.reduce(Input::SetDraft(question.into()));
         let prompt = state.reduce(Input::Submit { now_ms: id + 5 });
         state.reduce(Input::Engine {

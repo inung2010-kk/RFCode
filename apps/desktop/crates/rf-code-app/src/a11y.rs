@@ -15,16 +15,20 @@ pub struct DisabledButton {
     author_id: SharedString,
     label: SharedString,
     role: Role,
+    /// Why it is disabled, read after the label (`AXHelp`).
+    description: Option<SharedString>,
     child: AnyElement,
 }
 
 impl DisabledButton {
-    pub fn new(id: &'static str, label: impl Into<SharedString>, child: impl IntoElement) -> Self {
+    pub fn new(id: impl Into<SharedString>, label: impl Into<SharedString>, child: impl IntoElement) -> Self {
+        let id: SharedString = id.into();
         Self {
-            id: id.into(),
-            author_id: id.into(),
+            id: id.clone().into(),
+            author_id: id,
             label: label.into(),
             role: Role::Button,
+            description: None,
             child: child.into_any_element(),
         }
     }
@@ -32,6 +36,12 @@ impl DisabledButton {
     /// Another disabled control, such as the composer while it cannot take text (G3).
     pub fn role(mut self, role: Role) -> Self {
         self.role = role;
+        self
+    }
+
+    /// Why it cannot be used now, for assistive technology (G4-C: Send's reason).
+    pub fn description(mut self, text: impl Into<SharedString>) -> Self {
+        self.description = Some(text.into());
         self
     }
 }
@@ -55,6 +65,9 @@ impl gpui::Element for DisabledButton {
     fn write_a11y_info(&self, node: &mut accesskit::Node) {
         node.set_author_id(self.author_id.to_string());
         node.set_label(self.label.to_string());
+        if let Some(text) = &self.description {
+            node.set_description(text.to_string());
+        }
         node.set_disabled();
     }
 

@@ -264,7 +264,8 @@ mod tests {
             }
             if let EnginePhase::Binding { op } = state.phase().clone() {
                 let opened = ReplyBody::WorkspaceOpened(WorkspaceInfo { folder, branch: None });
-                state.reduce(engine(EngineEvent::Reply { op, result: Ok(opened) }));
+                let out = state.reduce(engine(EngineEvent::Reply { op, result: Ok(opened) }));
+                crate::connection_view::connect_for_tests(&mut state, generation, &out);
             }
             if let rf_code_state::Session::Opening { op } = state.active().session().clone() {
                 let created = ReplyBody::SessionCreated { session_id: "s".into() };

@@ -33,6 +33,8 @@ pub struct ComposerInput {
     last_bounds: Option<Bounds<Pixels>>,
     line_height: Pixels,
     selecting: bool,
+    /// Accessibility id and name: the composer's, or another one-line field's (G4-C rename).
+    name: (&'static str, &'static str),
 }
 
 impl EventEmitter<Edited> for ComposerInput {}
@@ -46,7 +48,13 @@ impl ComposerInput {
             last_bounds: None,
             line_height: theme::BODY.line,
             selecting: false,
+            name: ("composer", LABEL),
         }
+    }
+
+    /// The same text field under another accessibility id and name (Settings › Rename).
+    pub fn named(id: &'static str, label: &'static str, cx: &mut Context<Self>) -> Self {
+        Self { name: (id, label), ..Self::new(cx) }
     }
 
     pub fn text(&self) -> &str {
@@ -402,7 +410,7 @@ impl gpui::Element for ComposerElement {
 
         let mut lines = Vec::new();
         if text.is_empty() {
-            let placeholder: SharedString = PLACEHOLDER.into();
+            let placeholder: SharedString = if input.name.0 == "composer" { PLACEHOLDER } else { input.name.1 }.into();
             let run = TextRun { len: placeholder.len(), color: theme::text_secondary().into(), ..base.clone() };
             lines.push((0, window.text_system().shape_line(placeholder, font_size, &[run], None)));
         } else {
@@ -500,13 +508,17 @@ impl gpui::Element for ComposerElement {
 impl Render for ComposerInput {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
-            .id("composer")
-            .role(Role::MultilineTextInput)
-            .accessibility_id("composer")
-            .aria_label(LABEL)
+            .id(self.name.0)
+            .role(if self.name.0 == "composer" { Role::MultilineTextInput } else { Role::TextInput })
+            .accessibility_id(self.name.0)
+            .aria_label(self.name.1)
             .aria_value(SharedString::from(self.composer.text().to_string()))
-            .aria_placeholder(PLACEHOLDER)
-            .aria_keyshortcuts("Return sends, Shift+Return adds a line")
+            .aria_placeholder(if self.name.0 == "composer" { PLACEHOLDER } else { self.name.1 })
+            .aria_keyshortcuts(if self.name.0 == "composer" {
+                "Return sends, Shift+Return adds a line"
+            } else {
+                "Return saves, Escape cancels"
+            })
             .key_context("Composer")
             .track_focus(&self.focus_handle)
             .cursor(CursorStyle::IBeam)

@@ -7,6 +7,11 @@
 //! ends `cancelled` once, a waiting approval is dropped), unknown ids `-32602` `session_not_found`,
 //! one prompt per session (`-32001`). Turns in different sessions stream at the same time.
 //!
+//! G4-C1: the connection wire with synthetic fixtures only: `_rf/listConnections`,
+//! `_rf/connection/capabilities` (both providers `fixture`), `_rf/setConnection`, `_rf/disconnect`,
+//! `_rf/login` (ends at once, never sends a sign-in page, so nothing opens a browser), the login
+//! cancels and the ChatGPT account methods. No credentials exist anywhere.
+//!
 //! Prompt text picks the scenario: `approve` (approval card with Allow once), `noallow` (approval
 //! without an allow option), `error` (prompt fails), `long` (slow stream until Stop), `flood`
 //! (fast 80-character lines for about a minute, for memory peaks), `crash` (engine exits),
@@ -38,7 +43,17 @@ fn main() {
             }
         }
     });
-    Fake { rx, seq: 0, next_session: 1, next_request: 1, sessions: BTreeMap::new() }.run();
+    Fake {
+        rx,
+        seq: 0,
+        next_session: 1,
+        next_request: 1,
+        sessions: BTreeMap::new(),
+        active: Some(CLAUDE.into()),
+        accounts: Vec::new(),
+        next_attempt: 1,
+    }
+    .run();
 }
 
 struct Fake {
@@ -48,7 +63,15 @@ struct Fake {
     next_request: u64,
     /// By id; ids are zero-padded so the order is creation order.
     sessions: BTreeMap<String, Session>,
+    /// The active connection kind (`None`: no provider).
+    active: Option<String>,
+    /// Synthetic ChatGPT accounts: (local id, label, active).
+    accounts: Vec<(String, String, bool)>,
+    next_attempt: u64,
 }
+
+const CLAUDE: &str = "claude_code";
+const CHATGPT: &str = "codex_app_server";
 
 struct Session {
     created_ms: u64,
@@ -135,11 +158,9 @@ impl Fake {
         match message.get("method").and_then(Value::as_str) {
             Some("initialize") => {
                 reply(&id, json!({"protocolVersion": 1}));
-                self.seq += 1;
-                send(json!({"jsonrpc": "2.0", "method": "_rf/connection", "params": {
-                    "seq": self.seq, "kind": "byok", "state": "ready", "model": "fake-model"
-                }}));
+                self.announce();
             }
+            Some(method) if method.starts_with("_rf/") && self.connection(method, &id, &params) => {}
             Some("session/new") => {
                 if self.sessions.len() >= SESSION_MAX {
                     return fail(&id, -32003, "Session limit reached", Some("session_limit"));
@@ -182,6 +203,128 @@ impl Fake {
             // An answer to an approval card.
             None => self.answered(&id, &message),
         }
+    }
+
+    /// The active status as `_rf/connection` params.
+    fn status(&self) -> Value {
+        match &self.active {
+            Some(kind) => {
+                let mut status = json!({"seq": self.seq, "kind": kind, "state": "ready", "model": "fake-model"});
+                if kind == CHATGPT
+                    && let Some((_, label, _)) = self.accounts.iter().find(|a| a.2)
+                {
+                    status["account"] = json!(label);
+                }
+                status
+            }
+            None => json!({"seq": self.seq, "state": "none"}),
+        }
+    }
+
+    fn announce(&mut self) {
+        self.seq += 1;
+        send(json!({"jsonrpc": "2.0", "method": "_rf/connection", "params": self.status()}));
+    }
+
+    /// A connection change answers with the new status (a newer seq).
+    fn answer_status(&mut self, id: &Value) {
+        self.seq += 1;
+        reply(id, self.status());
+    }
+
+    /// G4-C1 connection methods; `false` for any other `_rf/` method.
+    fn connection(&mut self, method: &str, id: &Value, params: &Value) -> bool {
+        let local_id = params.get("localId").and_then(Value::as_str).map(str::to_owned);
+        match method {
+            "_rf/listConnections" => reply(
+                id,
+                json!({
+                    "kinds": [
+                        {"kind": CLAUDE, "label": "Claude Code", "available": true, "signedIn": true},
+                        {"kind": CHATGPT, "label": "ChatGPT", "available": true, "signedIn": !self.accounts.is_empty()},
+                    ],
+                    "active": self.status(),
+                }),
+            ),
+            "_rf/connection/capabilities" => reply(
+                id,
+                json!({"version": 1, "kinds": [
+                    {"kind": CLAUDE, "canLogin": true, "canChat": true, "executionPolicy": "fixture"},
+                    {"kind": CHATGPT, "canLogin": true, "canChat": true, "executionPolicy": "fixture"},
+                ]}),
+            ),
+            "_rf/setConnection" => {
+                let kind = params.get("kind").and_then(Value::as_str).unwrap_or_default();
+                if kind == CHATGPT && !self.accounts.iter().any(|a| Some(&a.0) == local_id.as_ref()) {
+                    return {
+                        fail(id, -32004, "Sign in first", Some("chatgpt_signin_required"));
+                        true
+                    };
+                }
+                if kind == CHATGPT {
+                    self.accounts.iter_mut().for_each(|a| a.2 = Some(&a.0) == local_id.as_ref());
+                }
+                self.active = Some(kind.to_string());
+                self.answer_status(id);
+            }
+            "_rf/disconnect" => {
+                self.active = None;
+                self.answer_status(id);
+            }
+            "_rf/login" => {
+                let kind = params.get("kind").and_then(Value::as_str).unwrap_or_default().to_string();
+                let attempt = format!("a_{:032x}", self.next_attempt);
+                self.next_attempt += 1;
+                reply(id, json!({"attemptId": attempt}));
+                if kind == CHATGPT {
+                    let local = local_id.unwrap_or_else(|| format!("acct_{}", self.accounts.len() + 1));
+                    if !self.accounts.iter().any(|a| a.0 == local) {
+                        let label = format!("Test account {}", self.accounts.len() + 1);
+                        self.accounts.push((local.clone(), label, false));
+                    }
+                    send(json!({"jsonrpc": "2.0", "method": "_rf/chatgpt/login/ended", "params": {
+                        "attemptId": attempt, "ok": true, "localId": local
+                    }}));
+                } else {
+                    send(json!({"jsonrpc": "2.0", "method": "_rf/claude/login/ended", "params": {
+                        "attemptId": attempt, "ok": true
+                    }}));
+                }
+            }
+            "_rf/chatgpt/login/cancel" | "_rf/claude/login/cancel" => reply(id, json!({})),
+            "_rf/chatgpt/accounts/list" => {
+                let accounts: Vec<Value> = self
+                    .accounts
+                    .iter()
+                    .map(|(local, label, active)| {
+                        json!({"localId": local, "label": label, "email": null, "planEnabled": true, "active": active})
+                    })
+                    .collect();
+                reply(id, json!({"accounts": accounts}));
+            }
+            "_rf/chatgpt/accounts/setActive" => {
+                self.accounts.iter_mut().for_each(|a| a.2 = Some(&a.0) == local_id.as_ref());
+                self.answer_status(id);
+            }
+            "_rf/chatgpt/accounts/rename" => {
+                let label = params.get("label").and_then(Value::as_str).unwrap_or_default().to_string();
+                if let Some(account) = self.accounts.iter_mut().find(|a| Some(&a.0) == local_id.as_ref()) {
+                    account.1 = label;
+                }
+                reply(id, json!({}));
+            }
+            "_rf/chatgpt/accounts/signOut" => {
+                let was_active = self.accounts.iter().any(|a| a.2 && Some(&a.0) == local_id.as_ref());
+                self.accounts.retain(|a| Some(&a.0) != local_id.as_ref());
+                reply(id, json!({"remoteRevoked": false, "localDeleted": true}));
+                if was_active && self.active.as_deref() == Some(CHATGPT) {
+                    self.active = None;
+                    self.announce();
+                }
+            }
+            _ => return false,
+        }
+        true
     }
 
     fn prompt(&mut self, id: Value, sid: Option<String>, params: &Value) {
