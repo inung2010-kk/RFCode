@@ -331,6 +331,11 @@ impl AppView {
 
     fn run(&mut self, commands: Vec<Command>, window: &mut Window, cx: &mut Context<Self>) {
         for command in commands {
+            if command.generation().is_none() {
+                // Files, not the engine: never sent to the worker.
+                self.app_command(command);
+                continue;
+            }
             let spawn = match command {
                 Command::SpawnEngine { generation } => Some(generation),
                 _ => None,
@@ -340,6 +345,9 @@ impl AppView {
             }
         }
     }
+
+    /// Conversation files (G4-A store).
+    fn app_command(&mut self, _command: Command) {}
 
     /// Deliver one generation's events. Each wait is a blocking `recv` on a background-executor
     /// thread; the foreground task sleeps until it returns. Everything already queued is taken in
@@ -424,7 +432,7 @@ impl AppView {
             if matches!(self.state.messages().last(), Some(Message::Agent { .. })) {
                 self.frames.chunk();
             }
-            if !matches!(self.state.phase(), EnginePhase::Streaming(_)) {
+            if self.state.turn().is_none() {
                 let agent_bytes = self.state.messages().iter().rev().find_map(|m| match m {
                     Message::Agent { text, .. } => Some(text.len()),
                     _ => None,
@@ -433,14 +441,14 @@ impl AppView {
             }
         }
 
-        match self.state.phase() {
-            EnginePhase::Streaming(turn) => {
+        match self.state.turn() {
+            Some(turn) => {
                 if self.turn_clock.map(|(n, _)| n) != Some(turn.number) {
                     self.turn_clock = Some((turn.number, Instant::now()));
                     self.start_ticker(cx);
                 }
             }
-            _ => {
+            None => {
                 if let Some((number, started)) = self.turn_clock.take() {
                     self.worked.push((number, started.elapsed()));
                 }
@@ -555,7 +563,7 @@ impl AppView {
     }
 
     fn turn_stoppable(&self) -> bool {
-        matches!(self.state.phase(), EnginePhase::Streaming(turn) if !turn.cancelling)
+        self.state.turn().is_some_and(|turn| !turn.cancelling)
     }
 
     fn allow_enabled(&self) -> bool {
@@ -573,7 +581,7 @@ impl AppView {
         if self.ime(cx).busy() || !self.state.can_send() {
             return;
         }
-        let commands = self.state.reduce(Input::Submit);
+        let commands = self.state.reduce(Input::Submit { now_ms: now_ms() });
         let sent = commands.iter().any(|c| matches!(c, Command::Prompt { .. }));
         self.run(commands, window, cx);
         if sent {
@@ -707,28 +715,41 @@ impl AppView {
             plain(text, Tone::Busy)
         };
         match self.state.phase() {
-            EnginePhase::Idle | EnginePhase::Starting { .. } | EnginePhase::OpeningSession { .. } => {
-                plain("Connecting…".into(), Tone::Busy)
-            }
-            EnginePhase::Ready => match connection {
-                Some(c) if c.state == ConnectionState::Error => {
-                    plain(format!("Provider not connected ({})", c.code.as_deref().unwrap_or("error")), Tone::Danger)
-                }
-                Some(c) if c.state == ConnectionState::Ready => match c.model.as_deref() {
-                    Some(model) => Status {
-                        text: format!("Connected · {model}"),
-                        label: format!("Engine: Connected, {model}"),
-                        tone: Tone::Good,
-                    },
-                    None => plain("Connected".into(), Tone::Good),
-                },
-                _ => plain("Engine ready · no provider".into(), Tone::Quiet),
+            EnginePhase::Idle | EnginePhase::Starting { .. } => plain("Connecting…".into(), Tone::Busy),
+            EnginePhase::Ready => match (self.state.turn(), connection) {
+                (Some(turn), _) if turn.cancelling => busy("Stopping…"),
+                (Some(turn), _) if turn.pending.is_some() => busy("Waiting for your approval"),
+                (Some(_), _) => busy("Responding…"),
+                (None, connection) => self.idle_status(connection, plain),
             },
-            EnginePhase::Streaming(turn) if turn.cancelling => busy("Stopping…"),
-            EnginePhase::Streaming(turn) if turn.pending.is_some() => busy("Waiting for your approval"),
-            EnginePhase::Streaming(_) => busy("Responding…"),
             EnginePhase::Failed(_) => plain("Engine stopped".into(), Tone::Danger),
             EnginePhase::Closing | EnginePhase::Closed => plain("Closing…".into(), Tone::Quiet),
+        }
+    }
+
+    /// The ready engine with no turn running in the shown conversation.
+    fn idle_status(
+        &self,
+        connection: Option<&rf_code_state::ConnectionStatus>,
+        plain: impl Fn(String, Tone) -> Status,
+    ) -> Status {
+        if self.state.session_id().is_none() && self.state.active().is_loaded() && !self.state.active().is_unreadable()
+        {
+            return plain("Opening conversation…".into(), Tone::Busy);
+        }
+        match connection {
+            Some(c) if c.state == ConnectionState::Error => {
+                plain(format!("Provider not connected ({})", c.code.as_deref().unwrap_or("error")), Tone::Danger)
+            }
+            Some(c) if c.state == ConnectionState::Ready => match c.model.as_deref() {
+                Some(model) => Status {
+                    text: format!("Connected · {model}"),
+                    label: format!("Engine: Connected, {model}"),
+                    tone: Tone::Good,
+                },
+                None => plain("Connected".into(), Tone::Good),
+            },
+            _ => plain("Engine ready · no provider".into(), Tone::Quiet),
         }
     }
 
@@ -737,20 +758,14 @@ impl AppView {
         self.state.connection().filter(|c| c.state == ConnectionState::Ready).and_then(|c| c.model.as_deref())
     }
 
-    /// The current session's title: the first line of its first message.
+    /// The shown conversation's title: the start of its first question (the view adds the
+    /// ellipsis by grapheme).
     fn session_title(&self) -> Option<String> {
-        self.state.messages().iter().find_map(|m| match m {
-            Message::User { text, .. } => {
-                let line = text.lines().map(str::trim).find(|l| !l.is_empty())?;
-                // Enough for the widest row; the view adds the ellipsis by grapheme.
-                Some(line.chars().take(120).collect())
-            }
-            _ => None,
-        })
+        self.state.active().title().map(str::to_owned)
     }
 
     fn header_meta(&self, turn: u64) -> Option<String> {
-        if let (EnginePhase::Streaming(t), Some((number, started))) = (self.state.phase(), self.turn_clock)
+        if let (Some(t), Some((number, started))) = (self.state.turn(), self.turn_clock)
             && t.number == turn
             && number == turn
         {
@@ -774,7 +789,14 @@ fn source(state: &AppState, ix: usize) -> Source<'_> {
 fn is_open(state: &AppState, ix: usize) -> bool {
     let messages = state.messages();
     ix + 1 == messages.len()
-        && matches!((&messages[ix], state.phase()), (Message::Agent { turn, .. }, EnginePhase::Streaming(t)) if t.number == *turn)
+        && matches!((&messages[ix], state.turn()), (Message::Agent { turn, .. }, Some(t)) if t.number == *turn)
+}
+
+/// Wall-clock milliseconds since the Unix epoch (conversation times; 0 if the clock is before 1970).
+pub fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
 /// "45s", "1m 56s", "2h 5m".
@@ -850,6 +872,13 @@ fn notice_text(n: &Notice) -> String {
         },
         Notice::TurnFailed(e) => format!("The request failed: {}.", reply_error_text(e)),
         Notice::EngineFailed(f) => format!("Engine stopped: {}.", failure_text(f)),
+        Notice::RequestFailed => "The request failed.".into(),
+        Notice::ContextNotCarried => "Earlier messages in this conversation are not sent to the AI again.".into(),
+        Notice::SessionLimit => {
+            "Too many conversations are responding at once. This one opens when one of them finishes.".into()
+        }
+        Notice::SessionFailed(e) => format!("This conversation could not start: {}.", reply_error_text(e)),
+        Notice::Unreadable => "This conversation's file could not be read. It was left as it is.".into(),
     }
 }
 

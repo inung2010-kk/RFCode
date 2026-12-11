@@ -4,7 +4,9 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use rf_code_state::{Command, EngineEvent, EngineStop, Generation, OpId, ReplyBody, ReplyError};
+use rf_code_state::{
+    Command, EngineEvent, EngineStop, Generation, OpId, ReplyBody, ReplyError, SessionActivity, SessionInfo,
+};
 use serde_json::json;
 
 use crate::error::ClientError;
@@ -148,14 +150,9 @@ impl EngineClient {
     }
 
     pub fn send(&mut self, command: Command) -> Result<(), ClientError> {
-        let generation = match &command {
-            Command::SpawnEngine { generation }
-            | Command::Initialize { generation, .. }
-            | Command::NewSession { generation, .. }
-            | Command::Prompt { generation, .. }
-            | Command::CancelTurn { generation, .. }
-            | Command::RespondPermission { generation, .. }
-            | Command::ShutdownEngine { generation } => *generation,
+        // App commands (files) have no generation: they are never for the engine.
+        let Some(generation) = command.generation() else {
+            return Err(ClientError::WrongGeneration);
         };
         if generation != self.generation {
             return Err(ClientError::WrongGeneration);
@@ -186,10 +183,23 @@ impl EngineClient {
                     .map_err(|error| ClientError::Encode(error.to_string()))?;
                 self.enqueue_write(line)
             }
+            Command::CloseSession { op, session_id, .. } => {
+                let deadline = Instant::now() + self.limits.request_timeout;
+                let params = json!({"sessionId": session_id});
+                self.request("_rf/session/close", params, op, PendingKind::CloseSession, Some(deadline))
+            }
+            Command::ListSessions { op, .. } => {
+                let deadline = Instant::now() + self.limits.request_timeout;
+                self.request("_rf/session/list", json!({}), op, PendingKind::ListSessions, Some(deadline))
+            }
             Command::ShutdownEngine { .. } => {
                 let _ = self.shutdown(self.limits.shutdown_grace);
                 Ok(())
             }
+            Command::SaveConversation(_)
+            | Command::LoadConversation(_)
+            | Command::DeleteStored(_)
+            | Command::DeleteAllStored => Err(ClientError::WrongGeneration),
         }
     }
 
@@ -547,12 +557,70 @@ fn reply_for(kind: PendingKind, result: serde_json::Value) -> Result<ReplyBody, 
             .and_then(serde_json::Value::as_str)
             .map(|reason| ReplyBody::PromptFinished { stop_reason: jsonrpc::stop_reason(reason) })
             .ok_or_else(|| ReplyError::Remote { code: -32603, message: "invalid prompt result".into() }),
+        PendingKind::CloseSession => {
+            if result.is_object() {
+                Ok(ReplyBody::SessionClosed)
+            } else {
+                Err(ReplyError::Remote { code: -32603, message: "invalid session close result".into() })
+            }
+        }
+        PendingKind::ListSessions => sessions_of(&result)
+            .map(ReplyBody::Sessions)
+            .ok_or_else(|| ReplyError::Remote { code: -32603, message: "invalid session list result".into() }),
     }
+}
+
+/// `{"sessions":[{"sessionId","createdAt","state"}]}` (FORGE2 G4 wire). An unknown state reads as
+/// idle; a malformed entry fails the whole list.
+fn sessions_of(result: &serde_json::Value) -> Option<Vec<SessionInfo>> {
+    result
+        .get("sessions")?
+        .as_array()?
+        .iter()
+        .map(|entry| {
+            let activity = match entry.get("state").and_then(serde_json::Value::as_str) {
+                Some("running") => SessionActivity::Running,
+                Some("awaiting_permission") => SessionActivity::AwaitingPermission,
+                _ => SessionActivity::Idle,
+            };
+            Some(SessionInfo {
+                session_id: entry.get("sessionId")?.as_str()?.to_owned(),
+                created_ms: entry.get("createdAt")?.as_u64()?,
+                activity,
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn g4a_close_and_list_replies() {
+        assert_eq!(reply_for(PendingKind::CloseSession, json!({})), Ok(ReplyBody::SessionClosed));
+        assert!(reply_for(PendingKind::CloseSession, json!(null)).is_err());
+        let list = json!({"sessions": [
+            {"sessionId": "s_1", "createdAt": 1765400000000u64, "state": "idle"},
+            {"sessionId": "s_2", "createdAt": 1765400000001u64, "state": "running"},
+            {"sessionId": "s_3", "createdAt": 1765400000002u64, "state": "awaiting_permission"},
+        ]});
+        assert_eq!(
+            reply_for(PendingKind::ListSessions, list),
+            Ok(ReplyBody::Sessions(vec![
+                SessionInfo { session_id: "s_1".into(), created_ms: 1765400000000, activity: SessionActivity::Idle },
+                SessionInfo { session_id: "s_2".into(), created_ms: 1765400000001, activity: SessionActivity::Running },
+                SessionInfo {
+                    session_id: "s_3".into(),
+                    created_ms: 1765400000002,
+                    activity: SessionActivity::AwaitingPermission
+                },
+            ]))
+        );
+        assert_eq!(reply_for(PendingKind::ListSessions, json!({"sessions": []})), Ok(ReplyBody::Sessions(vec![])));
+        assert!(reply_for(PendingKind::ListSessions, json!({"sessions": [{"sessionId": 1}]})).is_err());
+        assert!(reply_for(PendingKind::ListSessions, json!({})).is_err());
+    }
 
     fn queues(bytes: usize, jobs: usize) -> (Arc<WriteQueue>, Arc<EventSink>) {
         let writer = Arc::new(WriteQueue::new(bytes, jobs));

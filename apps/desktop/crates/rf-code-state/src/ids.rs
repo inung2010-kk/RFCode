@@ -15,3 +15,8 @@ pub enum RequestId {
     Int(i64),
     Str(String),
 }
+
+/// A conversation. New ones take the creation time in ms (bumped to stay unique), so ids from
+/// earlier launches, which are file names, never repeat.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ConvId(pub u64);

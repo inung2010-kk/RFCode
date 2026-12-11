@@ -63,18 +63,6 @@ impl Bridge {
     }
 }
 
-fn command_generation(command: &Command) -> Generation {
-    match command {
-        Command::SpawnEngine { generation }
-        | Command::Initialize { generation, .. }
-        | Command::NewSession { generation, .. }
-        | Command::Prompt { generation, .. }
-        | Command::CancelTurn { generation, .. }
-        | Command::RespondPermission { generation, .. }
-        | Command::ShutdownEngine { generation } => *generation,
-    }
-}
-
 fn run(mut factory: EngineFactory, jobs: Receiver<Job>) {
     let mut client: Option<EngineClient> = None;
     // Ends when the UI dropped the bridge (sender gone) or asked to finish.
@@ -94,7 +82,7 @@ fn run(mut factory: EngineFactory, jobs: Receiver<Job>) {
                 }
             }
             Job::Command(command @ Command::ShutdownEngine { .. }, _) => {
-                if client.as_ref().is_some_and(|c| c.generation() == command_generation(&command))
+                if client.as_ref().is_some_and(|c| Some(c.generation()) == command.generation())
                     && let Some(mut c) = client.take()
                 {
                     let _ = c.send(command);

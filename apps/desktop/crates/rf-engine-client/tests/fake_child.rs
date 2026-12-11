@@ -122,18 +122,21 @@ fn spawn_error(config: EngineConfig) -> ClientError {
     }
 }
 
+/// Engine ready, the session open, no turn running (G4-A: the phase no longer says the last two).
+fn idle(state: &rf_code_state::AppState) -> bool {
+    matches!(state.phase(), EnginePhase::Ready) && state.session_id().is_some() && state.turn().is_none()
+}
+
 #[test]
 fn normal_handshake_prompt_chunk_and_reply() {
     let mut harness = Harness::start("normal", NORMAL, EngineLimits::default());
-    harness.pump_until(Duration::from_secs(3), |state| {
-        matches!(state.phase(), EnginePhase::Ready) && state.connection().is_some()
-    });
+    harness.pump_until(Duration::from_secs(3), |state| idle(state) && state.connection().is_some());
     assert_eq!(harness.state.connection().map(|status| status.seq), Some(1));
     harness.send_input(Input::SetDraft("hello".into()));
-    harness.send_input(Input::Submit);
+    harness.send_input(Input::Submit { now_ms: 0 });
     harness.pump_until(Duration::from_secs(3), |state| {
         matches!(state.messages().last(), Some(rf_code_state::Message::Agent { text, .. }) if text == "hello")
-            && matches!(state.phase(), EnginePhase::Ready)
+            && idle(state)
     });
     let report = harness.client.shutdown(Duration::from_millis(500));
     assert_eq!(report.joined_threads, 5);
@@ -142,9 +145,9 @@ fn normal_handshake_prompt_chunk_and_reply() {
 #[test]
 fn f5_approval_keeps_raw_params_and_allow_option_id() {
     let mut harness = Harness::start("approval", &permission_script(false, false), EngineLimits::default());
-    harness.pump_until(Duration::from_secs(3), |state| matches!(state.phase(), EnginePhase::Ready));
+    harness.pump_until(Duration::from_secs(3), idle);
     harness.send_input(Input::SetDraft("go".into()));
-    harness.send_input(Input::Submit);
+    harness.send_input(Input::Submit { now_ms: 0 });
     harness.pump_until(Duration::from_secs(3), |state| state.pending_approval().is_some());
     let pending = harness.state.pending_approval().expect("pending approval").clone();
     assert_eq!(pending.raw_params, APPROVAL_PARAMS);
@@ -153,7 +156,7 @@ fn f5_approval_keeps_raw_params_and_allow_option_id() {
     assert_eq!(pending.content_hash.as_deref(), Some("sha256:00FFab"));
     assert_eq!(pending.options[0].option_id, "allow-1");
     harness.send_input(Input::ResolveApproval { request_id: pending.request_id, decision: Decision::AllowOnce });
-    harness.pump_until(Duration::from_secs(3), |state| matches!(state.phase(), EnginePhase::Ready));
+    harness.pump_until(Duration::from_secs(3), idle);
     let captured =
         fs::read_to_string(format!("{}.capture", harness.script.display())).expect("capture permission answer");
     assert!(captured.contains("\"optionId\":\"allow-1\""), "{captured}");
@@ -164,22 +167,20 @@ fn f5_approval_keeps_raw_params_and_allow_option_id() {
 #[test]
 fn f2_error_response_discards_pending_approval() {
     let mut harness = Harness::start("error", &permission_script(true, false), EngineLimits::default());
-    harness.pump_until(Duration::from_secs(3), |state| matches!(state.phase(), EnginePhase::Ready));
+    harness.pump_until(Duration::from_secs(3), idle);
     harness.send_input(Input::SetDraft("go".into()));
-    harness.send_input(Input::Submit);
+    harness.send_input(Input::Submit { now_ms: 0 });
     harness.pump_until(Duration::from_secs(3), |state| state.pending_approval().is_some());
-    harness.pump_until(Duration::from_secs(3), |state| {
-        state.pending_approval().is_none() && matches!(state.phase(), EnginePhase::Ready)
-    });
+    harness.pump_until(Duration::from_secs(3), |state| state.pending_approval().is_none() && idle(state));
     harness.client.shutdown(Duration::from_millis(500));
 }
 
 #[test]
 fn f5_duplicate_approval_id_fails_closed() {
     let mut harness = Harness::start("duplicate", &permission_script(false, true), EngineLimits::default());
-    harness.pump_until(Duration::from_secs(3), |state| matches!(state.phase(), EnginePhase::Ready));
+    harness.pump_until(Duration::from_secs(3), idle);
     harness.send_input(Input::SetDraft("go".into()));
-    harness.send_input(Input::Submit);
+    harness.send_input(Input::Submit { now_ms: 0 });
     harness.pump_until(Duration::from_secs(3), |state| {
         matches!(state.phase(), EnginePhase::Failed(Failure::DuplicateRequestId))
     });
@@ -606,7 +607,7 @@ while IFS= read -r line; do
 done
 "#;
     let mut harness = Harness::start("method-not-found", script, EngineLimits::default());
-    harness.pump_until(Duration::from_secs(3), |state| matches!(state.phase(), EnginePhase::Ready));
+    harness.pump_until(Duration::from_secs(3), idle);
     let capture_path = format!("{}.capture", harness.script.display());
     let deadline = Instant::now() + Duration::from_secs(3);
     let capture = loop {
@@ -697,9 +698,7 @@ fn line_queue_fast_stream_stays_below_fail_closed_thresholds() {
 #[test]
 fn idle_workers_do_not_spin() {
     let mut harness = Harness::start("idle", NORMAL, EngineLimits::default());
-    harness.pump_until(Duration::from_secs(3), |state| {
-        matches!(state.phase(), EnginePhase::Ready) && state.connection().is_some()
-    });
+    harness.pump_until(Duration::from_secs(3), |state| idle(state) && state.connection().is_some());
     let before = harness.client.activity();
     std::thread::sleep(Duration::from_millis(250));
     let after = harness.client.activity();

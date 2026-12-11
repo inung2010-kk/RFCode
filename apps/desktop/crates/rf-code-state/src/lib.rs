@@ -19,15 +19,24 @@
 //! - The approval request is kept exactly as the client gave it (`raw_params`, options, target,
 //!   hash); the reducer never rebuilds it.
 //! - Inputs from an older engine generation change nothing.
+//!
+//! G4-A: the app holds many conversations. Each has its own engine session and turn; replies are
+//! matched by operation, chunks and approvals by session id, so a conversation never receives
+//! another one's text or approval. Saving, loading and deleting files are commands for the app;
+//! the state never touches the disk or the clock (times arrive in inputs).
 
 mod approval;
 mod connection;
+mod conversation;
 mod ids;
 mod input;
 mod state;
 
 pub use approval::{ApprovalRequest, Decision, OptionKind, PermissionOption, PermissionOutcome, choose_outcome};
 pub use connection::{ConnectionState, ConnectionStatus};
-pub use ids::{Generation, OpId, RequestId};
-pub use input::{EngineEvent, EngineStop, Input, ReplyBody, ReplyError, StopReason};
-pub use state::{AppState, Command, EnginePhase, Failure, HandshakeStep, Message, Notice, Turn};
+pub use conversation::{Conversation, Session, StoredMeta, TITLE_MAX_CHARS, title_of};
+pub use ids::{ConvId, Generation, OpId, RequestId};
+pub use input::{
+    EngineEvent, EngineStop, Input, ReplyBody, ReplyError, SessionActivity, SessionInfo, StopReason, error_code,
+};
+pub use state::{AppState, Command, EnginePhase, Failure, HandshakeStep, Message, Notice, SESSION_CAP, Turn};

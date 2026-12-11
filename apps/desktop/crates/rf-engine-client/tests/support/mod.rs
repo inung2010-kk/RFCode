@@ -75,14 +75,15 @@ impl Harness {
             let remaining = deadline.saturating_duration_since(Instant::now());
             assert!(!remaining.is_zero(), "condition not reached: phase={:?}", self.state.phase());
             let input = self.events.recv_timeout(remaining).expect("event before deadline");
-            for command in self.state.reduce(input) {
+            // App commands (conversation files) are not for the engine.
+            for command in self.state.reduce(input).into_iter().filter(|c| c.generation().is_some()) {
                 self.client.send(command).expect("send state command");
             }
         }
     }
 
     pub fn send_input(&mut self, input: Input) {
-        for command in self.state.reduce(input) {
+        for command in self.state.reduce(input).into_iter().filter(|c| c.generation().is_some()) {
             self.client.send(command).expect("send state command");
         }
     }

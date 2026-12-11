@@ -90,7 +90,7 @@ impl AppView {
     fn session_row(&self) -> Option<Stateful<Div>> {
         self.state.session_id()?;
         let title = self.session_title().unwrap_or_else(|| "New session".into());
-        let streaming = matches!(self.state.phase(), EnginePhase::Streaming(_));
+        let streaming = self.state.turn().is_some();
         let (short, spoken) = elapsed_text(self.last_activity.map(|t| t.elapsed()).unwrap_or_default());
         let branch = self.workspace.branch.clone();
         let model = self.model().map(str::to_string);
@@ -301,8 +301,10 @@ impl AppView {
     /// v0.1 §3 empty state, the "Connecting" notice and the no-provider card (ATLAS 2026-12-11).
     fn empty_state(&self) -> Div {
         let phase = self.state.phase();
-        let connecting =
-            matches!(phase, EnginePhase::Idle | EnginePhase::Starting { .. } | EnginePhase::OpeningSession { .. });
+        let connecting = matches!(phase, EnginePhase::Idle | EnginePhase::Starting { .. })
+            || (matches!(phase, EnginePhase::Ready)
+                && self.state.session_id().is_none()
+                && self.state.active().is_loaded());
         let no_provider = matches!(phase, EnginePhase::Ready)
             && !self.state.connection().is_some_and(|c| c.state == ConnectionState::Ready);
         let place: Vec<String> = self.workspace.folder.iter().chain(self.workspace.branch.iter()).cloned().collect();
@@ -579,7 +581,7 @@ impl AppView {
     fn send_or_stop(&self, cx: &mut Context<Self>) -> AnyElement {
         let circle =
             || div().flex_none().size(theme::SEND_BUTTON).rounded_full().flex().items_center().justify_center();
-        if matches!(self.state.phase(), EnginePhase::Streaming(_)) {
+        if self.state.turn().is_some() {
             if self.turn_stoppable() {
                 return circle()
                     .id("stop")

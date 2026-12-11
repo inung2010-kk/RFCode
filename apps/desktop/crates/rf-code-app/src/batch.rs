@@ -256,13 +256,13 @@ mod tests {
             if let EnginePhase::Starting { op } = state.phase().clone() {
                 state.reduce(engine(EngineEvent::Reply { op, result: Ok(ReplyBody::Initialized) }));
             }
-            if let EnginePhase::OpeningSession { op } = state.phase().clone() {
+            if let rf_code_state::Session::Opening { op } = state.active().session().clone() {
                 let created = ReplyBody::SessionCreated { session_id: "s".into() };
                 state.reduce(engine(EngineEvent::Reply { op, result: Ok(created) }));
             }
             state.reduce(Input::SetDraft("hi".into()));
-            state.reduce(Input::Submit);
-            assert!(matches!(state.phase(), EnginePhase::Streaming(_)));
+            state.reduce(Input::Submit { now_ms: 0 });
+            assert!(state.turn().is_some());
             state
         }
         let raw: Vec<Input> = (0..500).map(|i| chunk(1, "s", &format!("{i},"))).chain([approval("p1")]).collect();

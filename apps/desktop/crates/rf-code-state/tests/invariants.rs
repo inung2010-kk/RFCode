@@ -2,12 +2,14 @@
 //! Test names are referenced from the G1-A report.
 
 use rf_code_state::{
-    AppState, ApprovalRequest, Command, ConnectionState, ConnectionStatus, Decision, EngineEvent, EnginePhase,
+    AppState, ApprovalRequest, Command, ConnectionState, ConnectionStatus, ConvId, Decision, EngineEvent, EnginePhase,
     EngineStop, Failure, Generation, HandshakeStep, Input, Message, Notice, OpId, OptionKind, PermissionOption,
     PermissionOutcome, ReplyBody, ReplyError, RequestId, StopReason,
 };
 
 const SESSION: &str = "sess-1";
+/// The one conversation of `AppState::new()` is saved when its turn ends (G4-A).
+const SAVE: Command = Command::SaveConversation(ConvId(0));
 
 fn opt(id: &str, kind: &str) -> PermissionOption {
     PermissionOption { option_id: id.into(), name: format!("{id} label"), kind: OptionKind::from_wire(kind) }
@@ -58,9 +60,9 @@ fn ready() -> AppState {
 fn streaming() -> (AppState, OpId) {
     let mut state = ready();
     state.reduce(Input::SetDraft("hello".into()));
-    let commands = state.reduce(Input::Submit);
+    let commands = state.reduce(Input::Submit { now_ms: 1 });
     let op = op_of(&commands);
-    assert!(matches!(state.phase(), EnginePhase::Streaming(_)));
+    assert!(state.turn().is_some());
     (state, op)
 }
 
@@ -91,7 +93,7 @@ fn responses(commands: &[Command]) -> usize {
 fn f2_error_response_refuses_and_discards_pending() {
     let (mut state, op) = pending(RequestId::Int(5));
     let out = reply(&mut state, op, Err(ReplyError::Remote { code: -32603, message: "boom".into() }));
-    assert_eq!(out, vec![rejected(RequestId::Int(5))]);
+    assert_eq!(out, vec![rejected(RequestId::Int(5)), SAVE]);
     assert_eq!(state.pending_approval(), None);
     assert_eq!(state.phase(), &EnginePhase::Ready);
     assert!(state.is_answered(&RequestId::Int(5)));
@@ -101,7 +103,7 @@ fn f2_error_response_refuses_and_discards_pending() {
 fn f2_timeout_refuses_and_discards_pending() {
     let (mut state, op) = pending(RequestId::Int(5));
     let out = reply(&mut state, op, Err(ReplyError::Timeout));
-    assert_eq!(out, vec![rejected(RequestId::Int(5))]);
+    assert_eq!(out, vec![rejected(RequestId::Int(5)), SAVE]);
     assert_eq!(state.pending_approval(), None);
 }
 
@@ -109,7 +111,7 @@ fn f2_timeout_refuses_and_discards_pending() {
 fn f2_prompt_finished_refuses_and_discards_pending() {
     let (mut state, op) = pending(RequestId::Int(5));
     let out = reply(&mut state, op, Ok(ReplyBody::PromptFinished { stop_reason: StopReason::EndTurn }));
-    assert_eq!(out, vec![rejected(RequestId::Int(5))]);
+    assert_eq!(out, vec![rejected(RequestId::Int(5)), SAVE]);
     assert_eq!(state.pending_approval(), None);
 }
 
@@ -125,7 +127,7 @@ fn f2_allow_after_error_response_sends_nothing() {
 fn f2_engine_stopped_discards_pending_without_writing() {
     let (mut state, _) = pending(RequestId::Int(5));
     let out = engine(&mut state, EngineEvent::Stopped(EngineStop::Exited { code: Some(1) }));
-    assert!(out.is_empty());
+    assert_eq!(out, vec![SAVE], "no engine write, only the transcript is saved");
     assert_eq!(state.pending_approval(), None);
     assert_eq!(state.phase(), &EnginePhase::Failed(Failure::Stopped(EngineStop::Exited { code: Some(1) })));
     let late = state.reduce(Input::ResolveApproval { request_id: RequestId::Int(5), decision: Decision::AllowOnce });
@@ -136,7 +138,7 @@ fn f2_engine_stopped_discards_pending_without_writing() {
 fn f2_protocol_violation_discards_pending_without_writing() {
     let (mut state, _) = pending(RequestId::Int(5));
     let out = engine(&mut state, EngineEvent::Stopped(EngineStop::ProtocolViolation));
-    assert!(out.is_empty());
+    assert_eq!(out, vec![SAVE]);
     assert_eq!(state.pending_approval(), None);
 }
 
@@ -231,6 +233,7 @@ fn f2_window_closing_refuses_cancels_and_shuts_down_once() {
         vec![
             rejected(RequestId::Int(3)),
             Command::CancelTurn { generation: Generation(1), session_id: SESSION.into() },
+            SAVE,
             Command::ShutdownEngine { generation: Generation(1) },
         ]
     );
@@ -248,7 +251,7 @@ fn f5_answered_id_repeated_is_not_shown_nor_answered_again() {
     assert_eq!(responses(&first), 1);
     let out = engine(&mut state, EngineEvent::PermissionRequested(request(RequestId::Int(9))));
     assert_eq!(responses(&out), 0);
-    assert_eq!(out, vec![Command::ShutdownEngine { generation: Generation(1) }]);
+    assert_eq!(out, vec![Command::ShutdownEngine { generation: Generation(1) }, SAVE]);
     assert_eq!(state.pending_approval(), None);
     assert_eq!(state.phase(), &EnginePhase::Failed(Failure::DuplicateRequestId));
 }
@@ -257,7 +260,10 @@ fn f5_answered_id_repeated_is_not_shown_nor_answered_again() {
 fn f5_pending_id_repeated_fails_closed_with_one_refusal() {
     let (mut state, _) = pending(RequestId::Str("p".into()));
     let out = engine(&mut state, EngineEvent::PermissionRequested(request(RequestId::Str("p".into()))));
-    assert_eq!(out, vec![rejected(RequestId::Str("p".into())), Command::ShutdownEngine { generation: Generation(1) }]);
+    assert_eq!(
+        out,
+        vec![rejected(RequestId::Str("p".into())), Command::ShutdownEngine { generation: Generation(1) }, SAVE]
+    );
     assert_eq!(state.pending_approval(), None);
 }
 
@@ -299,7 +305,7 @@ fn f5_answered_ids_are_per_generation() {
     let open = reply(&mut state, op_of(&restart), Ok(ReplyBody::Initialized));
     reply(&mut state, op_of(&open), Ok(ReplyBody::SessionCreated { session_id: SESSION.into() }));
     state.reduce(Input::SetDraft("again".into()));
-    state.reduce(Input::Submit);
+    state.reduce(Input::Submit { now_ms: 1 });
     let out = engine(&mut state, EngineEvent::PermissionRequested(request(RequestId::Int(1))));
     assert!(out.is_empty());
     assert!(state.pending_approval().is_some());
@@ -365,7 +371,7 @@ fn stale_generation_inputs_are_ignored() {
     ] {
         assert!(state.reduce(Input::Engine { generation: stale, event }).is_empty());
     }
-    assert!(matches!(state.phase(), EnginePhase::Streaming(turn) if turn.pending.is_none()));
+    assert!(state.turn().is_some_and(|turn| turn.pending.is_none()));
     assert_eq!(state.messages().len(), 1);
 }
 
@@ -420,7 +426,7 @@ fn stale_connection_status_is_ignored() {
 fn submit_moves_the_draft_verbatim() {
     let mut state = ready();
     state.reduce(Input::SetDraft("  두 줄\n  text ".into()));
-    let out = state.reduce(Input::Submit);
+    let out = state.reduce(Input::Submit { now_ms: 1 });
     assert!(matches!(&out[..], [Command::Prompt { text, .. }] if text == "  두 줄\n  text "));
     assert_eq!(state.draft(), "");
     assert_eq!(state.messages(), &[Message::User { turn: 1, text: "  두 줄\n  text ".into() }]);
@@ -431,11 +437,11 @@ fn blank_draft_or_running_turn_cannot_send() {
     let mut state = ready();
     state.reduce(Input::SetDraft(" \n\t".into()));
     assert!(!state.can_send());
-    assert!(state.reduce(Input::Submit).is_empty());
+    assert!(state.reduce(Input::Submit { now_ms: 1 }).is_empty());
     let (mut busy, _) = streaming();
     busy.reduce(Input::SetDraft("next".into()));
     assert!(!busy.can_send());
-    assert!(busy.reduce(Input::Submit).is_empty());
+    assert!(busy.reduce(Input::Submit { now_ms: 1 }).is_empty());
 }
 
 #[test]

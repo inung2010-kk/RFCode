@@ -8,6 +8,10 @@ pub enum PendingKind {
     Initialize,
     NewSession,
     Prompt,
+    /// `_rf/session/close` (answers `{}`).
+    CloseSession,
+    /// `_rf/session/list`.
+    ListSessions,
 }
 
 #[derive(Clone, Copy, Debug)]

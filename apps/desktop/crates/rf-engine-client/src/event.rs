@@ -285,6 +285,10 @@ pub fn input_bytes(input: &Input) -> usize {
         }
         EngineEvent::Reply { result: Err(ReplyError::Remote { message, .. }), .. } => message.len(),
         EngineEvent::Reply { result: Ok(ReplyBody::SessionCreated { session_id }), .. } => session_id.len(),
+        EngineEvent::Reply { result: Ok(ReplyBody::Sessions(sessions)), .. } => sessions
+            .iter()
+            .map(|s| std::mem::size_of::<rf_code_state::SessionInfo>().saturating_add(s.session_id.len()))
+            .fold(0usize, usize::saturating_add),
         EngineEvent::Reply {
             result: Ok(ReplyBody::PromptFinished { stop_reason: StopReason::Other(text) }), ..
         } => text.len(),

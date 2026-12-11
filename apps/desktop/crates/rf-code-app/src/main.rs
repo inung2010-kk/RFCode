@@ -81,14 +81,14 @@ fn seeded_state(messages: usize) -> AppState {
     if let EnginePhase::Starting { op } = state.phase().clone() {
         state.reduce(engine(EngineEvent::Reply { op, result: Ok(ReplyBody::Initialized) }));
     }
-    if let EnginePhase::OpeningSession { op } = state.phase().clone() {
+    if let rf_code_state::Session::Opening { op } = state.active().session().clone() {
         let created = ReplyBody::SessionCreated { session_id: "seed".into() };
         state.reduce(engine(EngineEvent::Reply { op, result: Ok(created) }));
     }
     for n in 0..messages.div_ceil(2) {
         state.reduce(Input::SetDraft(format!("Seeded question {n}: how does the scroll behave?")));
-        state.reduce(Input::Submit);
-        if let EnginePhase::Streaming(turn) = state.phase().clone() {
+        state.reduce(Input::Submit { now_ms: 0 });
+        if let Some(turn) = state.turn().cloned() {
             let text = format!("Seeded answer {n}. ").repeat(1 + n % 6);
             state.reduce(engine(EngineEvent::AgentChunk { session_id: "seed".into(), text }));
             let done = ReplyBody::PromptFinished { stop_reason: StopReason::EndTurn };
@@ -101,7 +101,7 @@ fn seeded_state(messages: usize) -> AppState {
 
 #[cfg(not(feature = "dev-seed"))]
 fn seeded_state(_: usize) -> AppState {
-    AppState::new()
+    AppState::at(app_view::now_ms())
 }
 
 fn bind_keys(cx: &mut App) {
