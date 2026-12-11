@@ -340,11 +340,14 @@ impl AppView {
             }
         })
         .detach();
-        window.focus(&composer.focus_handle(cx), cx);
+        // The composer is absent from the first, no-folder frame. Focus the attached root so
+        // menu validation and shortcuts can reach its action handlers before the first click.
+        let focus_handle = cx.focus_handle();
+        window.focus(&focus_handle, cx);
 
         let workspace = Workspace::of(&seed);
         let mut this = Self {
-            focus_handle: cx.focus_handle(),
+            focus_handle,
             composer,
             deny_focus: cx.focus_handle().tab_index(1).tab_stop(true),
             allow_focus: cx.focus_handle().tab_index(3).tab_stop(true),
@@ -753,7 +756,7 @@ impl AppView {
             }
             (None, Some(_)) => {
                 if self.deny_focus.is_focused(window) || self.allow_focus.is_focused(window) {
-                    window.focus(&self.composer.focus_handle(cx), cx);
+                    self.focus_content(window, cx);
                 }
                 self.focused_approval = None;
             }
@@ -766,9 +769,9 @@ impl AppView {
         }
         self.focused_failure = failed;
         // A click on a non-focusable control (Stop, Send, Copy) moves focus to the window root:
-        // give it back to the composer, but never take it from another control.
+        // give it back to the rendered content, but never take it from another control.
         if pending.is_none() && !failed && window.focused(cx).is_none_or(|f| f == self.focus_handle) {
-            window.focus(&self.composer.focus_handle(cx), cx);
+            self.focus_content(window, cx);
         }
         cx.notify();
     }
@@ -995,12 +998,21 @@ impl AppView {
     /// The composer takes text: not while an approval waits, the engine is stopped or no folder is
     /// open (v0.1 §3, G4-B §1).
     fn composer_enabled(&self) -> bool {
-        self.state.pending_approval().is_none() && !self.failed() && self.state.folder().is_some()
+        content_focus_target(&self.state, self.failed()) == ContentFocus::Composer
+    }
+
+    /// Use the same availability decision as composer_card: a hidden input has no dispatch node.
+    fn focus_content(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let target = match content_focus_target(&self.state, self.failed()) {
+            ContentFocus::Composer => self.composer.focus_handle(cx),
+            ContentFocus::Window => self.focus_handle.clone(),
+        };
+        window.focus(&target, cx);
     }
 
     fn restart(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.apply(Input::RestartEngine, window, cx);
-        window.focus(&self.composer.focus_handle(cx), cx);
+        self.focus_content(window, cx);
     }
 
     fn jump_to_latest(&mut self, cx: &mut Context<Self>) {
@@ -1345,6 +1357,21 @@ fn duration_text(d: Duration) -> String {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ContentFocus {
+    Window,
+    Composer,
+}
+
+/// Both rendering and focus routing must agree on whether the text input is attached.
+fn content_focus_target(state: &AppState, engine_failed: bool) -> ContentFocus {
+    if state.folder().is_some() && state.pending_approval().is_none() && !engine_failed {
+        ContentFocus::Composer
+    } else {
+        ContentFocus::Window
+    }
+}
+
 /// Session row time (PIXEL v0.3 §2-c): elapsed when it was today ("now", "4m", "2h"), the date
 /// before that ("Dec 6", with the year when it is not this year). Short form and the spoken form.
 fn session_time(then_ms: u64, now_ms: u64, utc_offset: i64) -> (String, String) {
@@ -1520,6 +1547,36 @@ impl Focusable for AppView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn g4ab_no_folder_focus_stays_on_the_attached_window_before_and_after_updates() {
+        let mut state = AppState::new();
+        assert_eq!(content_focus_target(&state, false), ContentFocus::Window);
+        for input in [Input::SetDraft("restored draft".into()), Input::Restored(vec![]), Input::RefreshFolder] {
+            state.reduce(input);
+            assert_eq!(content_focus_target(&state, false), ContentFocus::Window);
+        }
+    }
+
+    #[test]
+    fn g4ab_rendered_composer_can_take_focus_but_a_failed_input_cannot() {
+        let mut state = AppState::new();
+        state.reduce(Input::OpenFolder {
+            folder: rf_code_state::Folder {
+                path: "/synthetic/project".into(),
+                identity: rf_code_state::FolderIdentity {
+                    dev: "1".into(),
+                    ino: "42".into(),
+                    birth_sec: "0".into(),
+                    birth_nsec: 0,
+                },
+            },
+            now_ms: 0,
+        });
+        state.reduce(Input::SavesFlushed { ok: true });
+        assert_eq!(content_focus_target(&state, false), ContentFocus::Composer);
+        assert_eq!(content_focus_target(&state, true), ContentFocus::Window);
+    }
 
     #[test]
     fn g4a1_delete_all_clears_the_unreadable_card() {
