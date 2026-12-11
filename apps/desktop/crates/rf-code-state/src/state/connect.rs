@@ -493,7 +493,8 @@ impl AppState {
         self.send_cancel(Provider::ChatGpt, attempt, out);
     }
 
-    /// `login/ended` of the current attempt; late or foreign ones change nothing. A success
+    /// `login/ended` of the current, not cancelled attempt; late, cancelled or foreign ones change
+    /// nothing. A success
     /// refreshes the snapshot; only the engine's status can make the connection ready.
     pub(super) fn login_ended(
         &mut self,
@@ -504,8 +505,13 @@ impl AppState {
         code: Option<String>,
         out: &mut Vec<Command>,
     ) {
-        let current =
-            self.conn.login.as_ref().is_some_and(|l| l.provider == provider && l.attempt.as_ref() == Some(attempt));
+        // G4C1-SWIFT4-1 (contract §3.2): once Cancel was asked for, the attempt's own end is a
+        // late callback, success or not. Its cancel reply (or that reply's failure) ends it.
+        let current = self
+            .conn
+            .login
+            .as_ref()
+            .is_some_and(|l| l.provider == provider && l.attempt.as_ref() == Some(attempt) && !l.cancel);
         if !current {
             return;
         }

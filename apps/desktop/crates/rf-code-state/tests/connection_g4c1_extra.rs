@@ -499,7 +499,6 @@ fn timed_out_login_ack_does_not_accept_a_late_ack_or_success() {
 }
 
 #[test]
-#[ignore = "G4C1-SWIFT4-1: login/ended success is accepted after Cancel before its acknowledgement"]
 fn cancel_request_immediately_rejects_late_success_before_cancel_ack() {
     for provider in Provider::ALL {
         let mut state = ready();
