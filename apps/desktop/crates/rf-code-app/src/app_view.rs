@@ -543,7 +543,9 @@ impl AppView {
             return;
         }
         if let Command::OpenSignInPage(url) = command {
-            open_sign_in_page(&url, cx);
+            if open_sign_in_page(&self.state, &url, cx) == crate::open_url::OpenUrlDecision::Reject {
+                self.apply(Input::CancelSignIn, window, cx);
+            }
             return;
         }
         let Some(answer) = self.queue_store(&command) else {
@@ -1428,13 +1430,14 @@ fn failure_text(f: &Failure) -> String {
     }
 }
 
-/// G4-C: the only place a sign-in page opens, in the system browser (no web view). The reducer
-/// already checked the link; it is checked again here and never logged or stored.
-/// SWIFT2's `open_url` check joins here at integration.
-fn open_sign_in_page(url: &rf_code_state::SignInUrl, cx: &mut App) {
-    if url.is_allowed() {
-        cx.open_url(url.expose());
-    }
+/// Execute the reducer's current, one-shot sign-in command immediately. The module revalidates
+/// the URL with the real parser and blocks fixture browsers. No URL is logged or stored.
+fn open_sign_in_page(
+    state: &AppState,
+    url: &rf_code_state::SignInUrl,
+    cx: &mut App,
+) -> crate::open_url::OpenUrlDecision {
+    crate::open_url::open_reduced_sign_in_page_with(state, url, |url| cx.open_url(url))
 }
 
 fn reply_error_text(e: &ReplyError) -> String {

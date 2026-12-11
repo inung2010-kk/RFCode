@@ -1,10 +1,10 @@
 //! G4-C1 ChatGPT authorize links. No URL is logged, persisted, or returned in diagnostics.
-//! SWIFT3 connects this module to Settings; callers own the current generation and cancel/timeout
-//! lifecycle, clear the active attempt on termination, and reset `opened` only for a new attempt.
-//! The fake-engine launcher must inject a fake opener, never the production GPUI opener.
+//! AppView executes `OpenSignInPage` synchronously after the state reducer. The reducer owns the
+//! generation, current attempt, cancel/timeout lifecycle and one-open flag. Fixture connections
+//! never call the production opener, even if their engine sends a valid authorize URL.
 
 use gpui::http_client::Url;
-use rf_code_state::{AttemptId, SIGN_IN_URL_MAX};
+use rf_code_state::{AppState, AttemptId, ExecutionPolicy, Provider, SIGN_IN_URL_MAX, SignInUrl};
 
 const AUTHORIZE_PATH: &str = "/api/accounts/authorize";
 const SCOPE: &str = "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct";
@@ -53,6 +53,7 @@ pub(crate) fn decide_chatgpt_open_url(
 /// Inject the opener so fake-engine and unit tests cannot launch a real browser. Consume the
 /// attempt's one open before calling out, including if the opener fails or unwinds. A rejected
 /// URL does not consume it. The caller stores `opened` alongside this exact active attempt.
+#[allow(dead_code)] // Explicit-attempt API; AppView's reducer already owns this state.
 pub(crate) fn open_chatgpt_url_with(
     current_attempt: Option<&str>,
     opened: &mut bool,
@@ -68,17 +69,32 @@ pub(crate) fn open_chatgpt_url_with(
     decision
 }
 
-/// Production boundary: only GPUI's system browser API, no embedded browser or callback handler.
-/// C1 fake flows must call `open_chatgpt_url_with` with their fake opener instead.
-#[allow(dead_code)] // SWIFT3 wires this independent entry point to Settings in the integration slice.
-pub(crate) fn open_chatgpt_url(
-    cx: &gpui::App,
-    current_attempt: Option<&str>,
-    opened: &mut bool,
-    attempt_id: &str,
-    raw_url: &str,
+/// Effect of a freshly reduced `Command::OpenSignInPage` only. The state reducer emits that
+/// command once, after matching the typed attempt id and current engine generation. AppView runs
+/// it synchronously, without queuing/caching it across a cancel or another input. Do not replay
+/// this effect or reset/duplicate the reducer's already-consumed `url_seen` flag here.
+///
+/// C1 fixture policy always discards the page before calling `open`; unknown/disabled login
+/// capabilities also cannot invoke it. Non-fixture tests inject a recording closure, never GPUI.
+pub(crate) fn open_reduced_sign_in_page_with(
+    state: &AppState,
+    url: &SignInUrl,
+    open: impl FnOnce(&str),
 ) -> OpenUrlDecision {
-    open_chatgpt_url_with(current_attempt, opened, attempt_id, raw_url, |url| cx.open_url(url))
+    if !state.can_change_connection() || state.signing_in() != Some(Provider::ChatGpt) {
+        return OpenUrlDecision::Ignore;
+    }
+    let Some(capability) = state.capabilities().of(Provider::ChatGpt.wire()).filter(|c| c.can_login) else {
+        return OpenUrlDecision::Ignore;
+    };
+    if !allowed_authorize_url(url.expose()) {
+        return OpenUrlDecision::Reject;
+    }
+    if capability.policy == ExecutionPolicy::Fixture {
+        return OpenUrlDecision::Ignore;
+    }
+    open(url.expose());
+    OpenUrlDecision::Open
 }
 
 fn allowed_authorize_url(raw: &str) -> bool {
@@ -179,6 +195,9 @@ fn valid_escapes(raw: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rf_code_state::{
+        Command, EngineEvent, EngineStop, Folder, FolderIdentity, Generation, Input, OpId, ReplyBody, WorkspaceInfo,
+    };
 
     const ATTEMPT: &str = "a_0123456789abcdef0123456789abcdef";
     const OTHER: &str = "a_1123456789abcdef0123456789abcdef";
@@ -405,5 +424,190 @@ mod tests {
         assert!(result.is_err());
         assert!(opened);
         assert_eq!(decide_chatgpt_open_url(Some(ATTEMPT), opened, ATTEMPT, GOOD), OpenUrlDecision::Ignore);
+    }
+
+    fn reply(state: &mut AppState, op: OpId, body: ReplyBody) -> Vec<Command> {
+        state.reduce(Input::Engine {
+            generation: state.generation(),
+            event: EngineEvent::Reply { op, result: Ok(body) },
+        })
+    }
+
+    fn operation(commands: &[Command], pick: impl Fn(&Command) -> Option<OpId>) -> OpId {
+        commands.iter().find_map(pick).expect("expected synthetic command")
+    }
+
+    /// Real state reducer and synthetic replies only; no files, processes or network.
+    fn signing_in_state(policy: ExecutionPolicy) -> AppState {
+        let mut state = AppState::new();
+        let folder = Folder {
+            path: "/Users/example/Projects/Fixture".into(),
+            identity: FolderIdentity {
+                dev: "1".into(),
+                ino: "42".into(),
+                birth_sec: "1700000000".into(),
+                birth_nsec: 0,
+            },
+        };
+        state.reduce(Input::OpenFolder { folder: folder.clone(), now_ms: 0 });
+        let out = state.reduce(Input::SavesFlushed { ok: true });
+        let init = operation(&out, |c| match c {
+            Command::Initialize { op, .. } => Some(*op),
+            _ => None,
+        });
+        let out = reply(&mut state, init, ReplyBody::Initialized);
+        let workspace = operation(&out, |c| match c {
+            Command::OpenWorkspace { op, .. } => Some(*op),
+            _ => None,
+        });
+        let out = reply(&mut state, workspace, ReplyBody::WorkspaceOpened(WorkspaceInfo { folder, branch: None }));
+        for command in out {
+            match command {
+                Command::NewSession { op, .. } => {
+                    reply(&mut state, op, ReplyBody::SessionCreated { session_id: "fixture".into() });
+                }
+                Command::ConnectionCapabilities { op, .. } => {
+                    reply(
+                        &mut state,
+                        op,
+                        ReplyBody::Capabilities(vec![rf_code_state::KindCapability {
+                            kind: Provider::ChatGpt.wire().into(),
+                            can_login: true,
+                            can_chat: false,
+                            policy,
+                        }]),
+                    );
+                }
+                Command::ListConnections { op, .. } => {
+                    reply(
+                        &mut state,
+                        op,
+                        ReplyBody::Connections {
+                            kinds: vec![],
+                            active: rf_code_state::ConnectionStatus {
+                                seq: 0,
+                                kind: None,
+                                state: rf_code_state::ConnectionState::None,
+                                code: None,
+                                model: None,
+                                key_hint: None,
+                                account: None,
+                            },
+                        },
+                    );
+                }
+                _ => {}
+            }
+        }
+        let out = state.reduce(Input::SignIn { provider: Provider::ChatGpt, local_id: None });
+        let login = operation(&out, |c| match c {
+            Command::Login { op, .. } => Some(*op),
+            _ => None,
+        });
+        reply(&mut state, login, ReplyBody::LoginStarted { attempt: AttemptId::parse(ATTEMPT).unwrap() });
+        state
+    }
+
+    /// Same synchronous reducer -> effect ordering as AppView::apply/apply_batch -> run.
+    fn deliver_page(state: &mut AppState, generation: Generation, attempt: &str, url: &str) -> Vec<OpenUrlDecision> {
+        let commands = state.reduce(Input::Engine {
+            generation,
+            event: EngineEvent::OpenUrl {
+                attempt: AttemptId::parse(attempt).unwrap(),
+                url: SignInUrl::new(url.into()),
+            },
+        });
+        commands
+            .into_iter()
+            .filter_map(|command| match command {
+                Command::OpenSignInPage(url) => Some(open_reduced_sign_in_page_with(state, &url, |passed| {
+                    assert!(passed == GOOD);
+                })),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn reducer_and_opener_accept_once_and_ignore_foreign_or_old_generation_pages() {
+        let mut state = signing_in_state(ExecutionPolicy::TextOnly);
+        let generation = state.generation();
+        assert!(deliver_page(&mut state, Generation(generation.0 + 1), ATTEMPT, GOOD).is_empty());
+        assert!(deliver_page(&mut state, generation, OTHER, GOOD).is_empty());
+        assert_eq!(deliver_page(&mut state, generation, ATTEMPT, GOOD), vec![OpenUrlDecision::Open]);
+        assert!(deliver_page(&mut state, generation, ATTEMPT, GOOD).is_empty());
+    }
+
+    #[test]
+    fn fixture_command_never_calls_system_opener() {
+        let mut state = signing_in_state(ExecutionPolicy::Fixture);
+        let generation = state.generation();
+        let commands = state.reduce(Input::Engine {
+            generation,
+            event: EngineEvent::OpenUrl {
+                attempt: AttemptId::parse(ATTEMPT).unwrap(),
+                url: SignInUrl::new(GOOD.into()),
+            },
+        });
+        let mut pages = 0;
+        for command in commands {
+            if let Command::OpenSignInPage(url) = command {
+                pages += 1;
+                assert_eq!(
+                    open_reduced_sign_in_page_with(&state, &url, |_| panic!("fixture invoked system opener")),
+                    OpenUrlDecision::Ignore,
+                );
+            }
+        }
+        assert_eq!(pages, 1);
+        assert!(deliver_page(&mut state, generation, ATTEMPT, GOOD).is_empty());
+    }
+
+    #[test]
+    fn effect_revalidates_url_after_the_legacy_reducer_check() {
+        let mut state = signing_in_state(ExecutionPolicy::TextOnly);
+        let generation = state.generation();
+        let malformed = GOOD.replace("scope=openid", "scope=wrong");
+        assert!(SignInUrl::new(malformed.clone()).is_allowed(), "legacy check alone is insufficient");
+        assert_eq!(deliver_page(&mut state, generation, ATTEMPT, &malformed), vec![OpenUrlDecision::Reject]);
+        // AppView cancels on this fixed result, without displaying/logging the raw URL.
+        assert!(state.reduce(Input::CancelSignIn).iter().any(|c| matches!(c, Command::CancelLogin { .. })));
+        assert!(deliver_page(&mut state, generation, ATTEMPT, GOOD).is_empty());
+    }
+
+    #[test]
+    fn late_notifications_after_cancel_end_stop_or_folder_switch_never_open() {
+        for termination in 0..4 {
+            let mut state = signing_in_state(ExecutionPolicy::TextOnly);
+            let generation = state.generation();
+            let input = match termination {
+                0 => Input::CancelSignIn,
+                1 => Input::Engine {
+                    generation,
+                    event: EngineEvent::LoginEnded {
+                        provider: Provider::ChatGpt,
+                        attempt: AttemptId::parse(ATTEMPT).unwrap(),
+                        ok: false,
+                        local_id: None,
+                        code: Some("chatgpt_login_timeout".into()),
+                    },
+                },
+                2 => Input::Engine { generation, event: EngineEvent::Stopped(EngineStop::SpawnFailed) },
+                _ => Input::OpenFolder {
+                    folder: Folder {
+                        path: "/Users/example/Projects/Other".into(),
+                        identity: FolderIdentity {
+                            dev: "1".into(),
+                            ino: "43".into(),
+                            birth_sec: "1700000000".into(),
+                            birth_nsec: 0,
+                        },
+                    },
+                    now_ms: 1,
+                },
+            };
+            state.reduce(input);
+            assert!(deliver_page(&mut state, generation, ATTEMPT, GOOD).is_empty(), "termination {termination}");
+        }
     }
 }
