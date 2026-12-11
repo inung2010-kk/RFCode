@@ -1191,20 +1191,51 @@ fn m1_a_stop_in_one_conversation_never_retires_another_running_turns_generation(
     assert_eq!(state.codex_pending().map(|p| p.request.key.generation), Some(GEN + 1));
 }
 
-#[test]
-fn m1_a_generation_held_for_another_running_turn_never_claims_a_new_turn() {
-    // GEN talks unbound (held only, no root) while A and B run. A is stopped and starts again;
-    // B still waits, so GEN stays held. Held output seen before the new A turn is retired for it.
+/// GUARD M-1: GEN talks before A's new turn only through `before`; its root thread comes after
+/// the turn began. A is stopped and starts again, then GEN binds to A and talks.
+fn m1_late_bind_after(before: impl FnOnce(&mut AppState), keep_b_waiting: bool) -> (AppState, ConvId) {
     let mut state = started();
-    let b = second(&mut state, "s_b");
-    codex(&mut state, delta("held before"));
-    let a = state.conversations().iter().map(|c| c.id()).find(|id| *id != b).unwrap();
+    let b = keep_b_waiting.then(|| second(&mut state, "s_b"));
+    before(&mut state);
+    let a = state.conversations().iter().map(|c| c.id()).find(|id| Some(*id) != b).unwrap();
     state.reduce(Input::SelectConversation(a));
     let op = state.conversation(a).unwrap().turn().unwrap().op;
     state.reduce(Input::StopTurn);
     finish(&mut state, op, StopReason::Cancelled);
     submit(&mut state, 20);
+    codex(&mut state, CodexEventKind::RootThread { thread_id: ROOT.into() });
     bind(&mut state, GEN, SESSION);
     codex(&mut state, delta("after"));
-    assert!(agent_texts(&state, a).is_empty(), "a held generation from before never claims the new A turn");
+    ask(&mut state, int(5));
+    (state, a)
+}
+
+#[test]
+fn m1_a_generation_only_held_before_the_turn_never_claims_it() {
+    // B still waits, so GEN's output stays held (not spilled) through A's stop.
+    let (state, a) = m1_late_bind_after(|s| drop(codex(s, delta("held before"))), true);
+    assert!(agent_texts(&state, a).is_empty(), "{:?}", agent_texts(&state, a));
+}
+
+#[test]
+fn m1_a_generation_only_spilled_before_the_turn_never_claims_it() {
+    // Nothing else waits, so A's stop drops GEN's held output: it is only spilled.
+    let (state, a) = m1_late_bind_after(|s| drop(codex(s, delta("spilled before"))), false);
+    assert!(agent_texts(&state, a).is_empty(), "{:?}", agent_texts(&state, a));
+}
+
+#[test]
+fn m1_a_generation_only_with_a_root_before_the_turn_never_claims_it() {
+    let (state, a) =
+        m1_late_bind_after(|s| drop(codex(s, CodexEventKind::RootThread { thread_id: ROOT.into() })), false);
+    assert!(agent_texts(&state, a).is_empty(), "{:?}", agent_texts(&state, a));
+    assert!(state.codex_pending().is_none());
+}
+
+#[test]
+fn m1_the_same_late_bind_claims_when_nothing_was_seen_before() {
+    // Control for the three above: with nothing seen before the turn, GEN claims and shows.
+    let (state, a) = m1_late_bind_after(|_| {}, false);
+    assert_eq!(agent_texts(&state, a), vec!["after".to_string()]);
+    assert_eq!(state.codex_pending().map(|p| p.request.key.generation), Some(GEN));
 }
