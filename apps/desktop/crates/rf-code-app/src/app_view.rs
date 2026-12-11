@@ -569,8 +569,9 @@ impl AppView {
                 }
                 // G4B-H1: only this save's answer reaches the state; a failed one stays changed
                 // and stops a folder switch waiting for it.
+                let was_aborted = this.state.switch_aborted();
                 this.apply(Input::ConversationSaved { id, ok }, window, cx);
-                this.note_switch_aborted();
+                this.note_switch_aborted(was_aborted);
                 this.refresh_settings(cx);
                 cx.notify();
             }),

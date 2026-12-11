@@ -306,6 +306,32 @@ fn g4b_failed_save_aborts_the_switch() {
     assert!(state.can_send());
 }
 
+#[test]
+fn g4b2_switch_aborted_stays_set_until_the_next_choice() {
+    // G4B1-L1: the app shows the card only when this flag goes false -> true, because later
+    // answers (a normal save, a failed save with its own card) leave it set.
+    let mut state = ready_in(&a(), "s0");
+    let first = asked_and_answered(&mut state);
+    state.reduce(Input::OpenFolder { folder: b(), now_ms: 50 });
+    state.reduce(Input::ConversationSaved { id: first, ok: false });
+    state.reduce(Input::SavesFlushed { ok: true });
+    assert!(state.switch_aborted());
+
+    // Back in A: a turn that saves fine, then one whose save fails, change nothing here.
+    for ok in [true, false] {
+        state.reduce(Input::SetDraft("again".into()));
+        let op = find_op(&state.reduce(Input::Submit { now_ms: 60 }), prompt_op);
+        reply(&mut state, op, Ok(ReplyBody::PromptFinished { stop_reason: StopReason::EndTurn }));
+        state.reduce(Input::ConversationSaved { id: first, ok });
+        assert!(state.switch_aborted(), "ok={ok}");
+        assert!(!state.switching());
+    }
+
+    // A new choice clears it, so a second stopped switch is news again.
+    state.reduce(Input::OpenFolder { folder: b(), now_ms: 70 });
+    assert!(!state.switch_aborted());
+}
+
 /// Turn end in A, its save queued; returns the conversation.
 fn asked_and_answered(state: &mut AppState) -> ConvId {
     let first = state.active_id();

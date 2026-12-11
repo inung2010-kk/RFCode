@@ -114,14 +114,16 @@ impl AppView {
         };
         let answer = store.request(Job::Flush);
         self.await_store(answer, window, cx, |this, (), window, cx| {
+            let was_aborted = this.state.switch_aborted();
             this.apply(Input::SavesFlushed { ok: true }, window, cx);
-            this.note_switch_aborted();
+            this.note_switch_aborted(was_aborted);
         });
     }
 
-    /// A save of this switch failed and the state stopped it: say so.
-    pub(super) fn note_switch_aborted(&mut self) {
-        if self.state.switch_aborted() {
+    /// A save of this switch failed and the state stopped it: say so, once. `was_aborted` is
+    /// `switch_aborted()` read before the answer was applied (G4B1-L1).
+    pub(super) fn note_switch_aborted(&mut self, was_aborted: bool) {
+        if switch_just_aborted(was_aborted, self.state.switch_aborted()) {
             self.storage_problem = Some(StorageProblem::SwitchAborted);
         }
     }
@@ -353,4 +355,26 @@ fn open_folder_button(id: &'static str, shortcut: bool, cx: &mut Context<AppView
         .gap(theme::SP2)
         .when(shortcut, |d| d.child(theme::META.on(div()).text_color(theme::text_secondary()).child("\u{2318}O")))
         .on_click(cx.listener(|this, _, window, cx| this.on_open_folder(&super::OpenFolder, window, cx)))
+}
+
+/// G4B1-L1: only the answer that stops a switch shows its card. The state keeps
+/// `switch_aborted` until the next folder choice, so later answers (a normal save, or a save that
+/// failed and set its own card) must neither bring back a closed card nor cover a newer one.
+fn switch_just_aborted(was_aborted: bool, aborted: bool) -> bool {
+    !was_aborted && aborted
+}
+
+#[cfg(test)]
+mod tests {
+    use super::switch_just_aborted;
+
+    #[test]
+    fn g4b2_only_the_answer_that_stops_a_switch_shows_its_card() {
+        assert!(switch_just_aborted(false, true));
+        assert!(!switch_just_aborted(false, false));
+        // Still stopped from before: a closed card stays closed, a newer save error stays shown.
+        assert!(!switch_just_aborted(true, true));
+        // A new choice cleared it (never true -> false inside one answer, but harmless).
+        assert!(!switch_just_aborted(true, false));
+    }
 }
