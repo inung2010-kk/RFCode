@@ -24,7 +24,7 @@ const RAW_CAPS: &str =
     r#"{"version":1,"kinds":[{"kind":"claude_code","canLogin":true,"canChat":true,"executionPolicy":"fixture"}]}"#;
 const RAW_LIST: &str = r#"{"kinds":[{"kind":"claude_code","label":"Claude Code","available":true,"locked":null,"signedIn":true}],"active":{"seq":0,"kind":"claude_code","state":"ready"}}"#;
 const RAW_ACCOUNTS: &str = r#"{"accounts":[{"localId":"12345678-1234-4234-8234-123456789abc","label":"Work","email":"fixture@example.invalid","planEnabled":true,"active":true}]}"#;
-const GOOD_URL: &str = "https://auth.openai.com/api/accounts/authorize?client_id=fixture&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A1455%2Fauth%2Fcallback&scope=openid%20profile%20email%20offline_access&state=fixture&code_challenge_method=S256&code_challenge=fixture";
+const GOOD_URL: &str = "https://auth.openai.com/api/accounts/authorize?client_id=dynamic_agent_client&agent_name_hint=RF%20Code&ext_agent_host_id=urn%3Auuid%3A00000000-0000-4000-8000-000000000000&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A1455%2Fauth%2Fcallback&scope=openid%20profile%20email%20offline_access%20resource.invoke%20chatgpt.tokens.use.direct&resource=https%3A%2F%2Fapi.openai.com%2Fv1&state=synthetic_state&nonce=synthetic_nonce&code_challenge_method=S256&code_challenge=synthetic_challenge";
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
 fn attempt() -> AttemptId {
