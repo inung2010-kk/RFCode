@@ -153,7 +153,10 @@ pub enum Command {
     FlushSaves,
     /// App: open this checked ChatGPT sign-in page in the system browser, once. Nothing else
     /// (no WebView, no callback, no log).
-    OpenSignInPage(SignInUrl),
+    OpenSignInPage {
+        attempt: AttemptId,
+        url: SignInUrl,
+    },
 }
 
 impl Command {
@@ -186,7 +189,7 @@ impl Command {
             | Command::DeleteStored(_)
             | Command::DeleteAllStored
             | Command::FlushSaves
-            | Command::OpenSignInPage(_) => None,
+            | Command::OpenSignInPage { .. } => None,
         }
     }
 }
@@ -554,6 +557,7 @@ impl AppState {
             Input::CheckConnections => self.check_connections(&mut out),
             Input::SignIn { provider, local_id } => self.sign_in(provider, local_id, &mut out),
             Input::CancelSignIn => self.cancel_sign_in(&mut out),
+            Input::RejectSignInLink { attempt } => self.reject_sign_in_link(attempt, &mut out),
             Input::Connect(target) => self.connect(target, &mut out),
             Input::UseAccount(local_id) => self.use_account(local_id, &mut out),
             Input::RenameAccount { local_id, label } => self.rename_account(local_id, label, &mut out),

@@ -165,13 +165,10 @@ impl fmt::Debug for SignInUrl {
 
 /// Longest authorize URL the app opens (ADR 0003 app scope §3: 8 KiB).
 pub const SIGN_IN_URL_MAX: usize = 8 * 1024;
-const SIGN_IN_PREFIX: &str = "https://auth.openai.com/api/accounts/authorize?";
-
-/// Query names the engine's authorize URL may carry (engine `auth/chatgpt.rs` `authorize_url`).
-const QUERY_ALLOWED: [&str; 13] = [
+// ADR 0003 query policy lives here once; the GPUI effect also calls SignInUrl::is_allowed.
+const AUTHORIZE_SCOPE: &str = "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct";
+const QUERY_REQUIRED: [&str; 10] = [
     "client_id",
-    "agent_name_hint",
-    "login_hint",
     "ext_agent_host_id",
     "response_type",
     "redirect_uri",
@@ -181,12 +178,8 @@ const QUERY_ALLOWED: [&str; 13] = [
     "nonce",
     "code_challenge_method",
     "code_challenge",
-    // Reserved by ADR 0003 for the returning-account flow; never a secret.
-    "prompt",
 ];
-/// Every authorize URL has these.
-const QUERY_REQUIRED: [&str; 7] =
-    ["client_id", "response_type", "redirect_uri", "scope", "state", "code_challenge_method", "code_challenge"];
+const QUERY_OPTIONAL: [&str; 2] = ["agent_name_hint", "login_hint"];
 
 impl SignInUrl {
     /// Wrap what the engine sent. Not checked yet: see [`SignInUrl::is_allowed`].
@@ -199,65 +192,77 @@ impl SignInUrl {
         &self.0
     }
 
-    /// Parsed, not a prefix match (contract §3.2): `https`, host exactly `auth.openai.com`, no
-    /// port, no user info, path exactly `/api/accounts/authorize`, no fragment, a well-formed query
-    /// whose names are all known, each once, with the fixed values where the flow fixes them.
+    /// Shared ADR 0003 policy, with no I/O or dependencies. Strict component grammar prevents
+    /// normalization aliases in the state; the effect additionally uses the real URL parser.
+    /// Neither this method nor its caller logs the URL or includes it in diagnostics.
     pub fn is_allowed(&self) -> bool {
         let raw = self.0.as_str();
-        if raw.is_empty() || raw.len() > SIGN_IN_URL_MAX {
+        if raw.is_empty()
+            || raw.len() > SIGN_IN_URL_MAX
+            || !raw.bytes().all(|b| b.is_ascii_graphic() && !matches!(b, b'\\' | b'#'))
+        {
             return false;
         }
-        // Only the URL characters a percent-encoded query uses: no space, control, `#`, `\`, `@`.
-        let plain = |b: u8| b.is_ascii_alphanumeric() || b"-._~%&=:/?".contains(&b);
-        if !raw.bytes().all(plain) {
-            return false;
-        }
-        // Scheme, authority (no user info or port: `@` was refused above, `:` is checked by the
-        // exact host) and path are fixed; parsing the authority as the text up to the first `/`
-        // and comparing it whole is the same as comparing the prefix, case included.
-        let Some(rest) = raw.strip_prefix("https://") else { return false };
+        // Exact components, never an allowed-URL prefix comparison. No port, userinfo,
+        // uppercase/encoded host, dot segments or alternate spelling can match this grammar.
+        let Some((scheme, rest)) = raw.split_once("://") else { return false };
         let Some((authority, path_query)) = rest.split_once('/') else { return false };
-        if authority != "auth.openai.com" {
-            return false;
-        }
         let Some((path, query)) = path_query.split_once('?') else { return false };
-        if path != "api/accounts/authorize" || !raw.starts_with(SIGN_IN_PREFIX) {
+        if scheme != "https" || authority != "auth.openai.com" || path != "api/accounts/authorize" {
             return false;
         }
-        let mut seen: Vec<&str> = Vec::new();
+        let mut pairs: Vec<(&str, String)> = Vec::new();
         for pair in query.split('&') {
-            let Some((name, value)) = pair.split_once('=') else { return false };
-            let Some(decoded) = percent_decode(value) else { return false };
-            if !QUERY_ALLOWED.contains(&name) || seen.contains(&name) || decoded.is_empty() {
+            let Some((name, encoded)) = pair.split_once('=') else { return false };
+            if (!QUERY_REQUIRED.contains(&name) && !QUERY_OPTIONAL.contains(&name))
+                || pairs.iter().any(|(key, _)| *key == name)
+            {
                 return false;
             }
-            seen.push(name);
-            let fixed = match name {
-                "response_type" => decoded == "code",
-                "code_challenge_method" => decoded == "S256",
-                "redirect_uri" => loopback_callback(&decoded),
-                _ => !decoded.chars().any(char::is_control),
-            };
-            if !fixed {
+            let Some(decoded) = percent_decode(encoded) else { return false };
+            if decoded.is_empty() || decoded.chars().any(|c| c.is_control() || c == '\u{fffd}') {
                 return false;
             }
+            pairs.push((name, decoded));
         }
-        QUERY_REQUIRED.iter().all(|name| seen.contains(name))
+        if !QUERY_REQUIRED.iter().all(|required| pairs.iter().any(|(key, _)| key == required)) {
+            return false;
+        }
+        let value = |key| pairs.iter().find(|(name, _)| *name == key).map(|(_, value)| value.as_str());
+        if value("response_type") != Some("code")
+            || value("code_challenge_method") != Some("S256")
+            || value("scope") != Some(AUTHORIZE_SCOPE)
+            || value("resource") != Some("https://api.openai.com/v1")
+            || !value("redirect_uri").is_some_and(loopback_callback)
+        {
+            return false;
+        }
+        match value("client_id") {
+            Some("dynamic_agent_client") => {
+                value("agent_name_hint") == Some("RF Code") && value("login_hint").is_none()
+            }
+            Some(id) => {
+                id.strip_prefix("oaiapp_").is_some_and(|suffix| {
+                    !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+                }) && value("agent_name_hint").is_none()
+            }
+            None => false,
+        }
     }
 }
 
-/// `http://127.0.0.1:<port>/auth/callback` exactly (ADR 0003 §3.2 loopback).
+/// Exact loopback grammar, including a nonzero, canonical decimal explicit port.
 fn loopback_callback(uri: &str) -> bool {
-    let Some(rest) = uri.strip_prefix("http://127.0.0.1:") else { return false };
-    let Some(port) = rest.strip_suffix("/auth/callback") else { return false };
-    !port.is_empty()
-        && port.len() <= 5
-        && port.bytes().all(|b| b.is_ascii_digit())
-        && port.parse::<u16>().is_ok_and(|p| p > 0)
+    let Some((scheme, rest)) = uri.split_once("://") else { return false };
+    let Some((authority, path)) = rest.split_once('/') else { return false };
+    let Some((host, port)) = authority.split_once(':') else { return false };
+    scheme == "http"
+        && host == "127.0.0.1"
+        && path == "auth/callback"
+        && port.parse::<u16>().is_ok_and(|p| p > 0 && p.to_string() == port)
 }
 
-/// `%XX` decoding of one query value (no `+`: the engine encodes a space as `%20`). Invalid
-/// escapes or non-UTF-8 bytes refuse the URL.
+/// Strict UTF-8 form decoding. `+` is a space, as in the URL crate's query_pairs decoder.
 fn percent_decode(value: &str) -> Option<String> {
     let bytes = value.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -265,11 +270,14 @@ fn percent_decode(value: &str) -> Option<String> {
     while i < bytes.len() {
         if bytes[i] == b'%' {
             let hex = bytes.get(i + 1..i + 3)?;
+            if !hex.iter().all(u8::is_ascii_hexdigit) {
+                return None;
+            }
             let text = std::str::from_utf8(hex).ok()?;
             out.push(u8::from_str_radix(text, 16).ok()?);
             i += 3;
         } else {
-            out.push(bytes[i]);
+            out.push(if bytes[i] == b'+' { b' ' } else { bytes[i] });
             i += 1;
         }
     }
@@ -423,7 +431,7 @@ pub fn is_label(text: &str) -> bool {
 mod tests {
     use super::*;
 
-    const GOOD: &str = "https://auth.openai.com/api/accounts/authorize?client_id=dynamic_agent_client&agent_name_hint=RF%20Code&ext_agent_host_id=h_1&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A1455%2Fauth%2Fcallback&scope=openid%20profile%20email%20offline_access&resource=https%3A%2F%2Fapi.openai.com%2Fv1&state=abcDEF-_1&nonce=n0nce&code_challenge_method=S256&code_challenge=ch4llenge";
+    const GOOD: &str = "https://auth.openai.com/api/accounts/authorize?client_id=dynamic_agent_client&agent_name_hint=RF%20Code&ext_agent_host_id=h_1&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A1455%2Fauth%2Fcallback&scope=openid%20profile%20email%20offline_access%20resource.invoke%20chatgpt.tokens.use.direct&resource=https%3A%2F%2Fapi.openai.com%2Fv1&state=abcDEF-_1&nonce=n0nce&code_challenge_method=S256&code_challenge=ch4llenge";
 
     fn allowed(url: &str) -> bool {
         SignInUrl::new(url.to_owned()).is_allowed()

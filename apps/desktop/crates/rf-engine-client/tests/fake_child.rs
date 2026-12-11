@@ -876,7 +876,7 @@ fn g4b_client_refuses_a_workspace_command_for_another_folder() {
 
 // ── G4-C1: connection over the fake child ──────────────────────────────────────────────────────
 
-const GOOD_URL: &str = "https://auth.openai.com/api/accounts/authorize?client_id=dynamic_agent_client&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A1455%2Fauth%2Fcallback&scope=openid%20profile%20email%20offline_access&state=abcDEF-_1&code_challenge_method=S256&code_challenge=ch4llenge";
+const GOOD_URL: &str = "https://auth.openai.com/api/accounts/authorize?client_id=dynamic_agent_client&agent_name_hint=RF%20Code&ext_agent_host_id=urn%3Auuid%3A00000000-0000-4000-8000-000000000000&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A1455%2Fauth%2Fcallback&scope=openid%20profile%20email%20offline_access%20resource.invoke%20chatgpt.tokens.use.direct&resource=https%3A%2F%2Fapi.openai.com%2Fv1&state=synthetic_state&nonce=synthetic_nonce&code_challenge_method=S256&code_challenge=synthetic_challenge";
 const ATTEMPT: &str = "a_0123456789abcdef0123456789abcdef";
 
 /// RECORDING plus sign-in arms: `_rf/login` is acknowledged with `ATTEMPT`; a ChatGPT attempt
@@ -969,7 +969,7 @@ fn g4c_fake_chatgpt_page_opens_once_and_settings_close_cancels_with_late_end_ign
     let pages: Vec<&str> = app
         .iter()
         .filter_map(|c| match c {
-            Command::OpenSignInPage(url) => Some(url.expose()),
+            Command::OpenSignInPage { url, .. } => Some(url.expose()),
             _ => None,
         })
         .collect();

@@ -6,22 +6,6 @@
 use gpui::http_client::Url;
 use rf_code_state::{AppState, AttemptId, ExecutionPolicy, Provider, SIGN_IN_URL_MAX, SignInUrl};
 
-const AUTHORIZE_PATH: &str = "/api/accounts/authorize";
-const SCOPE: &str = "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct";
-const REQUIRED: [&str; 10] = [
-    "client_id",
-    "ext_agent_host_id",
-    "response_type",
-    "redirect_uri",
-    "scope",
-    "resource",
-    "state",
-    "nonce",
-    "code_challenge_method",
-    "code_challenge",
-];
-const OPTIONAL: [&str; 2] = ["agent_name_hint", "login_hint"];
-
 /// Safe to inspect: decisions contain neither the URL nor any query value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum OpenUrlDecision {
@@ -78,10 +62,14 @@ pub(crate) fn open_chatgpt_url_with(
 /// capabilities also cannot invoke it. Non-fixture tests inject a recording closure, never GPUI.
 pub(crate) fn open_reduced_sign_in_page_with(
     state: &AppState,
+    attempt: &AttemptId,
     url: &SignInUrl,
     open: impl FnOnce(&str),
 ) -> OpenUrlDecision {
-    if !state.can_change_connection() || state.signing_in() != Some(Provider::ChatGpt) {
+    if !state.can_change_connection()
+        || state.signing_in() != Some(Provider::ChatGpt)
+        || state.current_login_attempt() != Some(attempt)
+    {
         return OpenUrlDecision::Ignore;
     }
     let Some(capability) = state.capabilities().of(Provider::ChatGpt.wire()).filter(|c| c.can_login) else {
@@ -98,103 +86,34 @@ pub(crate) fn open_reduced_sign_in_page_with(
 }
 
 fn allowed_authorize_url(raw: &str) -> bool {
-    // URL parsers intentionally forgive whitespace, backslashes, case and encoded hostnames.
-    // Reject those spellings rather than allowing normalization to change the security input.
-    if raw.is_empty()
-        || raw.len() > SIGN_IN_URL_MAX
-        || !raw.bytes().all(|b| b.is_ascii_graphic() && !matches!(b, b'\\' | b'#'))
-        || !valid_escapes(raw)
-    {
+    if raw.len() > SIGN_IN_URL_MAX || !SignInUrl::new(raw.to_owned()).is_allowed() {
         return false;
     }
+    // The state owns all ADR query/origin rules. Keep the formal parser at the effect boundary
+    // as an independent syntax/normalization check, without duplicating that policy here.
     let Ok(url) = Url::parse(raw) else { return false };
-    if url.scheme() != "https"
-        || url.host_str() != Some("auth.openai.com")
-        || url.port().is_some()
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.fragment().is_some()
-        || url.path() != AUTHORIZE_PATH
-    {
-        return false;
-    }
-    let Some((raw_head, raw_query)) = raw.split_once('?') else { return false };
+    let Some((raw_head, _)) = raw.split_once('?') else { return false };
     let Some((parsed_head, _)) = url.as_str().split_once('?') else { return false };
-    // Compare parser output with its input, not an allowed URL prefix. This also refuses an
-    // explicit :443 (removed by the parser), empty userinfo, dot segments and encoded hosts.
-    // Policy intentionally accepts no explicit port, including 443 (allowed by the task).
-    if raw_head != parsed_head || raw_head.contains('@') {
-        return false;
-    }
-    let mut seen = Vec::new();
-    for pair in raw_query.split('&') {
-        let Some((name, value)) = pair.split_once('=') else { return false };
-        // Keys are literal and unique. No encoded key aliases or form-parser empty segments.
-        if (!REQUIRED.contains(&name) && !OPTIONAL.contains(&name)) || value.is_empty() || seen.contains(&name) {
-            return false;
-        }
-        seen.push(name);
-    }
-    if !REQUIRED.iter().all(|name| seen.contains(name)) {
-        return false;
-    }
-    let pairs: Vec<_> = url.query_pairs().collect();
-    if pairs.iter().any(|(_, value)| value.is_empty() || value.chars().any(|c| c.is_control() || c == '\u{fffd}')) {
-        return false;
-    }
-    let value = |key| pairs.iter().find(|(name, _)| name == key).map(|(_, value)| value.as_ref());
-    if value("response_type") != Some("code")
-        || value("code_challenge_method") != Some("S256")
-        || value("scope") != Some(SCOPE)
-        || value("resource") != Some("https://api.openai.com/v1")
-        || !value("redirect_uri").is_some_and(allowed_callback)
-    {
-        return false;
-    }
-    // ADR 0003 §3.1: registration has the fixed agent name; returning accounts use an issued
-    // id and omit it. The engine, not this opener, verifies nonce/state/PKCE and host identity.
-    match value("client_id") {
-        Some("dynamic_agent_client") => value("agent_name_hint") == Some("RF Code") && value("login_hint").is_none(),
-        Some(id) => {
-            id.strip_prefix("oaiapp_").is_some_and(|suffix| {
-                !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
-            }) && value("agent_name_hint").is_none()
-        }
-        None => false,
-    }
-}
-
-fn allowed_callback(raw: &str) -> bool {
-    let Ok(url) = Url::parse(raw) else { return false };
-    let Some(port) = url.port_or_known_default().filter(|p| *p != 0) else { return false };
-    url.scheme() == "http"
-        && url.host_str() == Some("127.0.0.1")
-        && url.username().is_empty()
-        && url.password().is_none()
-        && url.path() == "/auth/callback"
-        && url.query().is_none()
-        && url.fragment().is_none()
-        && raw == format!("http://127.0.0.1:{port}/auth/callback")
-}
-
-/// The URL crate's form decoder is deliberately forgiving. Require valid percent escapes first;
-/// `query_pairs` then does the actual decoding, and its invalid-UTF8 replacement is rejected above.
-fn valid_escapes(raw: &str) -> bool {
-    let mut bytes = raw.bytes();
-    while let Some(byte) = bytes.next() {
-        if byte == b'%'
-            && (!bytes.next().is_some_and(|b| b.is_ascii_hexdigit())
-                || !bytes.next().is_some_and(|b| b.is_ascii_hexdigit()))
-        {
-            return false;
-        }
-    }
-    true
+    raw_head == parsed_head
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    const AUTHORIZE_PATH: &str = "/api/accounts/authorize";
+    const REQUIRED: [&str; 10] = [
+        "client_id",
+        "ext_agent_host_id",
+        "response_type",
+        "redirect_uri",
+        "scope",
+        "resource",
+        "state",
+        "nonce",
+        "code_challenge_method",
+        "code_challenge",
+    ];
+
     use rf_code_state::{
         Command, EngineEvent, EngineStop, Folder, FolderIdentity, Generation, Input, OpId, ReplyBody, WorkspaceInfo,
     };
@@ -205,6 +124,7 @@ mod tests {
     const GOOD: &str = "https://auth.openai.com/api/accounts/authorize?client_id=dynamic_agent_client&agent_name_hint=RF%20Code&ext_agent_host_id=urn%3Auuid%3A00000000-0000-4000-8000-000000000000&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A1455%2Fauth%2Fcallback&scope=openid%20profile%20email%20offline_access%20resource.invoke%20chatgpt.tokens.use.direct&resource=https%3A%2F%2Fapi.openai.com%2Fv1&state=synthetic_state&nonce=synthetic_nonce&code_challenge_method=S256&code_challenge=synthetic_challenge";
 
     fn decision(url: &str) -> OpenUrlDecision {
+        assert_eq!(SignInUrl::new(url.into()).is_allowed(), allowed_authorize_url(url), "URL policy drift");
         decide_chatgpt_open_url(Some(ATTEMPT), false, ATTEMPT, url)
     }
 
@@ -361,7 +281,14 @@ mod tests {
             assert_eq!(decision(url.as_str()), OpenUrlDecision::Reject);
         }
         for port in [1, 80, 1455, 65535] {
-            assert!(allowed_callback(&format!("http://127.0.0.1:{port}/auth/callback")));
+            let mut url = Url::parse(GOOD).unwrap();
+            let callback = format!("http://127.0.0.1:{port}/auth/callback");
+            let pairs: Vec<_> = url
+                .query_pairs()
+                .map(|(k, v)| (k.to_string(), if k == "redirect_uri" { callback.clone() } else { v.into_owned() }))
+                .collect();
+            url.query_pairs_mut().clear().extend_pairs(pairs);
+            assert_eq!(decision(url.as_str()), OpenUrlDecision::Open);
         }
     }
 
@@ -520,9 +447,11 @@ mod tests {
         commands
             .into_iter()
             .filter_map(|command| match command {
-                Command::OpenSignInPage(url) => Some(open_reduced_sign_in_page_with(state, &url, |passed| {
-                    assert!(passed == GOOD);
-                })),
+                Command::OpenSignInPage { attempt, url } => {
+                    Some(open_reduced_sign_in_page_with(state, &attempt, &url, |passed| {
+                        assert!(passed == GOOD);
+                    }))
+                }
                 _ => None,
             })
             .collect()
@@ -551,10 +480,10 @@ mod tests {
         });
         let mut pages = 0;
         for command in commands {
-            if let Command::OpenSignInPage(url) = command {
+            if let Command::OpenSignInPage { attempt, url } = command {
                 pages += 1;
                 assert_eq!(
-                    open_reduced_sign_in_page_with(&state, &url, |_| panic!("fixture invoked system opener")),
+                    open_reduced_sign_in_page_with(&state, &attempt, &url, |_| panic!("fixture invoked system opener")),
                     OpenUrlDecision::Ignore,
                 );
             }
@@ -564,15 +493,85 @@ mod tests {
     }
 
     #[test]
-    fn effect_revalidates_url_after_the_legacy_reducer_check() {
+    fn rejected_effect_records_bad_link_and_sends_attempt_bound_cancel() {
         let mut state = signing_in_state(ExecutionPolicy::TextOnly);
         let generation = state.generation();
-        let malformed = GOOD.replace("scope=openid", "scope=wrong");
-        assert!(SignInUrl::new(malformed.clone()).is_allowed(), "legacy check alone is insufficient");
-        assert_eq!(deliver_page(&mut state, generation, ATTEMPT, &malformed), vec![OpenUrlDecision::Reject]);
-        // AppView cancels on this fixed result, without displaying/logging the raw URL.
-        assert!(state.reduce(Input::CancelSignIn).iter().any(|c| matches!(c, Command::CancelLogin { .. })));
+        let attempt = AttemptId::parse(ATTEMPT).unwrap();
+        let malformed = SignInUrl::new(GOOD.replace("scope=openid", "scope=wrong"));
+        assert!(!malformed.is_allowed());
+        assert_eq!(
+            open_reduced_sign_in_page_with(&state, &attempt, &malformed, |_| panic!("bad link opened")),
+            OpenUrlDecision::Reject,
+        );
+        let commands = state.reduce(Input::RejectSignInLink { attempt: attempt.clone() });
+        let cancel = commands
+            .iter()
+            .find_map(|c| match c {
+                Command::CancelLogin { op, attempt: id, .. } if id == &attempt => Some(*op),
+                _ => None,
+            })
+            .expect("attempt-bound cancel");
+        let failure = Some(&rf_code_state::ConnectionOutcome::Failed {
+            action: rf_code_state::ConnectionAction::SignIn(Provider::ChatGpt),
+            failure: rf_code_state::ConnectionFailure::BadSignInLink,
+        });
+        assert_eq!(state.connection_outcome(), failure);
+        reply(&mut state, cancel, ReplyBody::LoginCancelled);
+        assert_eq!(state.connection_outcome(), failure, "cancel ack must keep the bad-link reason");
+        state.reduce(Input::Engine {
+            generation,
+            event: EngineEvent::LoginEnded {
+                provider: Provider::ChatGpt,
+                attempt,
+                ok: true,
+                local_id: Some("fixture".into()),
+                code: None,
+            },
+        });
+        assert_eq!(state.connection_outcome(), failure, "late success must keep the bad-link reason");
         assert!(deliver_page(&mut state, generation, ATTEMPT, GOOD).is_empty());
+    }
+
+    #[test]
+    fn foreign_or_cancelled_attempt_cannot_open_or_reject_the_current_attempt() {
+        let mut state = signing_in_state(ExecutionPolicy::TextOnly);
+        let foreign = AttemptId::parse(OTHER).unwrap();
+        let current = AttemptId::parse(ATTEMPT).unwrap();
+        let url = SignInUrl::new(GOOD.into());
+        assert_eq!(
+            open_reduced_sign_in_page_with(&state, &foreign, &url, |_| panic!("foreign page opened")),
+            OpenUrlDecision::Ignore
+        );
+        assert!(state.reduce(Input::RejectSignInLink { attempt: foreign }).is_empty());
+        assert_eq!(state.current_login_attempt(), Some(&current));
+        state.reduce(Input::CancelSignIn);
+        assert_eq!(state.current_login_attempt(), None);
+        assert_eq!(
+            open_reduced_sign_in_page_with(&state, &current, &url, |_| panic!("cancelled page opened")),
+            OpenUrlDecision::Ignore
+        );
+        assert!(state.reduce(Input::RejectSignInLink { attempt: current }).is_empty());
+    }
+
+    #[test]
+    fn shared_policy_and_formal_parser_gate_agree_on_all_byte_mutations() {
+        let agree = |raw: &str| {
+            assert_eq!(SignInUrl::new(raw.into()).is_allowed(), allowed_authorize_url(raw), "URL policy drift")
+        };
+        agree(GOOD);
+        agree(&GOOD.replace("%20", "+"));
+        agree(&GOOD.replace("dynamic_agent_client&agent_name_hint=RF%20Code", "oaiapp_fixture"));
+        for byte in 0..=127u8 {
+            agree(&GOOD.replace("synthetic_nonce", &char::from(byte).to_string()));
+            agree(&GOOD.replace("synthetic_nonce", &format!("%{byte:02X}")));
+        }
+        for index in 0..GOOD.len() {
+            for byte in *b"%:@/#?\\ \t" {
+                let mut raw = GOOD.as_bytes().to_vec();
+                raw[index] = byte;
+                agree(std::str::from_utf8(&raw).unwrap());
+            }
+        }
     }
 
     #[test]

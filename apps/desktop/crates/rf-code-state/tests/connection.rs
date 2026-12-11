@@ -8,7 +8,7 @@ use rf_code_state::{
     WorkspaceInfo,
 };
 
-const GOOD_URL: &str = "https://auth.openai.com/api/accounts/authorize?client_id=dynamic_agent_client&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A1455%2Fauth%2Fcallback&scope=openid%20profile%20email%20offline_access&state=abcDEF-_1&code_challenge_method=S256&code_challenge=ch4llenge";
+const GOOD_URL: &str = "https://auth.openai.com/api/accounts/authorize?client_id=dynamic_agent_client&agent_name_hint=RF%20Code&ext_agent_host_id=urn%3Auuid%3A00000000-0000-4000-8000-000000000000&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A1455%2Fauth%2Fcallback&scope=openid%20profile%20email%20offline_access%20resource.invoke%20chatgpt.tokens.use.direct&resource=https%3A%2F%2Fapi.openai.com%2Fv1&state=synthetic_state&nonce=synthetic_nonce&code_challenge_method=S256&code_challenge=synthetic_challenge";
 const ATTEMPT: &str = "a_0123456789abcdef0123456789abcdef";
 const OTHER_ATTEMPT: &str = "a_ffffffffffffffffffffffffffffffff";
 
@@ -356,7 +356,9 @@ fn g4c_open_url_only_for_the_current_attempt_once_and_checked() {
     );
     assert!(out.is_empty());
     let out = engine(&mut state, EngineEvent::OpenUrl { attempt: id.clone(), url: SignInUrl::new(GOOD_URL.into()) });
-    assert!(matches!(&out[..], [Command::OpenSignInPage(url)] if url.expose() == GOOD_URL));
+    assert!(
+        matches!(&out[..], [Command::OpenSignInPage { attempt, url }] if attempt == &id && url.expose() == GOOD_URL)
+    );
     assert_eq!(out[0].generation(), None, "an app command, not an engine request");
     // Twice: opened once.
     let out = engine(&mut state, EngineEvent::OpenUrl { attempt: id, url: SignInUrl::new(GOOD_URL.into()) });
@@ -375,7 +377,7 @@ fn g4c_bad_sign_in_link_cancels_and_opens_nothing() {
         let mut state = ready();
         let id = signing_in(&mut state, Provider::ChatGpt);
         let out = engine(&mut state, EngineEvent::OpenUrl { attempt: id.clone(), url: SignInUrl::new(bad.into()) });
-        assert!(!out.iter().any(|c| matches!(c, Command::OpenSignInPage(_))), "{bad}");
+        assert!(!out.iter().any(|c| matches!(c, Command::OpenSignInPage { .. })), "{bad}");
         assert_eq!(cancels(&out), vec![(Provider::ChatGpt, id)]);
         assert_eq!(
             state.connection_outcome(),
@@ -386,6 +388,58 @@ fn g4c_bad_sign_in_link_cancels_and_opens_nothing() {
         );
         assert_eq!(state.signing_in(), None);
     }
+}
+
+#[test]
+fn g4c_effect_rejection_is_attempt_bound_and_preserves_bad_link_after_cancel_ack() {
+    let mut state = ready();
+    let id = signing_in(&mut state, Provider::ChatGpt);
+    assert_eq!(state.current_login_attempt(), Some(&id));
+    let before = state.connection_outcome().cloned();
+    assert!(state.reduce(Input::RejectSignInLink { attempt: attempt(OTHER_ATTEMPT) }).is_empty());
+    assert_eq!(state.current_login_attempt(), Some(&id));
+    assert_eq!(state.connection_outcome(), before.as_ref());
+
+    let out = state.reduce(Input::RejectSignInLink { attempt: id.clone() });
+    assert_eq!(cancels(&out), vec![(Provider::ChatGpt, id.clone())]);
+    let expected = Some(&ConnectionOutcome::Failed {
+        action: ConnectionAction::SignIn(Provider::ChatGpt),
+        failure: ConnectionFailure::BadSignInLink,
+    });
+    assert_eq!(state.connection_outcome(), expected);
+    assert_eq!(state.current_login_attempt(), None);
+    reply(&mut state, cancel_op(&out), Ok(ReplyBody::LoginCancelled));
+    assert_eq!(state.connection_outcome(), expected);
+    assert!(
+        engine(
+            &mut state,
+            EngineEvent::LoginEnded {
+                provider: Provider::ChatGpt,
+                attempt: id.clone(),
+                ok: true,
+                local_id: Some("ignored".into()),
+                code: None,
+            }
+        )
+        .is_empty()
+    );
+    assert_eq!(state.connection_outcome(), expected);
+    assert!(state.reduce(Input::RejectSignInLink { attempt: id }).is_empty(), "duplicate rejection");
+}
+
+#[test]
+fn g4c_old_effect_rejection_cannot_cancel_a_new_attempt() {
+    let mut state = ready();
+    let old = signing_in(&mut state, Provider::ChatGpt);
+    let out = state.reduce(Input::CancelSignIn);
+    assert_eq!(state.current_login_attempt(), None);
+    reply(&mut state, cancel_op(&out), Ok(ReplyBody::LoginCancelled));
+    let out = state.reduce(Input::SignIn { provider: Provider::ChatGpt, local_id: None });
+    let current = attempt(OTHER_ATTEMPT);
+    reply(&mut state, login_op(&out), Ok(ReplyBody::LoginStarted { attempt: current.clone() }));
+    assert_eq!(state.current_login_attempt(), Some(&current));
+    assert!(state.reduce(Input::RejectSignInLink { attempt: old }).is_empty());
+    assert_eq!(state.current_login_attempt(), Some(&current));
 }
 
 #[test]

@@ -241,7 +241,7 @@ impl EngineClient {
             | Command::DeleteStored(_)
             | Command::DeleteAllStored
             | Command::FlushSaves
-            | Command::OpenSignInPage(_) => Err(ClientError::WrongGeneration),
+            | Command::OpenSignInPage { .. } => Err(ClientError::WrongGeneration),
         }
     }
 

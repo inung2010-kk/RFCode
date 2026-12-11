@@ -93,6 +93,11 @@ pub enum Input {
     },
     /// Cancel the current sign-in attempt only (Cancel button, Settings closed). Not a sign-out.
     CancelSignIn,
+    /// The system-browser effect rejected the link of this exact active ChatGPT attempt.
+    /// Distinct from a user's cancellation; late or foreign rejections are ignored.
+    RejectSignInLink {
+        attempt: AttemptId,
+    },
     /// "Check connection" (Claude Code) or "Use" (ChatGPT account): `_rf/setConnection`.
     Connect(ConnectTarget),
     /// Make this listed ChatGPT account the active one: `accounts/setActive`.

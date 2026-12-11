@@ -114,6 +114,11 @@ impl AppState {
         self.conn.login.as_ref().map(|l| l.provider)
     }
 
+    /// Only a live, acknowledged, not-cancelled attempt may execute a sign-in page effect.
+    pub fn current_login_attempt(&self) -> Option<&AttemptId> {
+        self.conn.login.as_ref().filter(|login| !login.cancel)?.attempt.as_ref()
+    }
+
     /// The capability of the active connection's kind, if this engine named one.
     pub fn active_capability(&self) -> Option<&KindCapability> {
         let kind = self.conn.status.as_ref()?.kind.as_deref()?;
@@ -482,7 +487,16 @@ impl AppState {
         }
         login.url_seen = true;
         if url.is_allowed() {
-            out.push(Command::OpenSignInPage(url));
+            out.push(Command::OpenSignInPage { attempt, url });
+            return;
+        }
+        self.reject_sign_in_link(attempt, out);
+    }
+
+    /// Keep the original bad-link reason after cancel acknowledgement or a late ended event.
+    /// Remove the attempt before sending CancelLogin so neither can overwrite this outcome.
+    pub(super) fn reject_sign_in_link(&mut self, attempt: AttemptId, out: &mut Vec<Command>) {
+        if self.signing_in() != Some(Provider::ChatGpt) || self.current_login_attempt() != Some(&attempt) {
             return;
         }
         self.conn.login = None;
