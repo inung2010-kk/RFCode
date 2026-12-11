@@ -88,8 +88,7 @@ fn objects_only(value: &Value) -> bool {
         map.iter().all(|(key, value)| match value {
             Value::Object(inner) => object(inner),
             Value::Array(items) => {
-                LIST_KEYS.contains(&key.as_str())
-                    && items.iter().all(|item| item.as_object().is_some_and(object))
+                LIST_KEYS.contains(&key.as_str()) && items.iter().all(|item| item.as_object().is_some_and(object))
             }
             _ => true,
         })
