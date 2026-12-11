@@ -145,7 +145,13 @@ impl Harness {
         });
         let codex = self.state.capabilities().of(Provider::Codex.wire()).expect("Codex CLI capability");
         assert!(codex.can_login && !codex.can_chat, "C1 Codex never chats");
-        assert_eq!(codex.policy, ExecutionPolicy::Disabled);
+        // The app-side fake says `disabled`; the engine's rf-engine-c1-test fake binary says
+        // `fixture` (FORGE2 wire appendix). Neither is a chat policy (never text_only/user_codex).
+        assert!(
+            matches!(codex.policy, ExecutionPolicy::Disabled | ExecutionPolicy::Fixture),
+            "C1 Codex policy {:?}",
+            codex.policy
+        );
         assert_eq!(self.state.codex_auth(), CodexAuth::Unchecked, "a new engine starts unchecked");
         assert!(!self.state.can_send());
     }
