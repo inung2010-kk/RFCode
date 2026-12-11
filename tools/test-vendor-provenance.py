@@ -143,6 +143,11 @@ class FreeProvenanceTests(unittest.TestCase):
 
     def test_free_file_cannot_be_reclassified_as_rf_owned(self):
         entry = next(row for row in self.manifest["files"] if row["tier"] == "Free")
+        # Remove the old proof too: an unmanifested patch must not mask the tier check.
+        (self.root / entry["patchPath"]).unlink()
+        for key in list(entry):
+            if key not in ("path", "tier", "finalSha256"):
+                del entry[key]
         entry["tier"] = "RF-owned"
         self.reject()
 
