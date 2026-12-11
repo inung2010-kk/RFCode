@@ -5,7 +5,6 @@ import type {
 import './stub.css';
 
 // RF-authored public fallbacks. No private vendor implementation or acquisition access.
-export const proAvailable = false;
 export function LongMessageCollapse({ text }: LongMessageProps) {
   return <div className="rf-message-text">{text}</div>;
 }

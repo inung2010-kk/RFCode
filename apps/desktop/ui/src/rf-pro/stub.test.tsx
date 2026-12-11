@@ -29,6 +29,6 @@ describe('RF public optional display fallbacks', () => {
       <Stub.SessionStateBadge/>
     </>);
     expect(view.container.childElementCount).toBe(0);
-    expect(Stub.proAvailable).toBe(false);
+    expect(Object.keys(Stub)).toHaveLength(7);
   });
 });
