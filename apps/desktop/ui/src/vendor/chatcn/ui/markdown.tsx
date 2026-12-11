@@ -53,8 +53,14 @@ export function Markdown({ children, text, links, onOpenLink }: MarkdownProps) {
     const fence = /^\s*(`{3,}|~{3,})([\w-]*)\s*$/.exec(line);
     if (fence) {
       const body: string[] = [];
+      const closes = (candidateLine: string) => {
+        const candidate = candidateLine.replace(/^[ \t]*/, "");
+        const run = candidate.match(fence[1]![0] === "`" ? /^`+/ : /^~+/)?.[0] ?? "";
+        // A CR before the split LF is a line ending, not code after the marker.
+        return run.length >= fence[1]!.length && /^[ \t]*\r?$/.test(candidate.slice(run.length));
+      };
       i++;
-      while (i < lines.length && !lines[i]!.trimStart().startsWith(fence[1]!)) body.push(lines[i++]!);
+      while (i < lines.length && !closes(lines[i]!)) body.push(lines[i++]!);
       if (i < lines.length) i++;
       blocks.push(<CodeBlock key={blocks.length} code={body.join("\n")} language={fence[2]} />);
       continue;

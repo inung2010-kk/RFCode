@@ -296,8 +296,8 @@
       "upstreamSha256": "8a42fa99b32a837f8113a54c5cd72febaa93cad9735152326b2f56549885ddb8",
       "registrySha256": "8b157e0b0cce4058b3d3602fbbfec58d098d55bbcb34962385b65a9bf9ab27a7",
       "patchPath": "patches/markdown.patch",
-      "patchSha256": "62448b19bec2a65fea17383695059d6524233e38eadc263662af9d313721c595",
-      "finalSha256": "00c2a642731c83b26907c86e1c1f5f55da51c4f8db79a5a3c75227b9c2abfcbb",
+      "patchSha256": "3abce846702c1fa1b0c2ef34b2a9cb6f5fafb60f3bf74d10f225f1118659f450",
+      "finalSha256": "6dc22940fee5ee28761c3d72e90bdcd0dae57c0d0925a3ca19ab000a0942a63c",
       "status": "rf-read-only-subset"
     },
     {
