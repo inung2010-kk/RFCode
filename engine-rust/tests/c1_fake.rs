@@ -134,6 +134,31 @@ fn assert_attempt_id(id: &str) {
     assert!(hex.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()), "{id}");
 }
 
+fn query_value<'a>(url: &'a str, key: &str) -> Option<&'a str> {
+    url.split_once('?')?.1.split('&').find_map(|pair| {
+        let (name, value) = pair.split_once('=')?;
+        (name == key).then_some(value)
+    })
+}
+
+/// The encoded query must satisfy `open_url.rs`'s ADR 0003 contract for both login forms.
+fn assert_authorize_common(url: &str) {
+    assert!(url.starts_with("https://auth.openai.com/api/accounts/authorize?"), "{url}");
+    assert_eq!(query_value(url, "ext_agent_host_id"), Some("urn%3Auuid%3A00000000-0000-4000-8000-000000000000"));
+    assert_eq!(query_value(url, "response_type"), Some("code"));
+    assert_eq!(query_value(url, "redirect_uri"), Some("http%3A%2F%2F127.0.0.1%3A1455%2Fauth%2Fcallback"));
+    assert_eq!(
+        query_value(url, "scope"),
+        Some("openid%20profile%20email%20offline_access%20resource.invoke%20chatgpt.tokens.use.direct")
+    );
+    assert_eq!(query_value(url, "resource"), Some("https%3A%2F%2Fapi.openai.com%2Fv1"));
+    assert_eq!(query_value(url, "code_challenge_method"), Some("S256"));
+    for key in ["state", "nonce", "code_challenge"] {
+        assert!(query_value(url, key).is_some_and(|value| !value.is_empty()), "{key} missing: {url}");
+    }
+    assert!(!url.contains('#') && !url.contains('@') && !url.contains("rfct_"), "{url}");
+}
+
 fn error_code(value: &Value) -> (i64, Option<&str>) {
     (value["error"]["code"].as_i64().unwrap(), value["error"]["data"]["code"].as_str())
 }
@@ -189,8 +214,10 @@ fn codex_login_ack_open_url_then_ended_and_accounts() {
     let opened = p.read_method("_rf/chatgpt/openUrl");
     assert_eq!(opened["attemptId"], attempt);
     let url = opened["url"].as_str().unwrap();
-    assert!(url.starts_with("https://auth.openai.com/api/accounts/authorize?"), "{url}");
-    assert!(!url.contains('#') && !url.contains('@') && !url.contains("rfct_"), "{url}");
+    assert_authorize_common(url);
+    assert_eq!(query_value(url, "client_id"), Some("dynamic_agent_client"), "{url}");
+    assert_eq!(query_value(url, "agent_name_hint"), Some("RF%20Code"), "{url}");
+    assert_eq!(query_value(url, "login_hint"), None, "{url}");
     let ended = p.read_method("_rf/chatgpt/login/ended");
     assert_eq!(ended["attemptId"], attempt);
     assert_eq!(ended["ok"], true);
@@ -227,6 +254,39 @@ fn codex_login_ack_open_url_then_ended_and_accounts() {
     let set = p.request("_rf/setConnection", json!({"kind":"codex_app_server","params":{"localId":local}}));
     assert_eq!(error_code(&set), (-32004, Some("unsupported")));
     assert_no_canary(&format!("{ended}{accounts}{list}{set}"));
+}
+
+#[test]
+fn relogin_uses_an_issued_client_id_and_no_agent_name_hint() {
+    let fx = Fixture::new("relogin");
+    let mut p = Proc::new(&fx);
+    p.init();
+    let first = p.login("codex_app_server");
+    let opened = p.read_method("_rf/chatgpt/openUrl");
+    let url = opened["url"].as_str().unwrap();
+    assert_authorize_common(url);
+    assert_eq!(query_value(url, "client_id"), Some("dynamic_agent_client"), "{url}");
+    assert_eq!(query_value(url, "agent_name_hint"), Some("RF%20Code"), "{url}");
+    let ended = p.read_method("_rf/chatgpt/login/ended");
+    assert_eq!(ended["attemptId"], first);
+    let local = ended["localId"].as_str().unwrap().to_owned();
+
+    let again = p.request("_rf/login", json!({"kind":"codex_app_server","localId":local}));
+    assert!(again.get("error").is_none(), "{again}");
+    let attempt = again["result"]["attemptId"].as_str().unwrap().to_owned();
+    assert_attempt_id(&attempt);
+    let opened = p.read_method("_rf/chatgpt/openUrl");
+    assert_eq!(opened["attemptId"], attempt);
+    let url = opened["url"].as_str().unwrap();
+    assert_authorize_common(url);
+    assert_eq!(query_value(url, "client_id"), Some("oaiapp_fixture"), "{url}");
+    assert_eq!(query_value(url, "agent_name_hint"), None, "{url}");
+    assert_eq!(query_value(url, "login_hint"), None, "{url}");
+    let ended = p.read_method("_rf/chatgpt/login/ended");
+    assert_eq!(ended["attemptId"], attempt);
+    assert_eq!(ended["ok"], true);
+    assert_eq!(ended["localId"], local, "relogin must keep the same local account");
+    assert_no_canary(url);
 }
 
 #[test]

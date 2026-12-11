@@ -221,6 +221,7 @@ impl Fixture {
     fn start_login(self: &Rc<Self>, p: Option<Value>, ctx: &Ctx) -> Result<Value, HandlerError> {
         let (kind, local_id) = parse_login(p).ok_or(HandlerError::InvalidParamsCode("invalid_params"))?;
         let id = format!("a_{}", random_hex(16));
+        let returning = local_id.is_some();
         {
             let mut state = self.state.borrow_mut();
             if state.attempt.is_some() {
@@ -242,7 +243,7 @@ impl Fixture {
 
             if kind == Kind::CodexAppServer {
                 // The ack enters the output queue first; the dispatcher sends this only after it.
-                ctx.reply_then("_rf/chatgpt/openUrl", &json!({"attemptId": id, "url": fake_authorize_url()}));
+                ctx.reply_then("_rf/chatgpt/openUrl", &json!({"attemptId": id, "url": fake_authorize_url(returning)}));
             }
 
             let fixture = self.clone();
@@ -603,18 +604,18 @@ fn timeout_code(kind: Kind) -> &'static str {
     }
 }
 
-fn fake_authorize_url() -> String {
-    // Synthetic browser URL: the allowed origin/path, no token, no verifier, no code.
-    let state = random_hex(32);
-    let challenge = random_hex(32);
-    format!(
-        "https://auth.openai.com/api/accounts/authorize?response_type=code&client_id=dynamic_agent_client\
-         &redirect_uri=http%3A%2F%2F127.0.0.1%3A1455%2Fauth%2Fcallback\
-         &scope=openid%20profile%20email%20offline_access\
-         &ext_agent_host_id=fixture-host&state={state}&nonce={nonce}\
-         &code_challenge={challenge}&code_challenge_method=S256",
-        nonce = random_hex(32)
-    )
+fn fake_authorize_url(returning: bool) -> String {
+    // Synthetic browser URL from the ADR-0003 canonical builder (`auth::chatgpt::Attempt::authorize_url`),
+    // so this fixture cannot drift from the URL the app's strict opener accepts. It never carries a
+    // token, PKCE verifier or authorization code.
+    let account = if returning {
+        crate::auth::chatgpt::Account::Returning { client_id: "oaiapp_fixture".to_owned(), email: None }
+    } else {
+        crate::auth::chatgpt::Account::New
+    };
+    let attempt = crate::auth::chatgpt::Attempt::new(account, "urn:uuid:00000000-0000-4000-8000-000000000000", 1455)
+        .expect("synthetic authorize attempt");
+    attempt.authorize_url("https://auth.openai.com/api/accounts/authorize")
 }
 
 fn new_local_id() -> String {
