@@ -2,10 +2,11 @@
 //! app side). Only public reducer inputs are used; no CLI, browser, home directory or account.
 
 use rf_code_state::{
-    AppState, AttemptId, Capabilities, CodexAuth, Command, ConnectTarget, ConnectionAction, ConnectionBlock,
-    ConnectionFailure, ConnectionOutcome, ConnectionState, ConnectionStatus, ConnectionTask, EngineEvent, EnginePhase,
-    EngineStop, ExecutionPolicy, Folder, FolderIdentity, Generation, Input, KindCapability, KindInfo, OpId, Provider,
-    ReplyBody, ReplyError, WorkspaceInfo,
+    AppState, ApprovalRequest, AttemptId, Capabilities, CodexAuth, Command, ConnectTarget, ConnectionAction,
+    ConnectionBlock, ConnectionFailure, ConnectionOutcome, ConnectionState, ConnectionStatus, ConnectionTask,
+    EngineEvent, EnginePhase, EngineStop, ExecutionPolicy, Failure, Folder, FolderIdentity, Generation, Input,
+    KindCapability, KindInfo, Message, Notice, OpId, OptionKind, PermissionOption, PermissionOutcome, Provider,
+    ReplyBody, ReplyError, RequestId, StopReason, WorkspaceInfo,
 };
 
 const ATTEMPT: &str = "a_0123456789abcdef0123456789abcdef";
@@ -38,7 +39,8 @@ fn cap(kind: &str, can_login: bool, can_chat: bool, policy: ExecutionPolicy) -> 
     KindCapability { kind: kind.into(), can_login, can_chat, policy }
 }
 
-/// C1 as the engine reports it: Codex can log in, never chat.
+/// C1 as the engine reports it: Codex never chats (whatever `canLogin` says, RF Code never signs the
+/// Codex CLI in, C1 r8).
 fn c1_caps() -> Vec<KindCapability> {
     vec![cap("claude_code", true, true, ExecutionPolicy::Fixture), cap(CODEX, true, false, ExecutionPolicy::Disabled)]
 }
@@ -346,47 +348,45 @@ fn user_codex_policy_is_not_a_send_reason_for_other_kinds_either() {
     assert_no_prompt(&mut state);
 }
 
+/// C1 r8: no Codex sign-in in RF Code. The reducer starts nothing, and a Codex end that somehow
+/// reached it (the client treats `_rf/codex/login/*` as incompatible) commits nothing.
 #[test]
-fn codex_sign_in_success_is_only_an_observation() {
+fn codex_sign_in_is_refused_and_a_codex_end_commits_nothing() {
     let mut state = boot();
-    let attempt = login(&mut state, Provider::Codex);
-    assert_eq!(state.connection_task(), ConnectionTask::SigningIn(Provider::Codex));
-    let commands = event(
-        &mut state,
-        EngineEvent::LoginEnded { provider: Provider::Codex, attempt: attempt.clone(), ok: true, code: None },
-    );
-    assert_eq!(state.codex_auth(), CodexAuth::SignedIn);
-    assert_eq!(state.connection_outcome(), Some(&ConnectionOutcome::SignedIn(Provider::Codex)));
-    assert!(commands.iter().any(|c| matches!(c, Command::ListConnections { .. })));
-    assert!(!commands.iter().any(|c| matches!(c, Command::CodexStatus { .. })), "no automatic re-check");
-    assert_no_prompt(&mut state);
-    // Duplicate end: nothing.
+    assert!(state.reduce(Input::SignIn(Provider::Codex)).is_empty());
+    assert_eq!(state.connection_task(), ConnectionTask::Idle);
+    assert_eq!(state.signing_in(), None);
+    let attempt = AttemptId::parse(ATTEMPT).unwrap();
     assert!(
         event(&mut state, EngineEvent::LoginEnded { provider: Provider::Codex, attempt, ok: true, code: None })
             .is_empty()
     );
+    assert_eq!(state.codex_auth(), CodexAuth::Unchecked, "only a Check observes the CLI");
+    assert_eq!(state.connection_outcome(), None);
+    assert_no_prompt(&mut state);
+    // A Codex sign-in also never takes the slot from a running Claude one.
+    let claude = login(&mut state, Provider::ClaudeCode);
+    assert!(state.reduce(Input::SignIn(Provider::Codex)).is_empty());
+    assert_eq!(state.current_login_attempt(), Some(&claude));
 }
 
 #[test]
-fn codex_sign_in_failure_codes_read_as_failures_and_cancel_as_cancel() {
+fn codex_check_failure_codes_read_as_failures() {
     for code in [
         "codex_login_interaction_required",
-        "codex_login_timeout",
+        "codex_signin_required",
         "codex_auth_method_unsupported",
         "codex_not_found",
         "chatgpt_login_failed",
         "future_unknown_code",
     ] {
         let mut state = boot();
-        let attempt = login(&mut state, Provider::Codex);
-        event(
-            &mut state,
-            EngineEvent::LoginEnded { provider: Provider::Codex, attempt, ok: false, code: Some(code.into()) },
-        );
+        let pending = check(&mut state);
+        reply(&mut state, pending, refused(code));
         assert_eq!(
             state.connection_outcome(),
             Some(&ConnectionOutcome::Failed {
-                action: ConnectionAction::SignIn(Provider::Codex),
+                action: ConnectionAction::CheckCodex,
                 failure: ConnectionFailure::Code(code.into()),
             })
         );
@@ -395,18 +395,6 @@ fn codex_sign_in_failure_codes_read_as_failures_and_cancel_as_cancel() {
         assert_eq!(state.codex_auth(), CodexAuth::Unchecked);
         assert_no_prompt(&mut state);
     }
-    let mut state = boot();
-    let attempt = login(&mut state, Provider::Codex);
-    event(
-        &mut state,
-        EngineEvent::LoginEnded {
-            provider: Provider::Codex,
-            attempt,
-            ok: false,
-            code: Some("codex_login_cancelled".into()),
-        },
-    );
-    assert_eq!(state.connection_outcome(), Some(&ConnectionOutcome::SignInCancelled(Provider::Codex)));
 }
 
 #[test]
@@ -434,43 +422,39 @@ fn codex_connect_is_validated_and_refusals_stay_with_the_action() {
 
 #[test]
 fn cancel_goes_to_the_attempts_own_namespace_once() {
-    for provider in Provider::ALL {
-        let mut state = boot();
-        let attempt = login(&mut state, provider);
-        let commands = state.reduce(Input::CancelSignIn);
-        assert_eq!(cancels(&commands), vec![(provider, attempt.clone())]);
-        assert!(state.reduce(Input::CancelSignIn).is_empty(), "once");
-        // The other namespace's end with the same id is not this attempt.
-        let other = match provider {
-            Provider::ClaudeCode => Provider::Codex,
-            Provider::Codex => Provider::ClaudeCode,
-        };
-        assert!(
-            event(
-                &mut state,
-                EngineEvent::LoginEnded { provider: other, attempt: attempt.clone(), ok: true, code: None }
-            )
-            .is_empty()
-        );
-        // Settings closed: a later success commits nothing.
-        assert!(event(&mut state, EngineEvent::LoginEnded { provider, attempt, ok: true, code: None }).is_empty());
-        assert_ne!(state.connection_outcome(), Some(&ConnectionOutcome::SignedIn(provider)));
-        assert_eq!(state.codex_auth(), CodexAuth::Unchecked);
-    }
+    // Claude Code only: Codex has no sign-in to cancel (C1 r8).
+    let provider = Provider::ClaudeCode;
+    let mut state = boot();
+    let attempt = login(&mut state, provider);
+    let commands = state.reduce(Input::CancelSignIn);
+    assert_eq!(cancels(&commands), vec![(provider, attempt.clone())]);
+    assert!(state.reduce(Input::CancelSignIn).is_empty(), "once");
+    // The other namespace's end with the same id is not this attempt.
+    assert!(
+        event(
+            &mut state,
+            EngineEvent::LoginEnded { provider: Provider::Codex, attempt: attempt.clone(), ok: true, code: None }
+        )
+        .is_empty()
+    );
+    // Settings closed: a later success commits nothing.
+    assert!(event(&mut state, EngineEvent::LoginEnded { provider, attempt, ok: true, code: None }).is_empty());
+    assert_ne!(state.connection_outcome(), Some(&ConnectionOutcome::SignedIn(provider)));
+    assert_eq!(state.codex_auth(), CodexAuth::Unchecked);
 }
 
 #[test]
 fn foreign_namespace_end_leaves_the_attempt_running() {
     let mut state = boot();
-    let attempt = login(&mut state, Provider::Codex);
+    let attempt = login(&mut state, Provider::ClaudeCode);
     assert!(
         event(
             &mut state,
-            EngineEvent::LoginEnded { provider: Provider::ClaudeCode, attempt: attempt.clone(), ok: true, code: None }
+            EngineEvent::LoginEnded { provider: Provider::Codex, attempt: attempt.clone(), ok: true, code: None }
         )
         .is_empty()
     );
-    assert_eq!(state.signing_in(), Some(Provider::Codex));
+    assert_eq!(state.signing_in(), Some(Provider::ClaudeCode));
     assert_eq!(state.current_login_attempt(), Some(&attempt));
 }
 
@@ -480,14 +464,16 @@ fn foreign_namespace_end_leaves_the_attempt_running() {
 fn deprecated_notification_turns_connection_features_off() {
     let mut state = boot_with(status(0, Some("claude_code"), ConnectionState::Ready), c1_caps());
     assert!(state.can_send());
-    let attempt = login(&mut state, Provider::Codex);
+    let attempt = login(&mut state, Provider::ClaudeCode);
+    let generation = state.generation();
     let commands = event(&mut state, EngineEvent::ConnectionIncompatible);
-    // The provider work is cancelled in its own namespace; nothing is opened.
-    assert_eq!(cancels(&commands), vec![(Provider::Codex, attempt.clone())]);
-    assert_eq!(commands.len(), 1, "{commands:?}");
+    // The provider work is cancelled in its own namespace and the child is asked to stop (M8);
+    // nothing is opened.
+    assert_eq!(cancels(&commands), vec![(Provider::ClaudeCode, attempt.clone())]);
+    assert!(commands.contains(&Command::ShutdownEngine { generation }), "{commands:?}");
     assert_eq!(state.signing_in(), None);
     assert_eq!(state.capabilities(), &Capabilities::Incompatible);
-    assert_eq!(state.connection_block(), Some(ConnectionBlock::Unavailable));
+    assert_eq!(state.phase(), &EnginePhase::Failed(Failure::Incompatible));
     assert_no_prompt(&mut state);
     // Nothing connection-related can start again on this engine.
     for input in [
@@ -502,11 +488,129 @@ fn deprecated_notification_turns_connection_features_off() {
     }
     // The attempt's late end and a repeat notification change nothing.
     assert!(
-        event(&mut state, EngineEvent::LoginEnded { provider: Provider::Codex, attempt, ok: true, code: None })
+        event(&mut state, EngineEvent::LoginEnded { provider: Provider::ClaudeCode, attempt, ok: true, code: None })
             .is_empty()
     );
     assert!(event(&mut state, EngineEvent::ConnectionIncompatible).is_empty());
     assert_eq!(state.capabilities(), &Capabilities::Incompatible);
+}
+
+// ── G4C1R1-M8: an incompatible notice stops the run, keeps the conversations ───────────────
+
+fn approval(id: i64) -> ApprovalRequest {
+    ApprovalRequest {
+        request_id: RequestId::Int(id),
+        session_id: "s_fixture".into(),
+        tool_call_id: None,
+        title: Some("Simulated write (no file changes)".into()),
+        target: Some("/synthetic/g4c1r1/folder-42/m8.txt".into()),
+        content_hash: None,
+        options: vec![
+            PermissionOption { option_id: "a".into(), name: "a".into(), kind: OptionKind::from_wire("allow_once") },
+            PermissionOption { option_id: "r".into(), name: "r".into(), kind: OptionKind::from_wire("reject_once") },
+        ],
+        raw_params: "{}".into(),
+    }
+}
+
+/// Ready on Claude Code with a prompt streaming; returns the prompt's op.
+fn streaming() -> (AppState, OpId) {
+    let mut state = boot_with(status(0, Some("claude_code"), ConnectionState::Ready), c1_caps());
+    let commands = state.reduce(Input::Submit { now_ms: 10 });
+    let prompt = op(&commands, |c| match c {
+        Command::Prompt { op, .. } => Some(*op),
+        _ => None,
+    });
+    event(&mut state, EngineEvent::AgentChunk { session_id: "s_fixture".into(), text: "partial".into() });
+    assert!(state.busy());
+    (state, prompt)
+}
+
+/// After the notice: the run is stopped, the child confirmed gone, the notice kept, the
+/// conversation kept, and nothing late of this generation lands.
+fn assert_incompatible_stop(mut state: AppState, commands: Vec<Command>, prompt: OpId) {
+    let generation = state.generation();
+    let session = "s_fixture".to_string();
+    assert!(commands.contains(&Command::CancelTurn { generation, session_id: session.clone() }), "{commands:?}");
+    assert_eq!(commands.iter().filter(|c| matches!(c, Command::ShutdownEngine { .. })).count(), 1);
+    let cancel = commands.iter().position(|c| matches!(c, Command::CancelTurn { .. })).unwrap();
+    let shutdown = commands.iter().position(|c| matches!(c, Command::ShutdownEngine { .. })).unwrap();
+    assert!(cancel < shutdown, "the folder-switch order: turns first, then the child");
+    assert!(!commands.iter().any(|c| matches!(c, Command::DeleteStored(_) | Command::DeleteAllStored)));
+    assert_eq!(state.phase(), &EnginePhase::Failed(Failure::Incompatible));
+    assert!(state.turn().is_none() && !state.busy());
+    assert!(state.pending_approval().is_none());
+    assert_eq!(state.messages().last(), Some(&Message::Notice(Notice::TurnCancelled)));
+    assert!(state.messages().iter().any(|m| matches!(m, Message::User { text, .. } if text == "synthetic question")));
+    assert_eq!(state.capabilities(), &Capabilities::Incompatible);
+    assert!(state.engine_running(), "not gone until the shutdown is confirmed");
+    assert_no_prompt(&mut state);
+    let before = state.messages().to_vec();
+    // Late chunk, approval, prompt end and stop of the stopped run change nothing.
+    for late in [
+        EngineEvent::AgentChunk { session_id: session.clone(), text: "late".into() },
+        EngineEvent::PermissionRequested(approval(9)),
+        EngineEvent::Reply { op: prompt, result: Ok(ReplyBody::PromptFinished { stop_reason: StopReason::EndTurn }) },
+    ] {
+        let out = event(&mut state, late);
+        assert!(!out.iter().any(|c| matches!(c, Command::Prompt { .. })), "{out:?}");
+    }
+    assert_eq!(state.messages(), &before[..]);
+    assert!(state.pending_approval().is_none() && state.turn().is_none());
+    assert!(state.reduce(Input::EngineShutDown { generation }).is_empty());
+    assert!(!state.engine_running(), "the child is confirmed gone");
+    event(&mut state, EngineEvent::Stopped(EngineStop::Exited { code: Some(0) }));
+    assert_eq!(state.phase(), &EnginePhase::Failed(Failure::Incompatible), "the notice stays");
+    assert_eq!(state.capabilities(), &Capabilities::Incompatible);
+    assert_eq!(state.messages(), &before[..]);
+    assert_no_prompt(&mut state);
+    // A restart is a new engine with its own connection state.
+    let start = state.reduce(Input::RestartEngine);
+    assert!(start.iter().any(|c| matches!(c, Command::SpawnEngine { .. })), "{start:?}");
+}
+
+#[test]
+fn g4c1r1_m8_incompatible_while_streaming_stops_the_turn_and_the_child() {
+    let (mut state, prompt) = streaming();
+    let commands = event(&mut state, EngineEvent::ConnectionIncompatible);
+    assert!(!commands.iter().any(|c| matches!(c, Command::RespondPermission { .. })));
+    assert_incompatible_stop(state, commands, prompt);
+}
+
+#[test]
+fn g4c1r1_m8_incompatible_while_an_approval_waits_refuses_it_then_stops() {
+    let (mut state, prompt) = streaming();
+    event(&mut state, EngineEvent::PermissionRequested(approval(7)));
+    assert!(state.pending_approval().is_some());
+    let generation = state.generation();
+    let commands = event(&mut state, EngineEvent::ConnectionIncompatible);
+    assert_eq!(
+        commands.first(),
+        Some(&Command::RespondPermission {
+            generation,
+            request_id: RequestId::Int(7),
+            outcome: PermissionOutcome::Selected { option_id: "r".into() },
+        }),
+        "{commands:?}"
+    );
+    assert!(state.is_answered(&RequestId::Int(7)));
+    assert_incompatible_stop(state, commands, prompt);
+}
+
+#[test]
+fn g4c1r1_m8_incompatible_during_a_check_or_with_nothing_running_still_stops_the_child() {
+    let mut state = boot();
+    let pending = check(&mut state);
+    let generation = state.generation();
+    let commands = event(&mut state, EngineEvent::ConnectionIncompatible);
+    assert_eq!(commands, vec![Command::ShutdownEngine { generation }]);
+    reply(&mut state, pending, signed_in(true));
+    assert_eq!(state.codex_auth(), CodexAuth::Unchecked, "the check's late answer commits nothing");
+    assert_eq!(state.phase(), &EnginePhase::Failed(Failure::Incompatible));
+    // Only once per engine.
+    assert!(event(&mut state, EngineEvent::ConnectionIncompatible).is_empty());
+    assert!(state.reduce(Input::EngineShutDown { generation }).is_empty());
+    assert!(!state.engine_running());
 }
 
 #[test]

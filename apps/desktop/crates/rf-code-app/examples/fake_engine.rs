@@ -10,10 +10,10 @@
 //! G4-C1-R1: the connection wire v2 (Codex CLI amendment r3 §3.1) with a synthetic CLI fake only:
 //! `_rf/listConnections`, `_rf/connection/capabilities` v2 (Claude Code `fixture`, Codex CLI
 //! `canChat:false`/`disabled`), `_rf/setConnection`, `_rf/disconnect` (never a CLI logout),
-//! `_rf/login`, `_rf/codex/status`, `_rf/codex/login/cancel`, `_rf/claude/login/cancel`. The fake
-//! "Codex CLI" is one in-memory boolean: a Codex sign-in ends after [`CODEX_LOGIN`]; a Cancel
-//! before that answers `{}` and then, like a CLI that already saved its sign-in, still sends a
-//! late `ok:true` end the app must ignore. Claude Code sign-in ends at once. No CLI, browser,
+//! `_rf/login` (Claude Code only), `_rf/codex/status`, `_rf/claude/login/cancel`. C1 r8: RF Code
+//! never signs the Codex CLI in (the user runs `codex login` in Terminal), so a Codex `_rf/login`
+//! is refused and `_rf/codex/login/*` does not exist. The fake "Codex CLI" is one in-memory
+//! boolean that stays signed out. Claude Code sign-in ends at once. No CLI, browser,
 //! HOME, Keychain or credential is touched. `_rf/setConnection` Claude Code with model
 //! [`DEPRECATED_MODEL`] answers, then sends a retired `_rf/chatgpt/login/ended` notification
 //! (r3 §5.3-9 scenario).
@@ -61,7 +61,6 @@ fn main() {
         sessions: BTreeMap::new(),
         active: Some(CLAUDE.into()),
         codex_signed_in: false,
-        codex_login: None,
         next_attempt: 1,
         workspace: None,
     }
@@ -77,10 +76,8 @@ struct Fake {
     sessions: BTreeMap<String, Session>,
     /// The active connection kind (`None`: no provider).
     active: Option<String>,
-    /// The fake Codex CLI's own sign-in (it belongs to the CLI, not to RF).
+    /// The fake Codex CLI's own sign-in (it belongs to the CLI, not to RF; RF never changes it).
     codex_signed_in: bool,
-    /// The Codex sign-in that runs: attempt id and when the fake CLI finishes it.
-    codex_login: Option<(String, Instant)>,
     next_attempt: u64,
     /// The bound folder as `_rf/workspace/*` answers it (echoed, never read from disk).
     workspace: Option<Value>,
@@ -88,8 +85,6 @@ struct Fake {
 
 const CLAUDE: &str = "claude_code";
 const CODEX: &str = "codex_app_server";
-/// How long the fake Codex CLI sign-in takes (time to press Cancel).
-const CODEX_LOGIN: Duration = Duration::from_millis(1500);
 /// `_rf/setConnection` Claude Code with this model triggers the retired-notification scenario.
 const DEPRECATED_MODEL: &str = "fake-deprecated-notice";
 
@@ -152,12 +147,7 @@ fn words(text: &str) -> Vec<String> {
 impl Fake {
     fn run(&mut self) {
         loop {
-            let next = self
-                .sessions
-                .values()
-                .filter_map(|s| s.turn.as_ref()?.due)
-                .chain(self.codex_login.as_ref().map(|(_, due)| *due))
-                .min();
+            let next = self.sessions.values().filter_map(|s| s.turn.as_ref()?.due).min();
             let message = match next {
                 Some(due) => match self.rx.recv_timeout(due.saturating_duration_since(Instant::now())) {
                     Ok(m) => Some(m),
@@ -282,7 +272,7 @@ impl Fake {
                 id,
                 json!({"version": 2, "kinds": [
                     {"kind": CLAUDE, "canLogin": true, "canChat": true, "executionPolicy": "fixture"},
-                    {"kind": CODEX, "canLogin": true, "canChat": false, "executionPolicy": "disabled"},
+                    {"kind": CODEX, "canLogin": false, "canChat": false, "executionPolicy": "disabled"},
                 ]}),
             ),
             "_rf/codex/status" => {
@@ -310,36 +300,15 @@ impl Fake {
                 }
                 self.answer_status(id);
             }
+            // C1 r8: no Codex sign-in through RF Code.
+            "_rf/login" if kind == CODEX => fail(id, -32602, "Invalid params", Some("unsupported")),
             "_rf/login" => {
                 let attempt = format!("a_{:032x}", self.next_attempt);
                 self.next_attempt += 1;
                 reply(id, json!({"attemptId": attempt}));
-                if kind == CODEX {
-                    if self.codex_signed_in {
-                        // Already signed in to the CLI: nothing runs, the sign-in is kept.
-                        send(json!({"jsonrpc": "2.0", "method": "_rf/codex/login/ended", "params": {
-                            "attemptId": attempt, "ok": true
-                        }}));
-                    } else {
-                        self.codex_login = Some((attempt, Instant::now() + CODEX_LOGIN));
-                    }
-                } else {
-                    send(json!({"jsonrpc": "2.0", "method": "_rf/claude/login/ended", "params": {
-                        "attemptId": attempt, "ok": true
-                    }}));
-                }
-            }
-            "_rf/codex/login/cancel" => {
-                reply(id, json!({}));
-                let attempt = params.get("attemptId").and_then(Value::as_str);
-                if let Some((current, _)) = self.codex_login.take_if(|(current, _)| Some(current.as_str()) == attempt) {
-                    // The CLI had already saved its sign-in: RF cannot undo it, and the late
-                    // end must not be committed by the app.
-                    self.codex_signed_in = true;
-                    send(json!({"jsonrpc": "2.0", "method": "_rf/codex/login/ended", "params": {
-                        "attemptId": current, "ok": true
-                    }}));
-                }
+                send(json!({"jsonrpc": "2.0", "method": "_rf/claude/login/ended", "params": {
+                    "attemptId": attempt, "ok": true
+                }}));
             }
             "_rf/claude/login/cancel" => reply(id, json!({})),
             _ => return false,
@@ -418,12 +387,6 @@ impl Fake {
     /// Send every chunk that is due.
     fn tick(&mut self) {
         let now = Instant::now();
-        if let Some((attempt, _)) = self.codex_login.take_if(|(_, due)| *due <= now) {
-            self.codex_signed_in = true;
-            send(json!({"jsonrpc": "2.0", "method": "_rf/codex/login/ended", "params": {
-                "attemptId": attempt, "ok": true
-            }}));
-        }
         let mut finished = Vec::new();
         for (sid, session) in &mut self.sessions {
             let Some(turn) = session.turn.as_mut() else { continue };

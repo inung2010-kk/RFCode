@@ -1448,6 +1448,7 @@ fn failure_text(f: &Failure) -> String {
         Failure::UnexpectedReply => "unexpected reply".into(),
         Failure::Workspace(_) => "the folder is no longer the one you chose".into(),
         Failure::DuplicateRequestId => "repeated approval request".into(),
+        Failure::Incompatible => "it uses a connection protocol this version of RF Code does not support".into(),
         Failure::Stopped(stop) => match stop {
             EngineStop::Exited { code: Some(code) } => format!("exited with code {code}"),
             EngineStop::Exited { code: None } => "ended by a signal".into(),

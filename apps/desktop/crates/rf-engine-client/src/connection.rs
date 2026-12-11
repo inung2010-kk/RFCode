@@ -1,8 +1,9 @@
 //! G4-C connection wire (contract §3.1-3.2): exact request params, typed results and the three
 //! notifications. Results and notifications are read strictly: duplicate keys, unknown fields,
 //! wrong types, oversized or control-character strings and out-of-contract values are refused.
-//! Wire v2 (Codex CLI amendment r3 §3.1): capabilities version 2 only, `_rf/codex/status`,
-//! `_rf/codex/login/{cancel,ended}`; no account, URL or local id has a field here.
+//! Wire v2 (Codex CLI amendment r3 §3.1, C1 r8): capabilities version 2 only and
+//! `_rf/codex/status`; no account, URL or local id has a field here. Codex has no in-app sign-in:
+//! `_rf/login` and its cancel are Claude Code's only, and `_rf/codex/login/*` is a removed family.
 
 use std::collections::HashSet;
 use std::fmt;
@@ -131,17 +132,15 @@ pub(crate) fn set_connection_params(target: &ConnectTarget) -> Value {
     json!({"kind": target.provider().wire(), "params": params})
 }
 
-/// `_rf/login {kind}` (no `localId`).
-pub(crate) fn login_params(provider: Provider) -> Value {
-    json!({"kind": provider.wire()})
+/// `_rf/login {kind}` (no `localId`), Claude Code only: `None` for Codex (C1 r8, the user signs
+/// the Codex CLI in with `codex login` in Terminal).
+pub(crate) fn login_params(provider: Provider) -> Option<Value> {
+    (provider == Provider::ClaudeCode).then(|| json!({"kind": provider.wire()}))
 }
 
-/// The attempt's own namespace (a cross-namespace cancel is a no-op on the engine).
-pub(crate) fn cancel_method(provider: Provider) -> &'static str {
-    match provider {
-        Provider::ClaudeCode => "_rf/claude/login/cancel",
-        Provider::Codex => "_rf/codex/login/cancel",
-    }
+/// The attempt's own namespace, Claude Code only (C1 r8: no Codex login cancel exists).
+pub(crate) fn cancel_method(provider: Provider) -> Option<&'static str> {
+    (provider == Provider::ClaudeCode).then_some("_rf/claude/login/cancel")
 }
 
 /// `_rf/codex/status` takes exactly `{}`.
@@ -349,7 +348,7 @@ pub(crate) fn error(code: i64, data_code: Option<String>) -> ReplyError {
 
 // ── notifications ───────────────────────────────────────────────────────────────────────────
 
-/// `_rf/codex/login/ended` and `_rf/claude/login/ended`: the same strict shape (no `localId`).
+/// `_rf/claude/login/ended`: a strict shape (no `localId`).
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct WireLoginEnded {
@@ -382,13 +381,13 @@ pub(crate) fn login_ended(provider: Provider, params: &str) -> Option<LoginEnd> 
 
 /// The notification methods of this protocol version.
 pub(crate) const CONNECTION: &str = "_rf/connection";
-pub(crate) const CODEX_LOGIN_ENDED: &str = "_rf/codex/login/ended";
 pub(crate) const CLAUDE_LOGIN_ENDED: &str = "_rf/claude/login/ended";
 
-/// r3 §3.1: the retired `_rf/chatgpt/*` family. Seeing one means the engine speaks an older
-/// protocol: connection features go off. Its params are never read (nothing is opened).
+/// r3 §3.1: the retired `_rf/chatgpt/*` family, and C1 r8's removed `_rf/codex/login/*` (start,
+/// cancel, ended). Seeing one means the engine speaks an older protocol: connection features go
+/// off. Its params are never read (nothing is opened).
 pub(crate) fn deprecated(method: &str) -> bool {
-    method.starts_with("_rf/chatgpt/")
+    method.starts_with("_rf/chatgpt/") || method.starts_with("_rf/codex/login/")
 }
 
 #[cfg(test)]
@@ -420,10 +419,11 @@ mod tests {
             set_connection_params(&ConnectTarget::Codex { model: None }),
             json!({"kind": "codex_app_server", "params": {}})
         );
-        assert_eq!(login_params(Provider::ClaudeCode), json!({"kind": "claude_code"}));
-        assert_eq!(login_params(Provider::Codex), json!({"kind": "codex_app_server"}));
-        assert_eq!(cancel_method(Provider::Codex), "_rf/codex/login/cancel");
-        assert_eq!(cancel_method(Provider::ClaudeCode), "_rf/claude/login/cancel");
+        assert_eq!(login_params(Provider::ClaudeCode), Some(json!({"kind": "claude_code"})));
+        assert_eq!(cancel_method(Provider::ClaudeCode), Some("_rf/claude/login/cancel"));
+        // C1 r8: no Codex login and no Codex login cancel on the wire.
+        assert_eq!(login_params(Provider::Codex), None);
+        assert_eq!(cancel_method(Provider::Codex), None);
         assert_eq!(CODEX_STATUS, "_rf/codex/status");
     }
 
@@ -565,7 +565,7 @@ mod tests {
 
     #[test]
     fn g4c_notifications_are_strict() {
-        let ok = login_ended(Provider::Codex, &format!(r#"{{"attemptId":"{ATTEMPT}","ok":true}}"#)).unwrap();
+        let ok = login_ended(Provider::ClaudeCode, &format!(r#"{{"attemptId":"{ATTEMPT}","ok":true}}"#)).unwrap();
         assert!(ok.ok && ok.code.is_none());
         let failed = login_ended(
             Provider::ClaudeCode,
@@ -589,7 +589,11 @@ mod tests {
         }
         assert!(deprecated("_rf/chatgpt/openUrl"));
         assert!(deprecated("_rf/chatgpt/login/ended"));
-        assert!(!deprecated("_rf/codex/login/ended"));
+        for removed in ["_rf/codex/login/ended", "_rf/codex/login/cancel", "_rf/codex/login/x"] {
+            assert!(deprecated(removed), "{removed}");
+        }
+        assert!(!deprecated("_rf/codex/status"));
+        assert!(!deprecated("_rf/claude/login/ended"));
         assert!(!deprecated("_rf/connection"));
     }
 }

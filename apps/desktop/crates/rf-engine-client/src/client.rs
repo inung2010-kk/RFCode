@@ -212,12 +212,15 @@ impl EngineClient {
             Command::SetConnection { op, target, .. } => {
                 self.control("_rf/setConnection", connection::set_connection_params(&target), op, ConnReply::Status)
             }
+            // C1 r8: only Claude Code signs in through RF Code. A Codex login or cancel is refused
+            // before any write (the Codex CLI signs in with `codex login` in Terminal).
             Command::Login { op, provider, .. } => {
-                self.control("_rf/login", connection::login_params(provider), op, ConnReply::LoginAck)
+                let params = connection::login_params(provider).ok_or(ClientError::NoCodexSignIn)?;
+                self.control("_rf/login", params, op, ConnReply::LoginAck)
             }
             Command::CancelLogin { op, provider, attempt, .. } => {
-                let params = json!({"attemptId": attempt.as_str()});
-                self.control(connection::cancel_method(provider), params, op, ConnReply::LoginCancelled)
+                let method = connection::cancel_method(provider).ok_or(ClientError::NoCodexSignIn)?;
+                self.control(method, json!({"attemptId": attempt.as_str()}), op, ConnReply::LoginCancelled)
             }
             Command::CodexStatus { op, .. } => {
                 self.control(connection::CODEX_STATUS, json!({}), op, ConnReply::CodexStatus)
@@ -597,15 +600,14 @@ fn open_params(folder: &Folder) -> serde_json::Value {
 /// The G4-C notifications: `None` when `method` is not one of them, `Some(None)` when it is but
 /// its params are not exactly the contract's.
 fn connection_event(method: &str, params: Option<&str>) -> Option<Option<EngineEvent>> {
-    // r3 §3.1/§5.3-9: an old `_rf/chatgpt/*` notification is never read, ignored or opened; it
-    // turns the connection features off.
+    // r3 §3.1/§5.3-9, C1 r8: an old `_rf/chatgpt/*` or removed `_rf/codex/login/*` notification
+    // is never read, ignored or opened; it turns the connection features off.
     if connection::deprecated(method) {
         return Some(Some(EngineEvent::ConnectionIncompatible));
     }
     let params = params.unwrap_or("");
     let provider = match method {
         connection::CONNECTION => return Some(connection::status(params).map(EngineEvent::Connection)),
-        connection::CODEX_LOGIN_ENDED => Provider::Codex,
         connection::CLAUDE_LOGIN_ENDED => Provider::ClaudeCode,
         _ => return None,
     };

@@ -16,6 +16,9 @@ pub enum ClientError {
     /// The folder of a workspace command is not this engine's start folder, or the start folder is
     /// not valid UTF-8 (G4-B: the engine is never moved to another root).
     FolderMismatch,
+    /// Codex has no in-app sign-in (C1 r8: the user runs `codex login` in Terminal). A Codex
+    /// login or login cancel is refused here and never written to the engine.
+    NoCodexSignIn,
 }
 
 impl fmt::Display for ClientError {
@@ -30,6 +33,7 @@ impl fmt::Display for ClientError {
             Self::Encode(reason) => write!(f, "could not encode a JSON-RPC message: {reason}"),
             Self::NotSpawned => f.write_str("engine client is not running"),
             Self::FolderMismatch => f.write_str("workspace folder is not this engine's start folder"),
+            Self::NoCodexSignIn => f.write_str("Codex has no in-app sign-in"),
         }
     }
 }

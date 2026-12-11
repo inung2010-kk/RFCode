@@ -331,31 +331,33 @@ fn g4c_late_login_end_is_ignored() {
 #[test]
 fn g4c_cancel_before_the_ack_is_sent_with_the_ack() {
     let mut state = ready();
-    let out = state.reduce(Input::SignIn(Provider::Codex));
+    let out = state.reduce(Input::SignIn(Provider::ClaudeCode));
     let op = login_op(&out);
     assert!(cancels(&state.reduce(Input::CancelSignIn)).is_empty(), "no attempt to name yet");
     let out = reply(&mut state, op, Ok(ReplyBody::LoginStarted { attempt: attempt(ATTEMPT) }));
-    assert_eq!(cancels(&out), vec![(Provider::Codex, attempt(ATTEMPT))]);
+    assert_eq!(cancels(&out), vec![(Provider::ClaudeCode, attempt(ATTEMPT))]);
     // Its end, when it comes, changes nothing.
     let out = engine(
         &mut state,
-        EngineEvent::LoginEnded { provider: Provider::Codex, attempt: attempt(ATTEMPT), ok: true, code: None },
+        EngineEvent::LoginEnded { provider: Provider::ClaudeCode, attempt: attempt(ATTEMPT), ok: true, code: None },
     );
     assert!(out.is_empty());
-    assert_eq!(state.connection_task(), ConnectionTask::SigningIn(Provider::Codex));
+    assert_eq!(state.connection_task(), ConnectionTask::SigningIn(Provider::ClaudeCode));
 }
 
 #[test]
 fn g4c_window_close_cancels_the_attempt_and_leaves_nothing() {
     let mut state = ready();
-    let id = signing_in(&mut state, Provider::Codex);
+    let id = signing_in(&mut state, Provider::ClaudeCode);
     let out = state.reduce(Input::WindowClosing);
-    assert_eq!(cancels(&out), vec![(Provider::Codex, id.clone())]);
+    assert_eq!(cancels(&out), vec![(Provider::ClaudeCode, id.clone())]);
     assert!(out.iter().any(|c| matches!(c, Command::ShutdownEngine { .. })));
     assert_eq!(state.signing_in(), None);
     // Its end arriving while closing changes nothing.
-    let out =
-        engine(&mut state, EngineEvent::LoginEnded { provider: Provider::Codex, attempt: id, ok: true, code: None });
+    let out = engine(
+        &mut state,
+        EngineEvent::LoginEnded { provider: Provider::ClaudeCode, attempt: id, ok: true, code: None },
+    );
     assert!(out.is_empty());
 }
 
@@ -370,11 +372,11 @@ fn g4c_folder_switch_cancels_the_attempt_and_an_abandoned_ack() {
 
     // Not acknowledged yet: its ack, when it comes, is cancelled at once.
     let mut state = ready();
-    let op = login_op(&state.reduce(Input::SignIn(Provider::Codex)));
+    let op = login_op(&state.reduce(Input::SignIn(Provider::ClaudeCode)));
     let out = state.reduce(Input::OpenFolder { folder: folder_at("/Users/example/Projects/B", "43"), now_ms: 9 });
     assert!(cancels(&out).is_empty());
     let out = reply(&mut state, op, Ok(ReplyBody::LoginStarted { attempt: attempt(ATTEMPT) }));
-    assert_eq!(cancels(&out), vec![(Provider::Codex, attempt(ATTEMPT))]);
+    assert_eq!(cancels(&out), vec![(Provider::ClaudeCode, attempt(ATTEMPT))]);
     assert_eq!(state.signing_in(), None);
 }
 
@@ -383,10 +385,10 @@ fn g4c_settings_close_cancels_only_the_current_attempt() {
     let mut state = ready();
     // Nothing runs: closing Settings sends nothing.
     assert!(state.reduce(Input::CancelSignIn).is_empty());
-    let id = signing_in(&mut state, Provider::Codex);
+    let id = signing_in(&mut state, Provider::ClaudeCode);
     let out = state.reduce(Input::CancelSignIn);
     assert_eq!(out.len(), 1);
-    assert_eq!(cancels(&out), vec![(Provider::Codex, id)]);
+    assert_eq!(cancels(&out), vec![(Provider::ClaudeCode, id)]);
     // A second close does not send it again.
     assert!(state.reduce(Input::CancelSignIn).is_empty());
 }
@@ -394,7 +396,7 @@ fn g4c_settings_close_cancels_only_the_current_attempt() {
 #[test]
 fn g4c_failed_cancel_ends_the_attempt_and_shows_the_failure() {
     let mut state = ready();
-    signing_in(&mut state, Provider::Codex);
+    signing_in(&mut state, Provider::ClaudeCode);
     let out = state.reduce(Input::CancelSignIn);
     reply(&mut state, cancel_op(&out), Err(ReplyError::Timeout));
     assert_eq!(state.connection_task(), ConnectionTask::Idle);
@@ -414,7 +416,24 @@ fn g4c_no_folder_no_connection_work() {
         Input::Connect(ConnectTarget::ClaudeCode { model: None }),
         Input::Disconnect(Provider::ClaudeCode),
         Input::CancelSignIn,
+        Input::CheckCodex,
+        Input::SignIn(Provider::Codex),
     ] {
         assert!(state.reduce(input).is_empty());
     }
+    assert_eq!(state.connection_task(), ConnectionTask::Idle);
+}
+
+/// C1 r8: RF Code never signs the Codex CLI in; the user runs `codex login` in Terminal.
+#[test]
+fn c1r8_codex_sign_in_sends_nothing_and_starts_nothing() {
+    let mut state = ready();
+    assert!(state.reduce(Input::SignIn(Provider::Codex)).is_empty());
+    assert_eq!(state.signing_in(), None);
+    assert_eq!(state.connection_task(), ConnectionTask::Idle);
+    assert!(state.reduce(Input::CancelSignIn).is_empty(), "nothing to cancel");
+    // Check still works.
+    let out = state.reduce(Input::CheckCodex);
+    assert!(out.iter().any(|c| matches!(c, Command::CodexStatus { .. })), "{out:?}");
+    assert!(!out.iter().any(|c| matches!(c, Command::Login { .. } | Command::CancelLogin { .. })));
 }

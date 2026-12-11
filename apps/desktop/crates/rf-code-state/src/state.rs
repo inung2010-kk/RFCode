@@ -96,14 +96,15 @@ pub enum Command {
         op: OpId,
         target: ConnectTarget,
     },
-    /// `_rf/login {kind}` (r3 §3.1: never a `localId`).
+    /// `_rf/login {kind}` (r3 §3.1: never a `localId`). Claude Code only: RF Code never signs the
+    /// Codex CLI in (C1 r8), and the client refuses a Codex one before writing anything.
     Login {
         generation: Generation,
         op: OpId,
         provider: Provider,
     },
-    /// `_rf/codex/login/cancel` or `_rf/claude/login/cancel {attemptId}`, the attempt's own
-    /// namespace.
+    /// `_rf/claude/login/cancel {attemptId}` (C1 r8: Codex has no sign-in to cancel; the client
+    /// refuses a Codex one before writing anything).
     CancelLogin {
         generation: Generation,
         op: OpId,
@@ -211,6 +212,9 @@ pub enum Failure {
     Stopped(EngineStop),
     /// The folder could not be bound or failed a check (G4-B): choose it again.
     Workspace(WorkspaceError),
+    /// The engine speaks a connection protocol this app does not (r3 §3.1, G4C1R1-M8): its turns,
+    /// approvals and child were stopped. The Incompatible notice stays for this run.
+    Incompatible,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -401,6 +405,11 @@ impl AppState {
         &self.phase
     }
 
+    /// The current generation's child may still run: no stop of it was confirmed yet.
+    pub fn engine_running(&self) -> bool {
+        self.live
+    }
+
     pub fn generation(&self) -> Generation {
         self.generation
     }
@@ -482,12 +491,14 @@ impl AppState {
             Input::SavesFlushed { ok } => self.saves_flushed(ok, &mut out),
             Input::ConversationSaved { id, ok } => self.conversation_saved(id, ok, &mut out),
             Input::EngineShutDown { generation } => {
-                if generation == self.generation
-                    && self.switch.as_ref().is_some_and(|s| s.stage == SwitchStage::Stopping)
-                {
+                if generation != self.generation {
+                } else if self.switch.as_ref().is_some_and(|s| s.stage == SwitchStage::Stopping) {
                     // The old process group is gone: only now may the new engine start (§1).
                     self.live = false;
                     self.begin_folder(&mut out);
+                } else if self.phase == EnginePhase::Failed(Failure::Incompatible) {
+                    // G4C1R1-M8: the incompatible engine's child is confirmed gone.
+                    self.live = false;
                 }
             }
             Input::RefreshFolder => self.refresh(&mut out),
@@ -603,6 +614,16 @@ impl AppState {
         //    of the old engine is cancelled first; its late end is ignored.
         self.end_sign_in(out);
         self.end_connection_checks();
+        // 2. Save; the switch goes on only when every save went through.
+        self.stop_all_turns(out);
+        self.switch =
+            Some(Switch { target: folder, now_ms, stage: SwitchStage::Saving, failed: false, flushed: false });
+        out.push(Command::FlushSaves);
+    }
+
+    /// Switch steps 1-2 (and the incompatible stop): refuse every waiting approval, end every
+    /// turn (a live engine is told to cancel it), note it in the conversation and save.
+    fn stop_all_turns(&mut self, out: &mut Vec<Command>) {
         let ids: Vec<ConvId> = self.conversations.iter().map(|c| c.id).collect();
         for &id in &ids {
             self.refuse_pending(id, out);
@@ -616,13 +637,35 @@ impl AppState {
             c.messages.push(Message::Notice(Notice::TurnCancelled));
             c.dirty = true;
         }
-        // 2. Save; the switch goes on only when every save went through.
         for &id in &ids {
             self.save(id, out);
         }
-        self.switch =
-            Some(Switch { target: folder, now_ms, stage: SwitchStage::Saving, failed: false, flushed: false });
-        out.push(Command::FlushSaves);
+    }
+
+    /// Switch step 3 (and the incompatible stop): ask the worker to end this generation's child;
+    /// its sessions end with it and late events of its generation are refused.
+    fn stop_engine(&mut self, out: &mut Vec<Command>) {
+        out.push(Command::ShutdownEngine { generation: self.generation });
+        for c in &mut self.conversations {
+            drop_session(c);
+        }
+        self.orphans.clear();
+        self.checking = None;
+    }
+
+    /// G4C1R1-M8: an incompatible engine runs no provider work. The folder switch order: every
+    /// turn and approval of every conversation ends (switch steps 1-2), then the child is asked
+    /// to stop and its end confirmed by [`Input::EngineShutDown`] (step 3). Drafts and saved
+    /// conversations stay. A switch already stopping it, a closing window or a stopped run has
+    /// nothing left to stop.
+    pub(super) fn stop_incompatible_run(&mut self, out: &mut Vec<Command>) {
+        let stopping = self.switch.as_ref().is_some_and(|s| s.stage == SwitchStage::Stopping);
+        if !self.live || stopping || self.closing() || matches!(self.phase, EnginePhase::Failed(_)) {
+            return;
+        }
+        self.stop_all_turns(out);
+        self.stop_engine(out);
+        self.phase = EnginePhase::Failed(Failure::Incompatible);
     }
 
     /// The app's answer to one `SaveConversation` (G4B-H1). A failed save leaves the
@@ -673,12 +716,7 @@ impl AppState {
         }
         // 3. Stop the old engine and wait until the worker reports it gone. Its sessions end
         //    with it; late events of its generation are refused below.
-        out.push(Command::ShutdownEngine { generation: self.generation });
-        for c in &mut self.conversations {
-            drop_session(c);
-        }
-        self.orphans.clear();
-        self.checking = None;
+        self.stop_engine(out);
         self.phase = EnginePhase::Switching;
         if let Some(switch) = &mut self.switch {
             switch.stage = SwitchStage::Stopping;

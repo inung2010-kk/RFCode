@@ -119,8 +119,8 @@ impl ResultKind {
             Self::Status => {
                 Command::SetConnection { generation, op, target: ConnectTarget::ClaudeCode { model: None } }
             }
-            Self::Ack => Command::Login { generation, op, provider: Provider::Codex },
-            Self::Cancel => Command::CancelLogin { generation, op, provider: Provider::Codex, attempt: attempt() },
+            Self::Ack => Command::Login { generation, op, provider: Provider::ClaudeCode },
+            Self::Cancel => Command::CancelLogin { generation, op, provider: Provider::ClaudeCode, attempt: attempt() },
             Self::CodexStatus => Command::CodexStatus { generation, op },
         }
     }
@@ -190,19 +190,21 @@ fn exact_requests_and_typed_results_cover_every_c1_control_method() {
         ),
         (Command::CodexStatus { generation, op }, "_rf/codex/status", json!({}), ResultKind::CodexStatus.raw()),
     ];
+    // C1 r8: only Claude Code signs in through RF Code (Codex: see
+    // `codex_login_and_cancel_are_refused_before_any_write`).
+    cases.push((
+        Command::Login { generation, op, provider: Provider::ClaudeCode },
+        "_rf/login",
+        json!({"kind":"claude_code"}),
+        ResultKind::Ack.raw(),
+    ));
+    cases.push((
+        Command::CancelLogin { generation, op, provider: Provider::ClaudeCode, attempt: attempt() },
+        "_rf/claude/login/cancel",
+        json!({"attemptId":ATTEMPT}),
+        "{}".into(),
+    ));
     for provider in Provider::ALL {
-        cases.push((
-            Command::Login { generation, op, provider },
-            "_rf/login",
-            json!({"kind":provider.wire()}),
-            ResultKind::Ack.raw(),
-        ));
-        cases.push((
-            Command::CancelLogin { generation, op, provider, attempt: attempt() },
-            if provider == Provider::Codex { "_rf/codex/login/cancel" } else { "_rf/claude/login/cancel" },
-            json!({"attemptId":ATTEMPT}),
-            "{}".into(),
-        ));
         cases.push((
             Command::Disconnect { generation, op, provider },
             "_rf/disconnect",
@@ -462,7 +464,7 @@ fn reject_notes(cases: Vec<(String, String)>) {
 fn valid_notes() -> Vec<(&'static str, Value)> {
     vec![
         ("_rf/connection", serde_json::from_str(RAW_READY).unwrap()),
-        ("_rf/codex/login/ended", json!({"attemptId":ATTEMPT,"ok":true})),
+        ("_rf/claude/login/ended", json!({"attemptId":ATTEMPT,"ok":true})),
         ("_rf/claude/login/ended", json!({"attemptId":ATTEMPT,"ok":false,"code":"claude_code_login_timeout"})),
     ]
 }
@@ -475,7 +477,7 @@ fn exact_notification_fields_arrive_as_their_distinct_typed_events() {
         probe.client.send(ResultKind::List.command(OpId(i))).unwrap();
         match (i, probe.next()) {
             (0, EngineEvent::Connection(status)) => assert_eq!(status.state, ConnectionState::Ready),
-            (1, EngineEvent::LoginEnded { provider: Provider::Codex, attempt: id, ok: true, code: None }) => {
+            (1, EngineEvent::LoginEnded { provider: Provider::ClaudeCode, attempt: id, ok: true, code: None }) => {
                 assert_eq!(id, attempt());
             }
             (2, EngineEvent::LoginEnded { provider: Provider::ClaudeCode, attempt: id, ok: false, code }) => {
@@ -546,7 +548,7 @@ fn wrong_notification_field_types_fail_closed() {
 #[test]
 fn login_end_success_failure_and_provider_specific_fields_are_enforced() {
     let mut cases = vec![];
-    for method in ["_rf/codex/login/ended", "_rf/claude/login/ended"] {
+    for method in ["_rf/claude/login/ended"] {
         for value in [
             json!({"attemptId":ATTEMPT,"ok":true,"code":"unsupported"}),
             json!({"attemptId":ATTEMPT,"ok":false}),
@@ -557,7 +559,7 @@ fn login_end_success_failure_and_provider_specific_fields_are_enforced() {
             cases.push((method.into(), value.to_string()));
         }
     }
-    cases.push(("_rf/codex/login/ended".into(), json!({"attemptId":ATTEMPT,"ok":true,"localId":"x"}).to_string()));
+    cases.push(("_rf/claude/login/ended".into(), json!({"attemptId":ATTEMPT,"ok":true,"localId":"x"}).to_string()));
     reject_notes(cases);
 }
 
@@ -568,7 +570,7 @@ fn unknown_status_and_login_failure_codes_stay_errors_and_never_ready() {
     let lines = [
         result_line(&raw),
         note("_rf/connection", &raw),
-        note("_rf/codex/login/ended", &json!({"attemptId":ATTEMPT,"ok":false,"code":code}).to_string()),
+        note("_rf/claude/login/ended", &json!({"attemptId":ATTEMPT,"ok":false,"code":code}).to_string()),
     ];
     let mut probe = Probe::new(&lines);
     let ReplyBody::ConnectionChanged(status) = probe.exchange(ResultKind::Status.command(OpId(1))).unwrap() else {
@@ -767,7 +769,6 @@ fn nested_positional_arrays_cannot_replace_capability_or_active_status_objects()
 fn positional_notification_arrays_cannot_replace_exact_params_objects() {
     let cases = [
         ("_rf/connection", json!([0, "claude_code", "ready", null, null, null, null])),
-        ("_rf/codex/login/ended", json!([ATTEMPT, true, null])),
         ("_rf/claude/login/ended", json!([ATTEMPT, true, null])),
     ];
     let mut accepted = vec![];
@@ -789,6 +790,11 @@ fn deprecated_chatgpt_notifications_have_one_outcome_connection_features_off() {
         ("_rf/chatgpt/login/ended", json!({"attemptId":ATTEMPT,"ok":true})),
         ("_rf/chatgpt/accounts/changed", json!([1, 2])),
         ("_rf/chatgpt/future", json!(null)),
+        // C1 r8: the removed Codex login family is an older protocol too, never a login end.
+        ("_rf/codex/login/ended", json!({"attemptId":ATTEMPT,"ok":true})),
+        ("_rf/codex/login/ended", json!({"attemptId":ATTEMPT,"ok":false,"code":"codex_login_cancelled"})),
+        ("_rf/codex/login/cancel", json!({"attemptId":ATTEMPT})),
+        ("_rf/codex/login/future", json!([1])),
     ];
     for (method, raw) in cases {
         let mut probe = Probe::new(&[note(method, &raw.to_string())]);
@@ -796,4 +802,25 @@ fn deprecated_chatgpt_notifications_have_one_outcome_connection_features_off() {
         let incoming = probe.next();
         assert!(matches!(incoming, EngineEvent::ConnectionIncompatible), "{method} gave {incoming:?}");
     }
+}
+
+#[test]
+fn codex_login_and_cancel_are_refused_before_any_write() {
+    // C1 r8: the user signs the Codex CLI in with `codex login` in Terminal. The client refuses
+    // a Codex login or cancel itself; the engine sees only the status request after them.
+    let mut probe = Probe::new(&[result_line(RAW_CODEX_STATUS)]);
+    let generation = Generation(1);
+    let refused = [
+        Command::Login { generation, op: OpId(1), provider: Provider::Codex },
+        Command::CancelLogin { generation, op: OpId(2), provider: Provider::Codex, attempt: attempt() },
+    ];
+    for command in refused {
+        let error = probe.client.send(command).unwrap_err();
+        assert!(matches!(error, rf_engine_client::ClientError::NoCodexSignIn), "{error:?}");
+    }
+    assert!(probe.exchange(Command::CodexStatus { generation, op: OpId(3) }).is_ok());
+    let requests = probe.requests();
+    assert_eq!(requests.len(), 1, "{requests:?}");
+    assert_eq!(requests[0]["method"], "_rf/codex/status");
+    assert_eq!(requests[0]["params"], json!({}));
 }

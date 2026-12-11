@@ -10,6 +10,9 @@ use rf_code_state::{
 const ATTEMPT: &str = "a_0123456789abcdef0123456789abcdef";
 const NEXT_ATTEMPT: &str = "a_ffffffffffffffffffffffffffffffff";
 
+/// The providers RF Code signs in (C1 r8: not the Codex CLI).
+const SIGN_IN: [Provider; 1] = [Provider::ClaudeCode];
+
 fn folder(number: u64) -> Folder {
     Folder {
         path: format!("/synthetic/g4c1/folder-{number}"),
@@ -235,7 +238,7 @@ fn refused_operations_keep_ready_and_attach_only_an_action_failure() {
 
 #[test]
 fn foreign_generation_cannot_consume_current_ops_or_finish_current_login() {
-    for provider in Provider::ALL {
+    for provider in SIGN_IN {
         let mut state = ready();
         let attempt = login(&mut state, provider, ATTEMPT);
         let before = state.connection().cloned();
@@ -269,9 +272,9 @@ fn folder_run_and_generation_advance_and_old_folder_events_are_ignored() {
     let mut state = ready();
     let old_generation = state.generation();
     let old_run = state.folder().unwrap().run;
-    let attempt = login(&mut state, Provider::Codex, ATTEMPT);
+    let attempt = login(&mut state, Provider::ClaudeCode, ATTEMPT);
     state.reduce(Input::OpenFolder { folder: folder(43), now_ms: 1 });
-    assert!(event(&mut state, ended(Provider::Codex, attempt.clone(), None)).is_empty());
+    assert!(event(&mut state, ended(Provider::ClaudeCode, attempt.clone(), None)).is_empty());
     assert_eq!(state.signing_in(), None);
     state.reduce(Input::SavesFlushed { ok: true });
     let start = state.reduce(Input::EngineShutDown { generation: old_generation });
@@ -281,7 +284,7 @@ fn folder_run_and_generation_advance_and_old_folder_events_are_ignored() {
     assert_eq!(state.connection(), None);
     assert_eq!(state.capabilities(), &Capabilities::Unknown);
     for event in
-        [EngineEvent::Connection(status(u64::MAX, ConnectionState::Ready)), ended(Provider::Codex, attempt, None)]
+        [EngineEvent::Connection(status(u64::MAX, ConnectionState::Ready)), ended(Provider::ClaudeCode, attempt, None)]
     {
         assert!(state.reduce(Input::Engine { generation: old_generation, event }).is_empty());
     }
@@ -352,7 +355,7 @@ fn every_connection_task_blocks_send_with_its_own_reason() {
         let mut state = ready();
         let (input, reason) = match task {
             0 => (Input::CheckConnections, "Checking connection"),
-            1 => (Input::SignIn(Provider::Codex), "Sign-in in progress"),
+            1 => (Input::SignIn(Provider::ClaudeCode), "Sign-in in progress"),
             2 => (Input::Connect(ConnectTarget::ClaudeCode { model: None }), "Connection change in progress"),
             _ => (Input::Disconnect(Provider::ClaudeCode), "Connection change in progress"),
         };
@@ -433,7 +436,7 @@ fn disabled_or_missing_capability_never_allows_chat() {
 
 #[test]
 fn cancel_ack_and_timeout_both_tombstone_late_login_endings() {
-    for provider in Provider::ALL {
+    for provider in SIGN_IN {
         for result in [Ok(ReplyBody::LoginCancelled), Err(ReplyError::Timeout)] {
             let mut state = ready();
             let attempt = login(&mut state, provider, ATTEMPT);
@@ -455,13 +458,10 @@ fn cancel_ack_and_timeout_both_tombstone_late_login_endings() {
 
 #[test]
 fn provider_timeout_then_late_success_cannot_finish_a_new_attempt() {
-    for provider in Provider::ALL {
+    for provider in SIGN_IN {
         let mut state = ready();
         let old = login(&mut state, provider, ATTEMPT);
-        let code = match provider {
-            Provider::ClaudeCode => "claude_code_login_timeout",
-            Provider::Codex => "codex_login_timeout",
-        };
+        let code = "claude_code_login_timeout";
         event(&mut state, ended(provider, old.clone(), Some(code)));
         assert_eq!(
             state.connection_outcome(),
@@ -480,7 +480,7 @@ fn provider_timeout_then_late_success_cannot_finish_a_new_attempt() {
 
 #[test]
 fn timed_out_login_ack_does_not_accept_a_late_ack_or_success() {
-    for provider in Provider::ALL {
+    for provider in SIGN_IN {
         let mut state = ready();
         let commands = state.reduce(Input::SignIn(provider));
         let pending = op(&commands, |c| match c {
@@ -499,7 +499,7 @@ fn timed_out_login_ack_does_not_accept_a_late_ack_or_success() {
 
 #[test]
 fn cancel_request_immediately_rejects_late_success_before_cancel_ack() {
-    for provider in Provider::ALL {
+    for provider in SIGN_IN {
         let mut state = ready();
         let attempt = login(&mut state, provider, ATTEMPT);
         state.reduce(Input::CancelSignIn);
@@ -513,7 +513,7 @@ fn cancel_request_immediately_rejects_late_success_before_cancel_ack() {
 
 #[test]
 fn successful_sign_in_without_ready_cannot_enable_send() {
-    for provider in Provider::ALL {
+    for provider in SIGN_IN {
         let mut state = boot(0, ConnectionState::None, true);
         let attempt = login(&mut state, provider, ATTEMPT);
         event(&mut state, ended(provider, attempt, None));

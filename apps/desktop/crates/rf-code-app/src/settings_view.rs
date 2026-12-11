@@ -16,7 +16,7 @@ use rf_code_state::{ConnectTarget, Input, Provider};
 
 use crate::a11y::DisabledButton;
 use crate::app_view::{AppView, CloseWindow, Escape, NewLine, Quit, Submit};
-use crate::connection_view::{ConnectionInfo, NO_FOLDER, provider_name};
+use crate::connection_view::{CODEX_NO_FOLDER, ConnectionInfo, NO_FOLDER, provider_name};
 use crate::icons::Icon;
 use crate::store::{self, Usage};
 use crate::theme;
@@ -261,10 +261,11 @@ impl SettingsView {
             let row = |id: &'static str, name: &'static str| {
                 provider_row(name, NO_FOLDER).child(disabled(id, "Connect").description(NO_FOLDER))
             };
-            return body
-                .child(note(NO_FOLDER))
-                .child(row("connect-claude", "Claude Code"))
-                .child(row("connect-codex", provider_name(Provider::Codex)));
+            // G4C1R1-M9 (C1 r8): Codex has only Check connection, off without a folder and saying why.
+            let codex = provider_row(provider_name(Provider::Codex), NO_FOLDER)
+                .child(note(CODEX_NO_FOLDER))
+                .child(disabled("check-codex", "Check connection").description(CODEX_NO_FOLDER));
+            return body.child(note(NO_FOLDER)).child(row("connect-claude", "Claude Code")).child(codex);
         }
         let claude = self.claude(info, window, cx);
         let codex = self.codex(info, window, cx);
@@ -330,33 +331,24 @@ impl SettingsView {
             .child(buttons)
     }
 
-    /// Codex CLI (ChatGPT): the installed CLI signs in and keeps its sign-in (r3 §1). RF Code
-    /// has no account list, rename, sign-out or sign-in page; Check connection only asks the
-    /// engine whether the CLI is signed in, and Disconnect never signs the CLI out.
+    /// Codex CLI (ChatGPT): the user signs the installed CLI in with `codex login` in Terminal
+    /// (C1 r8). RF Code has no Codex sign-in, cancel, account list, rename, sign-out or sign-in
+    /// page; Check connection only asks the engine whether the CLI is signed in, and Disconnect
+    /// never signs the CLI out.
     fn codex(&mut self, info: &ConnectionInfo, window: &Window, cx: &mut Context<Self>) -> Div {
         let p = Provider::Codex;
         let mut buttons = div().flex().flex_wrap().gap(theme::SP2);
-        if info.signing_in(p) {
-            buttons = buttons.child(self.act("cancel-codex", "Cancel", info.can_change, window, cx, |this, _, cx| {
-                this.send(Input::CancelSignIn, cx)
-            }));
-        } else if let Some(help) = info.start_help(p) {
-            buttons = buttons
-                .child(disabled("sign-in-codex", "Sign in with Codex CLI").description(help))
-                .child(disabled("check-codex", "Check connection").description(help));
+        if let Some(help) = info.codex_check_help() {
+            buttons = buttons.child(disabled("check-codex", "Check connection").description(help));
         } else {
-            buttons = buttons
-                .child(self.act(
-                    "sign-in-codex",
-                    "Sign in with Codex CLI",
-                    info.can_sign_in(p),
-                    window,
-                    cx,
-                    |this, _, cx| this.send(Input::SignIn(Provider::Codex), cx),
-                ))
-                .child(self.act("check-codex", "Check connection", info.can_check(p), window, cx, |this, _, cx| {
-                    this.send(Input::CheckCodex, cx)
-                }));
+            buttons = buttons.child(self.act(
+                "check-codex",
+                "Check connection",
+                info.can_check(p),
+                window,
+                cx,
+                |this, _, cx| this.send(Input::CheckCodex, cx),
+            ));
         }
         if info.can_disconnect(p) {
             buttons = buttons.child(self.act("disconnect-codex", "Disconnect", true, window, cx, |this, _, cx| {

@@ -9,10 +9,11 @@
 //! - A sign-in is one attempt: the ack names it, its `ended` counts only for it and only once.
 //!   Cancel, a folder switch and closing the window cancel it in its own namespace; anything that
 //!   arrives later is ignored. A successful sign-in is never a ready connection by itself.
-//! - Codex signs in with the installed CLI. The app keeps only a per-generation observation
-//!   ([`CodexAuth`]) from `_rf/codex/status` or a sign-in end; a check result counts only while
-//!   `(FolderRunId?, Generation, connection epoch)` is still the one it started with (r3 §3.3,
-//!   R2-L2: a missing folder is one value, and None↔Some is a mismatch).
+//! - Codex has no in-app sign-in (C1 r8): the user runs `codex login` in Terminal. The app keeps
+//!   only a per-generation observation ([`CodexAuth`]) from `_rf/codex/status`; a check result
+//!   counts only while `(FolderRunId?, Generation, connection epoch)` is still the one it started
+//!   with (r3 §3.3, R2-L2: a missing folder is one value, and None↔Some is a mismatch). Without a
+//!   folder there is no engine, so Check does not start (the view says so).
 //! - A capabilities version other than 2 or a deprecated `_rf/chatgpt/*` notification turns the
 //!   connection features off for this engine: no fallback, nothing opened (r3 §3.1, §5.3-9).
 
@@ -277,8 +278,10 @@ impl AppState {
         self.conn.outcome = None;
     }
 
+    /// Claude Code only. C1 r8: RF Code never runs the Codex CLI's login; a Codex sign-in is
+    /// refused here (no command, no task).
     pub(super) fn sign_in(&mut self, provider: Provider, out: &mut Vec<Command>) {
-        if !self.can_start_connection_work() || self.locked(provider) {
+        if provider == Provider::Codex || !self.can_start_connection_work() || self.locked(provider) {
             return;
         }
         if !self.conn.capabilities.of(provider.wire()).is_some_and(|c| c.can_login) {
@@ -373,13 +376,18 @@ impl AppState {
         }
     }
 
-    /// r3 §3.1/§5.3-9: an old protocol. The one handling: the provider work is cancelled, the
-    /// check results are dropped, and login, chat and Send stay off for this engine.
+    /// r3 §3.1/§5.3-9: an old protocol. The one handling: the sign-in is cancelled, the check
+    /// results are dropped, login, chat and Send stay off for this engine, and (G4C1R1-M8, the
+    /// first time) every turn and approval ends and the engine's child is stopped.
     pub(super) fn connection_incompatible(&mut self, out: &mut Vec<Command>) {
+        let first = !self.conn.incompatible;
         self.conn.incompatible = true;
         self.conn.capabilities = Capabilities::Incompatible;
         self.end_sign_in(out);
         self.end_connection_checks();
+        if first {
+            self.stop_incompatible_run(out);
+        }
     }
 
     fn failed(&mut self, action: ConnectionAction, result: &Result<ReplyBody, ReplyError>) {
@@ -489,7 +497,8 @@ impl AppState {
 
     /// `login/ended` of the current, not cancelled attempt, in its own namespace; late,
     /// duplicate, cancelled or foreign ones change nothing. A success refreshes the snapshot;
-    /// only the engine's status can make the connection ready.
+    /// only the engine's status can make the connection ready. Only Claude Code has attempts
+    /// (C1 r8), so a Codex end never matches and never changes [`CodexAuth`].
     pub(super) fn login_ended(
         &mut self,
         provider: Provider,
@@ -509,10 +518,6 @@ impl AppState {
             return;
         }
         self.conn.login = None;
-        if provider == Provider::Codex {
-            // The CLI signed in with ChatGPT (r3 §3.1); anything else is not known any more.
-            self.conn.codex = if ok { CodexAuth::SignedIn } else { CodexAuth::Unchecked };
-        }
         self.conn.outcome = Some(match (ok, code) {
             (true, _) => ConnectionOutcome::SignedIn(provider),
             (false, Some(code)) if code.ends_with("_login_cancelled") => ConnectionOutcome::SignInCancelled(provider),
