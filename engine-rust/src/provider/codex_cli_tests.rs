@@ -1003,6 +1003,7 @@ fn malformed_codesign_flags_are_refused() {
     for bad in [
         "Identifier=codex\nTeamIdentifier=2DC432GLL2\nCodeDirectory v=1 flags=0x10000GARBAGE\n",
         "Identifier=codex\nTeamIdentifier=2DC432GLL2\nCodeDirectory v=1 flags=0x10000 flags=0x0\n",
+        "Identifier=codex\nTeamIdentifier=2DC432GLL2\nCodeDirectory v=1 flags=0x10000(runtime) flags=0x0\n",
         "Identifier=codex\nTeamIdentifier=2DC432GLL2\nCodeDirectory v=1 flags=0x10000(runtime)junk\n",
         "Identifier=codex\nTeamIdentifier=2DC432GLL2\nCodeDirectory v=1 flags=0x10000(\n",
     ] {
