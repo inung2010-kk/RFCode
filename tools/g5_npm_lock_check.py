@@ -22,6 +22,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import sys
 import tempfile
 import time
@@ -31,6 +32,30 @@ import urllib.request
 AGE_SECONDS = 168 * 60 * 60
 SCRIPT_KEYS = ("preinstall", "install", "postinstall")
 REGISTRY = "https://registry.npmjs.org/"
+NPM_VALUE_OPTIONS = {
+    "--prefix",
+    "-C",
+    "--registry",
+    "--userconfig",
+    "--globalconfig",
+    "--cache",
+    "--workspace",
+    "-w",
+    "--include",
+    "--omit",
+    "--loglevel",
+    "--tag",
+    "--access",
+    "--otp",
+    "--before",
+    "--since",
+    "--depth",
+    "--scope",
+    "--script-shell",
+    "--install-strategy",
+    "--location",
+    "--prefer-dedupe",
+}
 
 
 def _load(path):
@@ -263,6 +288,35 @@ def _npmrc_values(path):
     return values
 
 
+def _npm_commands(text):
+    """Yield (command, (subcommand, tokens)) for each shell-separated npm call.
+
+    A shell connector starts a new command: `npm ci --ignore-scripts && npm
+    install` is two commands. A malformed quote yields a command with no tokens
+    so the caller fails closed instead of treating the raw text as evidence.
+    """
+    for segment in re.split(r"&&|\|\||;|\||\n", text):
+        match = re.search(r"(?:^|[\s;&|()])npm(?=\s|$)", segment)
+        if not match:
+            continue
+        command = segment[match.start() :].strip()
+        try:
+            tokens = shlex.split(command)
+        except ValueError:
+            yield command, None
+            continue
+        if not tokens or tokens[0] != "npm":
+            continue
+        index = 1
+        while index < len(tokens) and tokens[index].startswith("-"):
+            if tokens[index] in NPM_VALUE_OPTIONS and index + 1 < len(tokens):
+                index += 2
+            else:
+                index += 1
+        subcommand = tokens[index] if index < len(tokens) and not tokens[index].startswith("-") else None
+        yield command, (subcommand, tokens)
+
+
 def _install_evidence(repo_root):
     """Statically check CI, scripts and package.json for npm install commands.
 
@@ -271,26 +325,26 @@ def _install_evidence(repo_root):
     missing (the declaration and .npmrc remain the primary proof).
     """
     root = Path(repo_root)
-    command_re = re.compile(
-        r"\bnpm\b(?:\s+-{1,2}[\w-]+(?:[ =]\S+)?)*\s+"
-        r"(ci|clean-install|install|isntall|i|add|in)\b[^\n]*"
-    )
     evidence, forbidden = [], []
 
-    def record(path, line_number, command):
-        command = " ".join(command.split())
+    def record(path, line_number, command, parsed):
         item = {"path": path.relative_to(root).as_posix(), "line": line_number, "command": command}
-        subcommand = command_re.search(command)
-        if subcommand and subcommand.group(1) == "ci" and "--ignore-scripts" in command:
-            evidence.append(item)
-        else:
-            forbidden.append(item)
+        if parsed is not None:
+            subcommand, tokens = parsed
+            exact_ignore = "--ignore-scripts" in tokens
+            negated = any(
+                token.startswith("--ignore-scripts=") or token == "--no-ignore-scripts" for token in tokens
+            )
+            if subcommand == "ci" and exact_ignore and not negated:
+                evidence.append(item)
+                return
+        forbidden.append(item)
 
     def scan_text(path, text):
         for line_number, raw in enumerate(text.splitlines(), 1):
             line = raw.split("#", 1)[0]
-            for match in command_re.finditer(line):
-                record(path, line_number, match.group(0))
+            for command, parsed in _npm_commands(line):
+                record(path, line_number, command, parsed)
 
     candidates = set()
     for pattern in (".github/**/*.yml", ".github/**/*.yaml", "script/*.sh", "scripts/*.sh", "tools/*.sh", "Makefile"):
@@ -317,8 +371,8 @@ def _install_evidence(repo_root):
             if isinstance(scripts, dict):
                 for command in scripts.values():
                     if isinstance(command, str):
-                        for match in command_re.finditer(command):
-                            record(path, 0, match.group(0))
+                        for parsed_command, parsed in _npm_commands(command):
+                            record(path, 0, parsed_command, parsed)
         else:
             scan_text(path, text)
     if forbidden:
@@ -786,6 +840,19 @@ def self_test():
         )
         result, rc = run(fs_lock, None, cache, False, now, True, {}, lifecycle_policy=policy, repo_root=root, install_command="npm ci --ignore-scripts")
         expect(rc == 0 and result["installEvidence"]["status"] == "PASS", "package.json matching evidence is recorded")
+
+        # Token-level judgment: a false value, a second command, or an echoed flag is not proof.
+        for label, command in (
+            ("ignore-scripts=false is not evidence", "npm ci --ignore-scripts=false"),
+            ("a second npm install still fails", "npm ci --ignore-scripts && npm install"),
+            ("an echoed --ignore-scripts is not evidence", "npm ci && echo --ignore-scripts"),
+            ("a semicolon-separated npm install still fails", "npm ci --ignore-scripts; npm install"),
+        ):
+            (workflow / "ci.yml").write_text("run: " + command + "\n", encoding="utf-8")
+            expect(
+                run(fs_lock, None, cache, False, now, True, {}, lifecycle_policy=policy, repo_root=root, install_command="npm ci --ignore-scripts")[1] == 1,
+                label,
+            )
 
     return {"checks": len(checks), "passed": len(checks), "self_test": "PASS"}
 

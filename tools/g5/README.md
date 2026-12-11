@@ -154,3 +154,17 @@ versions, integrity changes, or missing proof fail. `--install-command` is a
 declaration; the gate never runs npm. Static CI/script evidence is recorded in
 `installEvidence`, and `--require-install-evidence` turns a missing matching
 line into INCOMPLETE (exit 2) for release use.
+
+### Known undetected formats
+
+- String literals in `.mts`, `.cts`, `.vue`, `.svelte`, `.txt` and other files
+  outside `TEXT_LITERAL_SUFFIXES` are not extracted as separate items.
+- An original split into fragments shorter than 128 UTF-8 bytes per literal is
+  not matched by literal-level exact or fingerprint checks. Whole-file
+  fingerprints still apply.
+- Base64 that is decoded by application code without a `data:` prefix, such as
+  `atob(...)`, is not decoded. Only `data:` URLs and inline source maps are
+  decoded.
+- These are deliberate escape formats, documented alongside the residual risk
+  of a malicious public-repository writer and rewrites outside the fingerprint
+  threshold.

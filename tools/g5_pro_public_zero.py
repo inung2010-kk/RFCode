@@ -566,17 +566,22 @@ def _nested_payloads(rel, data):
     total = 0
     limit_hit = False
 
-    def add(label, value):
+    def add(label, value, charge=True):
         nonlocal total, limit_hit
         if limit_hit:
             return
         if len(value) < 128:
             return
-        if len(payloads) >= NESTED_PAYLOAD_LIMIT or total + len(value) > EMBEDDED_BYTES_LIMIT:
+        if (
+            len(value) > EMBEDDED_BYTES_LIMIT
+            or len(payloads) >= NESTED_PAYLOAD_LIMIT
+            or (charge and total + len(value) > EMBEDDED_BYTES_LIMIT)
+        ):
             limit_hit = True
             return
         payloads.append((label, value))
-        total += len(value)
+        if charge:
+            total += len(value)
 
     source_spans = []
     for index, match in enumerate(SOURCE_MAP_RE.finditer(text)):
@@ -615,7 +620,7 @@ def _nested_payloads(rel, data):
         # is tokenized as code instead of one giant string token. Literal-level scanning stays
         # below for exact matches and a separate finding path.
         unescaped = _js_unescape(text).replace('"', "").replace("'", "").replace("`", "")
-        add(rel + "::unescaped-whole", unescaped.encode("utf-8", "replace"))
+        add(rel + "::unescaped-whole", unescaped.encode("utf-8", "replace"), charge=False)
         for index, raw in enumerate(_js_string_literals(text)):
             value = _js_unescape(raw)
             add(rel + "::string[%d]" % index, value.encode("utf-8", "replace"))
@@ -1243,6 +1248,16 @@ def self_test():
             "the 65th embedded string cannot be silently skipped",
             any(f["kind"] == "embedded_limit" for f in limit_scan["findings"]),
             "silently truncate embedded strings",
+        )
+        big_tree = root / "big-string-tree"
+        big_tree.mkdir()
+        (big_tree / "big.js").write_text('const x = "' + "a" * 2_300_000 + '";\n', encoding="utf-8")
+        big_scan = scan_tree(big_tree, load)
+        check(
+            23,
+            "a 2.3MB single literal does not double-charge the 4MiB budget",
+            not big_scan["findings"],
+            "charge the whole-file payload twice",
         )
 
         # 9 certificate binding.

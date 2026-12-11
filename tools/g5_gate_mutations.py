@@ -155,8 +155,14 @@ MUTATIONS = [
     (
         "whole-file unescape payload removed",
         HERE / "g5_pro_public_zero.py",
-        '''        add(rel + "::unescaped-whole", unescaped.encode("utf-8", "replace"))''',
+        '''        add(rel + "::unescaped-whole", unescaped.encode("utf-8", "replace"), charge=False)''',
         '''        pass''',
+    ),
+    (
+        "whole-file payload charged against the 4MiB budget",
+        HERE / "g5_pro_public_zero.py",
+        '''        add(rel + "::unescaped-whole", unescaped.encode("utf-8", "replace"), charge=False)''',
+        '''        add(rel + "::unescaped-whole", unescaped.encode("utf-8", "replace"))''',
     ),
     (
         "sourceMappingURL/data literal skip restored",
@@ -169,13 +175,20 @@ MUTATIONS = [
             value = _js_unescape(raw)''',
     ),
     (
-        "install evidence regex narrowed",
+        "install evidence substring check restored",
         HERE / "g5_npm_lock_check.py",
-        '''    command_re = re.compile(
-        r"\\bnpm\\b(?:\\s+-{1,2}[\\w-]+(?:[ =]\\S+)?)*\\s+"
-        r"(ci|clean-install|install|isntall|i|add|in)\\b[^\\n]*"
-    )''',
-        '''    command_re = re.compile(r"\\bnpm\\s+(?:ci|install|i)\\b[^\\n]*")''',
+        '''            exact_ignore = "--ignore-scripts" in tokens
+            negated = any(
+                token.startswith("--ignore-scripts=") or token == "--no-ignore-scripts" for token in tokens
+            )''',
+        '''            exact_ignore = "--ignore-scripts" in command
+            negated = False''',
+    ),
+    (
+        "shell connector split removed",
+        HERE / "g5_npm_lock_check.py",
+        '''    for segment in re.split(r"&&|\\|\\||;|\\||\\n", text):''',
+        '''    for segment in [text]:''',
     ),
     (
         "npmrc colon delimiter restored",
