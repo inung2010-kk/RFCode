@@ -46,6 +46,10 @@ describe("UI source policy", () => {
     expect(S.notExecuted).toBe("The action did not run.");
     expect(S.retrySendsOriginal)
       .toBe("Send retries the original message. You can edit it once RF Code knows the result.");
+    // Contract v3.1 channel states; [new], PIXEL review pending.
+    expect([S.displayCatchingUp, S.displayOutOfDate, S.refreshDisplay, S.recoverTitle, S.recoverHint]).toEqual([
+      "Updates are delayed. RF Code is catching up.", "The display may be out of date.", "Refresh display",
+      "This window needs to be recovered.", "Choose Recover display in the menu bar."]);
   });
   it("vite config keeps source maps off and one public @rf/pro alias", () => {
     const config = readFileSync(join(root, "vite.config.ts"), "utf8");

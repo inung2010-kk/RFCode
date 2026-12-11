@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { FakeClock, FakeTransport, envelope, flush, snapshot } from "@/test/fakes";
+import { FakeClock, FakeTransport, channelMsg, control, controlOk, tokenFor, flush, snapshot } from "@/test/fakes";
 import { ACK_BATCH, BridgeClient } from "./client";
 import { Commands } from "./commands";
 import type { Settled, Snapshot } from "./dto";
@@ -10,7 +10,7 @@ async function attached(snap: Snapshot = snapshot(), epoch = "1") {
   const client = new BridgeClient(transport, clock);
   const commands = new Commands(client);
   client.attach();
-  transport.attaches[0]!.reply.resolve(envelope(epoch, "0", { type: "snapshot", snapshot: snap }));
+  transport.attaches[0]!.reply.resolve(controlOk(epoch, "0", { type: "snapshot", snapshot: snap }));
   await flush();
   return { transport, clock, client, commands, channel: transport.attaches[0]! };
 }
@@ -51,10 +51,10 @@ describe("clientActionId allocator", () => {
   it("never goes below the Rust hint and resets on a new namespace", async () => {
     const { transport, commands, channel } = await attached(snapshot({ nextActionNumber: "5" }));
     commands.createConversation();
-    channel.send(envelope("1", "1", { type: "snapshot", snapshot: snapshot({ nextActionNumber: "3" }) }));
+    channel.send(channelMsg("1", "1", { type: "snapshot", snapshot: snapshot({ nextActionNumber: "3" }) }));
     commands.selectConversation("c1");
     expect(transport.last("rf_conversation_select").request.context.clientActionId).toBe("ns.6");
-    channel.send(envelope("1", "2", { type: "snapshot",
+    channel.send(channelMsg("1", "2", { type: "snapshot",
       snapshot: snapshot({ replayNamespace: "nx", nextActionNumber: "2" }) }));
     commands.deleteConversation("c1");
     expect(transport.last("rf_conversation_delete").request.context.clientActionId).toBe("nx.2");
@@ -82,7 +82,7 @@ describe("frozen retry", () => {
     expect(client.getState().controls["prompt.submit.c1"]).toEqual({ status: "timeout" });
     // The view moves to epoch 2 and revision 8 before the user clicks again.
     client.attach();
-    transport.attaches[1]!.reply.resolve(envelope("2", "0", { type: "snapshot", snapshot: snapshot({ revision: "8" }) }));
+    transport.attaches[1]!.reply.resolve(controlOk("2", "0", { type: "snapshot", snapshot: snapshot({ revision: "8" }) }));
     await flush();
     expect(commands.submitPrompt("hello")).toBe(true);
     const [first, second] = transport.commands("rf_prompt_submit");
@@ -107,11 +107,11 @@ describe("frozen retry", () => {
     transport.last("rf_prompt_submit").reply.resolve({ accepted: false, code: "staleTarget" });
     await flush();
     expect(client.getState().controls["prompt.submit.c1"]).toEqual({ status: "unknown" });
-    transport.attaches[1]!.reply.resolve(envelope("2", "0", { type: "snapshot", snapshot: snapshot() }));
+    transport.last("rf_ui_resync").reply.resolve(controlOk("1", "1", { type: "snapshot", snapshot: snapshot() }));
     await flush();
     expect(commands.submitPrompt("other")).toBe(false);
     expect(commands.frozenPrompt("c1")).toBe("hello");
-    transport.attaches[1]!.send(envelope("2", "1", { type: "snapshot",
+    channel.send(channelMsg("1", "2", { type: "snapshot",
       snapshot: snapshot({ rejectedActions: [{ clientActionId: "ns.1", notExecuted: true }] }) }));
     expect(commands.frozenPrompt("c1")).toBeNull();
     expect(commands.submitPrompt("other")).toBe(true);
@@ -132,10 +132,10 @@ describe("frozen retry", () => {
     commands.submitPrompt("hello");
     clock.advance(5000);
     await flush();
-    channel.send(envelope("1", "1", { type: "snapshot", snapshot: onlyC2() }));
+    channel.send(channelMsg("1", "1", { type: "snapshot", snapshot: onlyC2() }));
     // One snapshot without c1 is not enough (GUARD m1-check L-1); the second in a row lets go.
     expect(commands.frozenPrompt("c1")).toBe("hello");
-    channel.send(envelope("1", "2", { type: "snapshot", snapshot: onlyC2() }));
+    channel.send(channelMsg("1", "2", { type: "snapshot", snapshot: onlyC2() }));
     for (let i = 0; i < 3; i++) { clock.advance(60000); await flush(); }
     expect(commands.frozenPrompt("c1")).toBeNull();
     expect(commands.frozenPrompt("c2")).toBeNull();
@@ -150,9 +150,9 @@ describe("frozen retry", () => {
   it("6-1: a prompt still in flight when its conversation vanishes becomes unknown, not pending", async () => {
     const { transport, commands, client, channel } = await attached(two());
     commands.submitPrompt("hello");
-    channel.send(envelope("1", "1", { type: "snapshot", snapshot: onlyC2() }));
+    channel.send(channelMsg("1", "1", { type: "snapshot", snapshot: onlyC2() }));
     expect(client.getState().controls["prompt.submit.c1"]).toEqual({ status: "pending" });
-    channel.send(envelope("1", "2", { type: "snapshot", snapshot: onlyC2() }));
+    channel.send(channelMsg("1", "2", { type: "snapshot", snapshot: onlyC2() }));
     expect(client.getState().controls["prompt.submit.c1"]).toEqual({ status: "unknown" });
     transport.last("rf_prompt_submit").reply.resolve({ accepted: true, opId: "o1" });
     await flush();
@@ -163,13 +163,13 @@ describe("frozen retry", () => {
     commands.submitPrompt("hello");
     clock.advance(5000);
     await flush();
-    channel.send(envelope("1", "1", { type: "snapshot", snapshot: onlyC2() }));
-    channel.send(envelope("1", "2", { type: "snapshot", snapshot: two() }));
+    channel.send(channelMsg("1", "1", { type: "snapshot", snapshot: onlyC2() }));
+    channel.send(channelMsg("1", "2", { type: "snapshot", snapshot: two() }));
     expect(commands.frozenPrompt("c1")).toBe("hello");
     expect(commands.submitPrompt("different")).toBe(false);
     // Missing again later, but not twice in a row: still frozen.
-    channel.send(envelope("1", "3", { type: "snapshot", snapshot: onlyC2() }));
-    channel.send(envelope("1", "4", { type: "snapshot", snapshot: two() }));
+    channel.send(channelMsg("1", "3", { type: "snapshot", snapshot: onlyC2() }));
+    channel.send(channelMsg("1", "4", { type: "snapshot", snapshot: two() }));
     expect(commands.frozenPrompt("c1")).toBe("hello");
     expect(commands.submitPrompt("hello")).toBe(true);
     expect(new Set(transport.commands("rf_prompt_submit").map(c => c.request.context.clientActionId)))
@@ -180,9 +180,9 @@ describe("frozen retry", () => {
     commands.submitPrompt("hello");
     clock.advance(5000);
     await flush();
-    channel.send(envelope("1", "1", { type: "snapshot", snapshot: onlyC2() }));
+    channel.send(channelMsg("1", "1", { type: "snapshot", snapshot: onlyC2() }));
     client.attach();
-    transport.attaches[1]!.reply.resolve(envelope("2", "0", { type: "snapshot", snapshot: onlyC2() }));
+    transport.attaches[1]!.reply.resolve(controlOk("2", "0", { type: "snapshot", snapshot: onlyC2() }));
     await flush();
     expect(commands.frozenPrompt("c1")).toBeNull();
     expect(client.getState().controls["prompt.submit.c1"]).toEqual({ status: "timeout" });
@@ -190,11 +190,11 @@ describe("frozen retry", () => {
   it("m1-check L-1: a new prompt never inherits an earlier record's first miss", async () => {
     const { transport, commands, channel } = await attached(two());
     commands.submitPrompt("hello");
-    channel.send(envelope("1", "1", { type: "snapshot", snapshot: snapshot({ conversations: [two().conversations[1]!] }) }));
+    channel.send(channelMsg("1", "1", { type: "snapshot", snapshot: snapshot({ conversations: [two().conversations[1]!] }) }));
     transport.last("rf_prompt_submit").reply.resolve({ accepted: false, code: "busy" });
     await flush();
     expect(commands.submitPrompt("again")).toBe(true);
-    channel.send(envelope("1", "2", { type: "snapshot", snapshot: snapshot({ conversations: [two().conversations[1]!] }) }));
+    channel.send(channelMsg("1", "2", { type: "snapshot", snapshot: snapshot({ conversations: [two().conversations[1]!] }) }));
     expect(commands.frozenPrompt("c1")).toBe("again");
   });
   it("6-1: a prompt whose conversation is still listed stays frozen", async () => {
@@ -202,7 +202,7 @@ describe("frozen retry", () => {
     commands.submitPrompt("hello");
     clock.advance(5000);
     await flush();
-    channel.send(envelope("1", "1", { type: "snapshot", snapshot: two({ activeConversationHandle: "c2" }) }));
+    channel.send(channelMsg("1", "1", { type: "snapshot", snapshot: two({ activeConversationHandle: "c2" }) }));
     expect(commands.frozenPrompt("c1")).toBe("hello");
   });
   it("6-2/Q2: while A is frozen (even with Send off), B sends; A retries only its original", async () => {
@@ -210,13 +210,13 @@ describe("frozen retry", () => {
     commands.submitPrompt("hello");
     clock.advance(5000);
     await flush();
-    channel.send(envelope("1", "1", { type: "snapshot", snapshot: two({ sendEnabled: false }) }));
+    channel.send(channelMsg("1", "1", { type: "snapshot", snapshot: two({ sendEnabled: false }) }));
     expect(commands.submitPrompt("hello")).toBe(false);
-    channel.send(envelope("1", "2", { type: "snapshot", snapshot: two({ activeConversationHandle: "c2" }) }));
+    channel.send(channelMsg("1", "2", { type: "snapshot", snapshot: two({ activeConversationHandle: "c2" }) }));
     expect(commands.frozenPrompt("c2")).toBeNull();
     expect(commands.submitPrompt("for B")).toBe(true);
     expect(transport.last("rf_prompt_submit").request.context.targetHandle).toBe("c2");
-    channel.send(envelope("1", "3", { type: "snapshot", snapshot: two() }));
+    channel.send(channelMsg("1", "3", { type: "snapshot", snapshot: two() }));
     expect(commands.submitPrompt("edited")).toBe(false);
     expect(commands.submitPrompt("hello")).toBe(true);
     const sends = transport.commands("rf_prompt_submit");
@@ -226,13 +226,13 @@ describe("frozen retry", () => {
   it("6-3: A and B both time out; each retries only its own original with its own id", async () => {
     const { transport, commands, clock, channel } = await attached(two());
     commands.submitPrompt("for A");
-    channel.send(envelope("1", "1", { type: "snapshot", snapshot: two({ activeConversationHandle: "c2" }) }));
+    channel.send(channelMsg("1", "1", { type: "snapshot", snapshot: two({ activeConversationHandle: "c2" }) }));
     commands.submitPrompt("for B");
     clock.advance(5000);
     await flush();
     expect(commands.submitPrompt("for A")).toBe(false);
     expect(commands.submitPrompt("for B")).toBe(true);
-    channel.send(envelope("1", "2", { type: "snapshot", snapshot: two() }));
+    channel.send(channelMsg("1", "2", { type: "snapshot", snapshot: two() }));
     expect(commands.submitPrompt("for B")).toBe(false);
     expect(commands.submitPrompt("for A")).toBe(true);
     const sends = transport.commands("rf_prompt_submit");
@@ -284,7 +284,7 @@ describe("safety commands", () => {
     const stopId = transport.last("rf_turn_stop").request.context.clientActionId;
     expect(transport.last("rf_conversation_create").request.context.clientActionId).toBe("ns.1");
     expect(stopId).toBe("ns.safety.1");
-    channel.send(envelope("1", "1", { type: "snapshot", snapshot: snapshot({
+    channel.send(channelMsg("1", "1", { type: "snapshot", snapshot: snapshot({
       operations: [{ opId: "o5", kind: "turnStop", phase: "queued", clientActionIds: [stopId], terminal: null }],
     }) }));
     expect(client.getState().controls["conversation.create"]).toEqual({ status: "timeout" });
@@ -311,8 +311,10 @@ describe("ADR r2.3 L-1: not executed needs evidence", () => {
     transport.last("rf_conversation_create").reply.resolve({ accepted: false, code: "staleTarget" });
     await flush();
     expect(client.getState().controls["conversation.create"]).toEqual({ status: "unknown" });
-    expect(transport.attaches).toHaveLength(2);
-    transport.attaches[1]!.reply.resolve(envelope("2", "0", { type: "snapshot",
+    // v3.1 M1: one bounded rf_ui_resync for the same generation, never a new attach.
+    expect(transport.attaches).toHaveLength(1);
+    expect(transport.commands("rf_ui_resync").map(c => c.request)).toEqual([{ viewEpoch: "1", attachGeneration: "1" }]);
+    transport.last("rf_ui_resync").reply.resolve(controlOk("1", "1", { type: "snapshot",
       snapshot: snapshot({ rejectedActions: [{ clientActionId: "ns.1", notExecuted: true }] }) }));
     await flush();
     expect(client.getState().controls["conversation.create"]).toEqual({ status: "notExecuted", code: null });
@@ -322,7 +324,7 @@ describe("ADR r2.3 L-1: not executed needs evidence", () => {
     commands.createConversation();
     transport.last("rf_conversation_create").reply.resolve({ accepted: false, code: "staleTarget" });
     await flush();
-    transport.attaches[1]!.reply.resolve(envelope("2", "0", { type: "snapshot", snapshot: snapshot() }));
+    transport.last("rf_ui_resync").reply.resolve(controlOk("1", "1", { type: "snapshot", snapshot: snapshot() }));
     await flush();
     expect(client.getState().controls["conversation.create"]).toEqual({ status: "unknown" });
     commands.createConversation();
@@ -334,7 +336,7 @@ describe("ADR r2.3 L-1: not executed needs evidence", () => {
     commands.createConversation();
     transport.last("rf_conversation_create").reply.resolve({ accepted: false, code: "staleView" });
     await flush();
-    transport.attaches[1]!.reply.resolve(envelope("2", "0", { type: "snapshot", snapshot: snapshot({
+    transport.last("rf_ui_resync").reply.resolve(controlOk("1", "1", { type: "snapshot", snapshot: snapshot({
       operations: [{ opId: "o9", kind: "conversationSave", phase: "queued", clientActionIds: ["ns.1"], terminal: null }],
     }) }));
     await flush();
@@ -345,7 +347,7 @@ describe("ADR r2.3 L-1: not executed needs evidence", () => {
     commands.createConversation();
     clock.advance(5000);
     await flush();
-    channel.send(envelope("1", "1", { type: "snapshot",
+    channel.send(channelMsg("1", "1", { type: "snapshot",
       snapshot: snapshot({ rejectedActions: [{ clientActionId: "ns.1", notExecuted: true }] }) }));
     expect(client.getState().controls["conversation.create"]).toEqual({ status: "notExecuted", code: null });
     expect(transport.attaches).toHaveLength(1);
@@ -353,46 +355,70 @@ describe("ADR r2.3 L-1: not executed needs evidence", () => {
 });
 
 describe("ordered channel", () => {
-  it("applies sequence n+1 and resyncs on a gap", async () => {
+  it("applies sequence n+1; a gap in increments sends one rf_ui_resync", async () => {
     const { transport, client, channel } = await attached();
-    channel.send(envelope("1", "1", { type: "snapshot", snapshot: snapshot({ revision: "8" }) }));
+    channel.send(channelMsg("1", "1", { type: "snapshot", snapshot: snapshot({ revision: "8" }) }));
     expect(client.getState().snapshot?.revision).toBe("8");
-    channel.send(envelope("1", "3", { type: "snapshot", snapshot: snapshot({ revision: "9" }) }));
-    expect(client.getState().snapshot?.revision).toBe("8");
-    expect(transport.attaches).toHaveLength(2);
+    channel.send(channelMsg("1", "3", { type: "operationSettled", ...settled("o1") }));
+    expect(client.getState().display).toBe("recovering");
+    expect(transport.commands("rf_ui_resync")).toHaveLength(1);
+    expect(transport.attaches).toHaveLength(1);
+    transport.last("rf_ui_resync").reply.resolve(controlOk("1", "3", { type: "snapshot", snapshot: snapshot({ revision: "9" }) }));
+    await flush();
+    expect(client.getState().snapshot?.revision).toBe("9");
+    expect(client.getState().display).toBe("current");
+  });
+  it("a pushed snapshot is authoritative across a gap and needs no control call", async () => {
+    const { transport, client, channel } = await attached();
+    channel.send(channelMsg("1", "4", { type: "snapshot", snapshot: snapshot({ revision: "9" }) }));
+    expect(client.getState().snapshot?.revision).toBe("9");
+    expect(transport.commands("rf_ui_resync")).toHaveLength(0);
   });
   it("ignores an older epoch and a replayed sequence", async () => {
     const { transport, client, channel } = await attached(snapshot(), "5");
-    channel.send(envelope("4", "1", { type: "snapshot", snapshot: snapshot({ revision: "99" }) }));
-    channel.send(envelope("5", "0", { type: "snapshot", snapshot: snapshot({ revision: "98" }) }));
+    channel.send(channelMsg("4", "1", { type: "snapshot", snapshot: snapshot({ revision: "99" }) }));
+    channel.send(channelMsg("5", "0", { type: "snapshot", snapshot: snapshot({ revision: "98" }) }));
     expect(client.getState().snapshot?.revision).toBe("7");
     expect(transport.attaches).toHaveLength(1);
+    expect(transport.commands("rf_ui_resync")).toHaveLength(0);
   });
-  it("resyncs on a newer epoch and on undecodable data", async () => {
-    const { transport, channel } = await attached();
-    channel.send(envelope("2", "1", { type: "snapshot", snapshot: snapshot() }));
+  it("re-attaches once on a newer epoch, and resyncs once on undecodable data", async () => {
+    const { transport, channel, client } = await attached();
+    channel.send(channelMsg("2", "1", { type: "snapshot", snapshot: snapshot() }));
     expect(transport.attaches).toHaveLength(2);
-    transport.attaches[1]!.reply.resolve(envelope("2", "0", { type: "snapshot", snapshot: snapshot() }));
+    transport.attaches[1]!.reply.resolve(controlOk("2", "0", { type: "snapshot", snapshot: snapshot() }));
     await flush();
+    // The episode ends with a pushed snapshot; then one automatic resync is available again.
+    transport.attaches[1]!.send(channelMsg("2", "1", { type: "snapshot", snapshot: snapshot() }));
     transport.attaches[1]!.send({ bad: true });
-    expect(transport.attaches).toHaveLength(3);
+    expect(transport.commands("rf_ui_resync").map(c => c.request)).toEqual([{ viewEpoch: "2", attachGeneration: "2" }]);
+    expect(transport.attaches).toHaveLength(2);
+    void client;
   });
-  it("coalesces domain events into one in-flight resync plus one follow-up", async () => {
-    const { transport, channel } = await attached();
-    channel.send(envelope("1", "1", { type: "messageDelta" }));
-    channel.send(envelope("1", "2", { type: "itemChanged" }));
-    expect(transport.attaches).toHaveLength(2);
-    transport.attaches[1]!.send(envelope("2", "1", { type: "turnEnded" }));
-    transport.attaches[1]!.reply.resolve(envelope("2", "0", { type: "snapshot", snapshot: snapshot() }));
+  it("domain events send nothing; resyncRequired sends one resync, never a loop", async () => {
+    const { transport, channel, client, clock } = await attached();
+    channel.send(channelMsg("1", "1", { type: "messageDelta" }));
+    channel.send(channelMsg("1", "2", { type: "itemChanged" }));
+    expect(transport.attaches).toHaveLength(1);
+    expect(transport.commands("rf_ui_resync")).toHaveLength(0);
+    channel.send(channelMsg("1", "3", { type: "resyncRequired" }));
+    channel.send(channelMsg("1", "4", { type: "resyncRequired" }));
+    expect(transport.commands("rf_ui_resync")).toHaveLength(1);
+    clock.advance(5000);
     await flush();
-    expect(transport.attaches).toHaveLength(2);
+    expect(client.getState().display).toBe("stale");
+    channel.send(channelMsg("1", "5", { type: "resyncRequired" }));
+    clock.advance(60000);
+    await flush();
+    expect(transport.commands("rf_ui_resync")).toHaveLength(1);
+    expect(transport.attaches).toHaveLength(1);
   });
   it("drops messages from an old channel after re-attach", async () => {
     const { transport, client, channel } = await attached();
     client.attach();
-    transport.attaches[1]!.reply.resolve(envelope("2", "0", { type: "snapshot", snapshot: snapshot() }));
+    transport.attaches[1]!.reply.resolve(controlOk("2", "0", { type: "snapshot", snapshot: snapshot() }));
     await flush();
-    channel.send(envelope("2", "1", { type: "snapshot", snapshot: snapshot({ revision: "50" }) }));
+    channel.send(channelMsg("2", "1", { type: "snapshot", snapshot: snapshot({ revision: "50" }) }));
     expect(client.getState().snapshot?.revision).toBe("7");
   });
 });
@@ -401,10 +427,10 @@ describe("auto-ack", () => {
   it("acks a settled operation once, right after applying it", async () => {
     const { transport, client, channel } = await attached(snapshot({ operations: [
       { opId: "o1", kind: "conversationSave", phase: "queued", clientActionIds: ["ns.1"], terminal: null }] }));
-    channel.send(envelope("1", "1", { type: "operationSettled", ...settled("o1") }));
+    channel.send(channelMsg("1", "1", { type: "operationSettled", ...settled("o1") }));
     expect(client.getState().snapshot?.operations[0]?.terminal?.opId).toBe("o1");
     await flush();
-    channel.send(envelope("1", "2", { type: "snapshot", snapshot: snapshot({ operations: [
+    channel.send(channelMsg("1", "2", { type: "snapshot", snapshot: snapshot({ operations: [
       { opId: "o1", kind: "conversationSave", phase: "settled", clientActionIds: ["ns.1"], terminal: settled("o1") }] }) }));
     await flush();
     const acks = transport.commands("rf_operation_ack");
@@ -426,11 +452,11 @@ describe("auto-ack", () => {
     await flush();
     clock.advance(5000);
     await flush();
-    channel.send(envelope("1", "1", { type: "snapshot", snapshot: snap }));
+    channel.send(channelMsg("1", "1", { type: "snapshot", snapshot: snap }));
     await flush();
     expect(transport.commands("rf_operation_ack")).toHaveLength(1);
     client.attach();
-    transport.attaches[1]!.reply.resolve(envelope("2", "0", { type: "snapshot", snapshot: snap }));
+    transport.attaches[1]!.reply.resolve(controlOk("2", "0", { type: "snapshot", snapshot: snap }));
     await flush();
     expect(transport.commands("rf_operation_ack")).toHaveLength(2);
     expect(transport.last("rf_operation_ack").request.viewEpoch).toBe("2");
@@ -440,7 +466,7 @@ describe("auto-ack", () => {
     commands.chooseProject();
     transport.last("rf_project_choose").reply.resolve({ accepted: true, opId: "o3" });
     await flush();
-    channel.send(envelope("1", "1", { type: "operationSettled", ...settled("o3") }));
+    channel.send(channelMsg("1", "1", { type: "operationSettled", ...settled("o3") }));
     expect(client.getState().controls["project.choose"]).toEqual({ status: "idle" });
   });
 });
@@ -491,5 +517,230 @@ describe("command shapes", () => {
     expect(transport.commands("rf_conversation_rename")).toHaveLength(0);
     commands.renameConversation("c1", "😀".repeat(120));
     expect(transport.commands("rf_conversation_rename")).toHaveLength(1);
+  });
+});
+
+const snapEvent = (over: Partial<Snapshot> = {}) => ({ type: "snapshot", snapshot: snapshot(over) });
+
+describe("contract v3.1 H1 / v3.2 M1: channel receipts", () => {
+  it("acks each channel message with its own {seq, receiptToken} after applying it", async () => {
+    const { transport, client, channel } = await attached();
+    channel.send(channelMsg("1", "1", snapEvent({ revision: "8" })));
+    channel.send(channelMsg("1", "2", { type: "messageDelta" }));
+    expect(client.getState().snapshot?.revision).toBe("8");
+    await flush();
+    expect(transport.commands("rf_channel_ack").map(c => c.request)).toEqual([{ viewEpoch: "1", attachGeneration: "1",
+      receipts: [{ seq: "1", receiptToken: tokenFor("1", "1") }, { seq: "2", receiptToken: tokenFor("1", "2") }] }]);
+  });
+  it("the attach reply (an invoke Envelope) is never acked", async () => {
+    const { transport } = await attached();
+    await flush();
+    expect(transport.commands("rf_channel_ack")).toHaveLength(0);
+  });
+  it("a message that arrives before the attach reply is applied, then acked, after it", async () => {
+    const transport = new FakeTransport();
+    const client = new BridgeClient(transport, new FakeClock());
+    client.attach();
+    transport.attaches[0]!.send(channelMsg("1", "1", snapEvent({ revision: "8" })));
+    await flush();
+    expect(transport.commands("rf_channel_ack")).toHaveLength(0);
+    expect(client.getState().snapshot).toBeNull();
+    transport.attaches[0]!.reply.resolve(controlOk("1", "0", snapEvent()));
+    await flush();
+    expect(client.getState().snapshot?.revision).toBe("8");
+    expect(transport.last("rf_channel_ack").request.receipts).toEqual([{ seq: "1", receiptToken: tokenFor("1", "1") }]);
+  });
+  it("a message older than the applied snapshot is consumed (acked) but not applied", async () => {
+    const { transport, client } = await attached(snapshot(), "1");
+    const resync = () => transport.last("rf_ui_resync");
+    client.refreshDisplay();
+    resync().reply.resolve(controlOk("1", "5", snapEvent({ revision: "20" })));
+    await flush();
+    transport.attaches[0]!.send(channelMsg("1", "4", snapEvent({ revision: "19" })));
+    expect(client.getState().snapshot?.revision).toBe("20");
+    await flush();
+    expect(transport.last("rf_channel_ack").request.receipts).toEqual([{ seq: "4", receiptToken: tokenFor("1", "4") }]);
+  });
+  it("an older generation's message is neither applied nor acked", async () => {
+    const { transport, client, channel } = await attached(snapshot(), "5");
+    channel.send(channelMsg("4", "9", snapEvent({ revision: "99" })));
+    await flush();
+    expect(client.getState().snapshot?.revision).toBe("7");
+    expect(transport.commands("rf_channel_ack")).toHaveLength(0);
+  });
+  it("never puts a receiptToken into view state", async () => {
+    const { client, channel } = await attached();
+    channel.send(channelMsg("1", "1", snapEvent({ revision: "8" })));
+    channel.send(channelMsg("1", "2", { type: "operationSettled", ...settled("o1") }));
+    await flush();
+    const json = JSON.stringify(client.getState(), (_k, v) => typeof v === "bigint" ? String(v) : v);
+    expect(json).not.toContain(tokenFor("1", "1"));
+    expect(json).not.toContain(tokenFor("1", "2"));
+  });
+  it("one batch in flight; an unknown batch is not resent, new proofs go alone, one resync", async () => {
+    const { transport, client, channel, clock } = await attached();
+    channel.send(channelMsg("1", "1", { type: "messageDelta" }));
+    await flush();
+    channel.send(channelMsg("1", "2", { type: "messageDelta" }));
+    await flush();
+    expect(transport.commands("rf_channel_ack")).toHaveLength(1);
+    clock.advance(5000);
+    await flush();
+    const acks = transport.commands("rf_channel_ack");
+    expect(acks.map(a => a.request.receipts.map((r: { seq: string }) => r.seq))).toEqual([["1"], ["2"]]);
+    expect(transport.commands("rf_ui_resync")).toHaveLength(1);
+    expect(client.getState().display).toBe("recovering");
+  });
+  it("after a re-attach the old generation's proofs are dropped and its replies ignored", async () => {
+    const { transport, client, channel } = await attached();
+    channel.send(channelMsg("1", "1", { type: "messageDelta" }));
+    await flush();
+    channel.send(channelMsg("1", "2", { type: "messageDelta" }));
+    client.attach();
+    transport.attaches[1]!.reply.resolve(controlOk("2", "0", snapEvent()));
+    await flush();
+    transport.commands("rf_channel_ack")[0]!.reply.resolve({ acknowledged: false, code: "staleView" });
+    await flush();
+    expect(transport.commands("rf_ui_resync")).toHaveLength(0);
+    channel.send(channelMsg("1", "3", { type: "messageDelta" }));
+    transport.attaches[1]!.send(channelMsg("2", "1", { type: "messageDelta" }));
+    await flush();
+    const acks = transport.commands("rf_channel_ack");
+    expect(acks.map(a => [a.request.viewEpoch, a.request.receipts.map((r: { seq: string }) => r.seq)]))
+      .toEqual([["1", ["1"]], ["2", ["1"]]]);
+  });
+});
+
+describe("contract v3.1 M1/M2: channelState and bounded recovery", () => {
+  it("saturated: a gap waits for Rust's pushed snapshot and sends no control call", async () => {
+    const { transport, client, channel } = await attached();
+    channel.send(channelMsg("1", "1", { type: "messageDelta" }, "saturated"));
+    channel.send(channelMsg("1", "5", { type: "messageDelta" }, "saturated"));
+    expect(client.getState()).toMatchObject({ channelState: "saturated", display: "recovering" });
+    expect(transport.commands("rf_ui_resync")).toHaveLength(0);
+    channel.send(channelMsg("1", "9", snapEvent({ revision: "12" })));
+    expect(client.getState()).toMatchObject({ channelState: "ok", display: "current" });
+    expect(client.getState().snapshot?.revision).toBe("12");
+    await flush();
+    expect(transport.commands("rf_ui_resync")).toHaveLength(0);
+    expect(transport.last("rf_channel_ack").request.receipts.map((r: { seq: string }) => r.seq)).toEqual(["1", "5", "9"]);
+  });
+  it("v3.3 addendum: replaceRequired on the channel, with quota and marker to spare, is never resynced", async () => {
+    const { transport, client, channel } = await attached();
+    channel.send(channelMsg("1", "1", { type: "resyncRequired" }, "replaceRequired"));
+    expect(client.getState().channelState).toBe("replaceRequired");
+    channel.send(channelMsg("1", "3", { type: "resyncRequired" }, "ok"));
+    channel.send({ bad: true });
+    expect(client.refreshDisplay()).toBe(false);
+    client.attach();
+    await flush();
+    expect(transport.commands("rf_ui_resync")).toHaveLength(0);
+    expect(transport.attaches).toHaveLength(1);
+    expect(client.getState().channelState).toBe("replaceRequired");
+  });
+  it("lifetime quota spent: attach answers replaceRequired with no envelope; nothing is retried", async () => {
+    const transport = new FakeTransport();
+    const clock = new FakeClock();
+    const client = new BridgeClient(transport, clock);
+    client.attach();
+    transport.attaches[0]!.reply.resolve(control(null, { channelState: "replaceRequired", markerState: "recoveryNeeded" }));
+    await flush();
+    clock.advance(60000);
+    await flush();
+    expect(client.getState().channelState).toBe("replaceRequired");
+    expect(client.refreshDisplay()).toBe(false);
+    expect(transport.attaches).toHaveLength(1);
+    expect(transport.calls).toHaveLength(0);
+  });
+  it("a resync answering replaceRequired ends web recovery", async () => {
+    const { transport, client } = await attached();
+    client.refreshDisplay();
+    transport.last("rf_ui_resync").reply.resolve(control(null, { channelState: "replaceRequired" }));
+    await flush();
+    expect(client.getState().channelState).toBe("replaceRequired");
+    expect(client.refreshDisplay()).toBe(false);
+    expect(transport.commands("rf_ui_resync")).toHaveLength(1);
+    expect(transport.attaches).toHaveLength(1);
+  });
+  it("staleView from resync leads to exactly one attach", async () => {
+    const { transport, client } = await attached();
+    client.refreshDisplay();
+    transport.last("rf_ui_resync").reply.resolve(control(null, { code: "staleView" }));
+    await flush();
+    expect(transport.attaches).toHaveLength(2);
+    transport.attaches[1]!.reply.resolve(controlOk("2", "0", snapEvent({ revision: "30" })));
+    await flush();
+    expect(client.getState()).toMatchObject({ display: "current", snapshot: { revision: "30" } });
+  });
+  it("a failed resync leaves the display stale until the user refreshes once", async () => {
+    const { transport, client, clock } = await attached();
+    expect(client.refreshDisplay()).toBe(true);
+    expect(client.refreshDisplay()).toBe(false);
+    clock.advance(5000);
+    await flush();
+    expect(client.getState().display).toBe("stale");
+    clock.advance(60000);
+    await flush();
+    expect(transport.commands("rf_ui_resync")).toHaveLength(1);
+    expect(client.refreshDisplay()).toBe(true);
+    transport.last("rf_ui_resync").reply.resolve(controlOk("1", "2", snapEvent({ revision: "11" })));
+    await flush();
+    expect(client.getState()).toMatchObject({ display: "current", snapshot: { revision: "11" } });
+  });
+  it("busy, rateLimited and a malformed reply are not retried", async () => {
+    for (const reply of [control(null, { code: "busy" }), control(null, { code: "rateLimited", retryAfterMs: "250" }),
+      { channelState: "ok" }]) {
+      const { transport, client, clock } = await attached();
+      client.refreshDisplay();
+      transport.last("rf_ui_resync").reply.resolve(reply);
+      await flush();
+      clock.advance(60000);
+      await flush();
+      expect(client.getState().display).toBe("stale");
+      expect(transport.commands("rf_ui_resync")).toHaveLength(1);
+      expect(transport.attaches).toHaveLength(1);
+    }
+  });
+  it("a resync reply older than a pushed snapshot does not roll the display back", async () => {
+    const { transport, client, channel } = await attached();
+    client.refreshDisplay();
+    channel.send(channelMsg("1", "3", snapEvent({ revision: "13" })));
+    transport.last("rf_ui_resync").reply.resolve(controlOk("1", "2", snapEvent({ revision: "12" })));
+    await flush();
+    expect(client.getState()).toMatchObject({ display: "current", snapshot: { revision: "13" } });
+  });
+  it("a staleTarget receipt asks for one resync, not an attach", async () => {
+    const { transport, commands } = await attached();
+    commands.createConversation();
+    transport.last("rf_conversation_create").reply.resolve({ accepted: false, code: "staleTarget" });
+    await flush();
+    commands.createConversation();
+    transport.last("rf_conversation_create").reply.resolve({ accepted: false, code: "staleTarget" });
+    await flush();
+    expect(transport.commands("rf_ui_resync")).toHaveLength(1);
+    expect(transport.attaches).toHaveLength(1);
+  });
+});
+
+describe("contract v3.1/v3.2 M2: a replacement window", () => {
+  it("a new WebView keeps the original opId and ackToken and acks them under the new epoch", async () => {
+    const terminal = settled("o1", "keep1");
+    const { transport } = await attached(snapshot({ operations: [
+      { opId: "o1", kind: "conversationSave", phase: "settled", clientActionIds: ["ns.1"], terminal }] }), "9");
+    await flush();
+    expect(transport.last("rf_operation_ack").request)
+      .toEqual({ viewEpoch: "9", acknowledgements: [{ opId: "o1", ackToken: "keep1" }] });
+  });
+});
+
+describe("contract v3.1 line 34: safety ids", () => {
+  it("are namespace.safety.<canonical positive decimal>", async () => {
+    const { transport, commands } = await attached(snapshot({ turn: { handle: "t1", stopping: false } }));
+    for (let i = 0; i < 11; i++) commands.stopTurn();
+    commands.disconnect();
+    const ids = [...transport.commands("rf_turn_stop"), ...transport.commands("rf_connection_disconnect")]
+      .map(c => c.request.context.clientActionId);
+    for (const id of ids) expect(id).toMatch(/^ns\.safety\.[1-9][0-9]*$/);
+    expect(ids.slice(9, 12)).toEqual(["ns.safety.10", "ns.safety.11", "ns.safety.12"]);
   });
 });

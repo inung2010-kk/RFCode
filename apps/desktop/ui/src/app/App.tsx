@@ -1,5 +1,5 @@
 import * as React from "react";
-import type { BridgeClient } from "@/bridge/client";
+import type { BridgeClient, ViewState } from "@/bridge/client";
 import type { Commands } from "@/bridge/commands";
 import type { Snapshot } from "@/bridge/dto";
 import { S } from "@/strings";
@@ -53,11 +53,38 @@ function Sidebar({ snapshot, controls, commands }: { snapshot: Snapshot; control
   </nav>;
 }
 
+/**
+ * Contract v3.1 replaceRequired: no web command can bring this window back. The only way is the
+ * native "Recover display" menu item (or Rust's one automatic replacement); nothing is retried here.
+ */
+function RecoverScreen() {
+  return <main className="grid h-full place-content-center gap-2 text-center" role="alert">
+    <p className="font-semibold">{S.recoverTitle}</p>
+    <p className="text-fg-muted">{S.recoverHint}</p>
+  </main>;
+}
+
+/** saturated: Rust pushes a fresh snapshot by itself. stale: one manual rf_ui_resync. */
+function DisplayStatus({ client, view }: { client: BridgeClient; view: ViewState }) {
+  if (view.display === "stale") {
+    return <div className="flex items-center gap-3 border-b border-line px-4 py-2" role="status">
+      <p className="text-fg-muted">{S.displayOutOfDate}</p>
+      <button type="button" className="rf-button" onClick={() => client.refreshDisplay()}>{S.refreshDisplay}</button>
+    </div>;
+  }
+  if (view.channelState === "saturated") {
+    return <p className="border-b border-line px-4 py-2 text-fg-muted" role="status">{S.displayCatchingUp}</p>;
+  }
+  return null;
+}
+
 export function App({ client, commands }: { client: BridgeClient; commands: Commands }) {
-  const { phase, snapshot, controls } = useBridge(client);
+  const view = useBridge(client);
+  const { phase, snapshot, controls } = view;
   const announcement = useReplyAnnouncement(snapshot);
   const [panelOpen, setPanelOpen] = React.useState(false);
   const [selectedFile, setSelectedFile] = React.useState<string | null>(null);
+  if (view.channelState === "replaceRequired") return <RecoverScreen />;
   if (!snapshot) {
     return <main className="grid h-full place-content-center">
       {phase === "unavailable" && <p role="status">{S.ipcTimeout}</p>}
@@ -74,6 +101,7 @@ export function App({ client, commands }: { client: BridgeClient; commands: Comm
         {hasFiles && <button type="button" className="rf-button" aria-pressed={panelOpen}
           onClick={() => setPanelOpen(open => !open)}>{panelOpen ? S.hideChanges : S.showChanges}</button>}
       </header>
+      <DisplayStatus client={client} view={view} />
       {!snapshot.project ? <NoFolder controls={controls} commands={commands} /> : <>
         <div className="px-6 pt-4"><ConnectionCard snapshot={snapshot} controls={controls} commands={commands} /></div>
         <Conversation revision={snapshot.revision}>

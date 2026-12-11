@@ -1,13 +1,18 @@
-// Bridge controller: attach, ordered events, commands with frozen retry, auto-ack.
-// Rust state is the only authority. The UI never decides an action ran or did not run on its own.
+// Bridge controller: attach, ordered events, channel receipts, bounded resync, commands with
+// frozen retry, auto-ack. Rust state is the only authority. The UI never decides an action ran or
+// did not run on its own. Contract: FORGE UI v3.1 (4dced2c3…) with v3.2 M1/L1 (bf0c6f2b…).
+import { ReceiptSender, resyncRequest } from "./control";
 import { decimalCompare, decimalNext } from "./decimal";
 import {
-  decodeAckReceipt, decodeEnvelope, decodeReceipt, type Envelope, type RejectCode, type Settled, type Snapshot,
+  decodeAckReceipt, decodeChannelMessage, decodeControlReply, decodeReceipt, type ChannelMessage,
+  type ChannelState, type ControlReply, type RejectCode, type Settled, type Snapshot,
 } from "./dto";
 import { callWithTimeout, type Clock } from "./invoke";
 import type { Transport } from "./transport";
 
 export const ACK_BATCH = 64;
+/** Channel messages kept while an attach reply is outstanding (Rust has at most 64 outstanding). */
+export const MAX_EARLY_MESSAGES = 64;
 
 export type ControlStatus =
   | { status: "idle" }
@@ -23,12 +28,22 @@ export interface FrozenAction {
   readonly fields: Readonly<Record<string, unknown>>;
 }
 
+/**
+ * current: the last applied snapshot is in step with the channel.
+ * recovering: an update was missed; a resync or Rust's next pushed snapshot will catch up.
+ * stale: automatic recovery is spent or failed; the user may press "Refresh display".
+ */
+export type DisplayState = "current" | "recovering" | "stale";
+
 export interface ViewState {
   phase: "attaching" | "ready" | "unavailable";
   snapshot: Snapshot | null;
   controls: Readonly<Record<string, ControlStatus>>;
   /** Controls whose last action is unresolved, with its frozen target and body. */
   frozen: Readonly<Record<string, FrozenAction>>;
+  /** Transport state from Rust. replaceRequired is final for this window: only native recovery helps. */
+  channelState: ChannelState;
+  display: DisplayState;
 }
 
 type Fields = Record<string, unknown>;
@@ -43,8 +58,8 @@ type AckState = "queued" | "inflight" | "done" | "failed";
 
 /**
  * Commands outside the replay ledger: never locked, never frozen. Their ids live in their own
- * space, `${namespace}.safety.${n}`, a new one per click, so no ledger action can ever be judged
- * by a safety command's operation (GUARD M-2, ATLAS decision; contract wording follows in v2+).
+ * space, `${namespace}.safety.${n}` (contract v3.1 line 34), a new one per click, so no ledger
+ * action can ever be judged by a safety command's operation.
  */
 const SAFETY_COMMANDS = new Set(["rf_turn_stop", "rf_connection_disconnect"]);
 
@@ -60,13 +75,22 @@ function sameValue(a: unknown, b: unknown): boolean {
 }
 
 export class BridgeClient {
-  private state: ViewState = { phase: "attaching", snapshot: null, controls: {}, frozen: {} };
+  private state: ViewState = {
+    phase: "attaching", snapshot: null, controls: {}, frozen: {}, channelState: "ok", display: "current",
+  };
   private listeners = new Set<() => void>();
+  /** The current attach generation; attachGeneration always equals it (contract v3.1 line 38). */
   private viewEpoch: string | null = null;
   private lastSequence: string | null = null;
-  private attachGeneration = 0;
-  private attachInFlight = false;
-  private attachAgain = false;
+  /** Local count of attach calls. Messages from an older call's channel are ignored. */
+  private attachCall = 0;
+  /** One control call (attach or resync) at a time; never retried automatically. */
+  private controlInFlight: "attach" | "resync" | null = null;
+  private early: unknown[] = [];
+  private earlyOverflow = false;
+  /** One automatic recovery per episode; a snapshot pushed on the channel ends the episode. */
+  private autoRecoveryUsed = false;
+  private sender: ReceiptSender | null = null;
   private namespace: string | null = null;
   private nextNumber = 0n;
   private safetyNumber = 0n;
@@ -87,68 +111,206 @@ export class BridgeClient {
 
   dispose(): void {
     this.disposed = true;
-    this.attachGeneration++;
+    this.attachCall++;
+    this.sender?.close();
+    this.sender = null;
+    this.early = [];
     this.listeners.clear();
   }
 
-  /** Attach or resync. Only one attach runs at a time; triggers during it cause one more attach. */
+  private get replaceRequired(): boolean {
+    return this.state.channelState === "replaceRequired";
+  }
+
+  /**
+   * Attach: a new channel and a new generation. Only one control call runs at a time; a trigger
+   * while one runs is dropped (its reply carries the newest snapshot). No automatic retry.
+   */
   attach(): void {
-    if (this.disposed) return;
-    if (this.attachInFlight) {
-      this.attachAgain = true;
-      return;
-    }
-    this.attachInFlight = true;
-    const generation = ++this.attachGeneration;
+    if (this.disposed || this.controlInFlight !== null || this.replaceRequired) return;
+    this.controlInFlight = "attach";
+    const call = ++this.attachCall;
+    this.early = [];
+    this.earlyOverflow = false;
     this.set({ ...this.state, phase: this.state.snapshot ? this.state.phase : "attaching" });
     void callWithTimeout(this.clock, () => this.transport.attach({ protocolVersion: 1 }, message => {
-      if (generation === this.attachGeneration) this.onMessage(message);
+      if (call === this.attachCall) this.onMessage(message);
     })).then(result => {
-      this.attachInFlight = false;
-      if (this.disposed || generation !== this.attachGeneration) return;
-      let envelope: Envelope | null = null;
-      if (result.kind === "ok") {
-        try { envelope = decodeEnvelope(result.value); } catch { envelope = null; }
-      }
-      if (!envelope || envelope.event.type !== "snapshot") {
-        this.attachGeneration++;
-        this.set({ ...this.state, phase: "unavailable" });
-        this.attachAgain = false;
+      if (this.disposed || call !== this.attachCall) return;
+      this.controlInFlight = null;
+      const reply = this.controlReply(result);
+      const envelope = reply?.envelope ?? null;
+      if (!reply || reply.code !== null || !envelope || envelope.event.type !== "snapshot") {
+        // The channel of a failed attach is never used: its later messages are ignored.
+        this.attachCall++;
+        this.early = [];
+        this.controlFailed(reply);
         return;
       }
-      this.viewEpoch = envelope.viewEpoch;
-      this.lastSequence = envelope.sequence;
-      this.clearAcksForEpoch();
-      this.applySnapshot(envelope.event.snapshot);
-      if (this.attachAgain) {
-        this.attachAgain = false;
-        this.attach();
+      if (this.viewEpoch !== envelope.viewEpoch) {
+        this.sender?.close();
+        this.sender = new ReceiptSender(this.transport, this.clock, envelope.viewEpoch, () => this.recoveryNeeded());
+        this.viewEpoch = envelope.viewEpoch;
+        this.clearAcksForEpoch();
       }
+      this.lastSequence = envelope.sequence;
+      this.setChannelState(reply.channelState);
+      this.applySnapshot(envelope.event.snapshot, "current");
+      const early = this.early, overflow = this.earlyOverflow;
+      this.early = [];
+      this.earlyOverflow = false;
+      for (const message of early) this.onMessage(message);
+      if (overflow) this.recoveryNeeded();
     });
+  }
+
+  /**
+   * Manual "Refresh display": one rf_ui_resync (or attach before the first snapshot). False when
+   * nothing was sent: a control call is running, or only native recovery can help.
+   */
+  refreshDisplay(): boolean {
+    if (this.disposed || this.controlInFlight !== null || this.replaceRequired) return false;
+    if (this.viewEpoch === null) this.attach();
+    else this.resync();
+    return true;
+  }
+
+  /** rf_ui_resync for the current generation. The reply's snapshot is applied only if not older. */
+  private resync(): void {
+    const viewEpoch = this.viewEpoch;
+    if (this.disposed || this.controlInFlight !== null || this.replaceRequired || viewEpoch === null) return;
+    this.controlInFlight = "resync";
+    const call = this.attachCall;
+    this.set({ ...this.state, display: "recovering" });
+    void callWithTimeout(this.clock, () => this.transport.invoke("rf_ui_resync", resyncRequest(viewEpoch, viewEpoch)))
+      .then(result => {
+        if (this.disposed || call !== this.attachCall) return;
+        this.controlInFlight = null;
+        const reply = this.controlReply(result);
+        if (reply?.code === "staleView" && reply.channelState !== "replaceRequired") {
+          // The generation moved on: a new attach is the only way back (still one call at a time).
+          this.attach();
+          return;
+        }
+        const envelope = reply?.envelope ?? null;
+        if (!reply || reply.code !== null || !envelope || envelope.event.type !== "snapshot"
+          || envelope.viewEpoch !== this.viewEpoch) {
+          this.controlFailed(reply);
+          return;
+        }
+        this.setChannelState(reply.channelState);
+        if (this.lastSequence === null || decimalCompare(envelope.sequence, this.lastSequence) >= 0) {
+          this.lastSequence = envelope.sequence;
+          this.applySnapshot(envelope.event.snapshot, "current");
+        } else {
+          // A pushed snapshot overtook the reply: the display is already newer.
+          this.set({ ...this.state, display: "current" });
+        }
+      });
+  }
+
+  private controlReply(result: { kind: string; value?: unknown }): ControlReply | null {
+    if (result.kind !== "ok") return null;
+    try { return decodeControlReply(result.value); } catch { return null; }
+  }
+
+  private controlFailed(reply: ControlReply | null): void {
+    if (reply) this.setChannelState(reply.channelState);
+    this.set({ ...this.state, phase: this.state.snapshot ? this.state.phase : "unavailable", display: "stale" });
+  }
+
+  /** replaceRequired is sticky: once Rust says so, no web call can bring the window back. */
+  private setChannelState(next: ChannelState): void {
+    if (this.replaceRequired || this.state.channelState === next) return;
+    this.set({ ...this.state, channelState: next });
+  }
+
+  /**
+   * Something was missed (gap, resyncRequired, undecodable message, unknown/false channel ack,
+   * stale command). One automatic resync per episode; after that the user decides. While Rust
+   * reports saturated, it pushes a fresh snapshot itself once credit is back, so nothing is sent.
+   */
+  private recoveryNeeded(): void {
+    if (this.disposed || this.replaceRequired) return;
+    if (this.state.channelState === "saturated") {
+      if (this.state.display === "current") this.set({ ...this.state, display: "recovering" });
+      return;
+    }
+    if (this.controlInFlight !== null) return;
+    if (this.autoRecoveryUsed || this.viewEpoch === null) {
+      this.set({ ...this.state, display: "stale" });
+      return;
+    }
+    this.autoRecoveryUsed = true;
+    this.resync();
   }
 
   private onMessage(message: unknown): void {
     if (this.disposed) return;
-    let envelope: Envelope;
-    try { envelope = decodeEnvelope(message); } catch { this.attach(); return; }
-    if (this.attachInFlight || this.viewEpoch === null || this.lastSequence === null) return;
+    if (this.controlInFlight === "attach") {
+      // Applied after the attach reply, so nothing is lost and nothing is applied twice.
+      if (this.early.length < MAX_EARLY_MESSAGES) this.early.push(message);
+      else this.earlyOverflow = true;
+      return;
+    }
+    let decoded: ChannelMessage;
+    try { decoded = decodeChannelMessage(message); } catch { this.recoveryNeeded(); return; }
+    const { envelope } = decoded;
+    if (this.viewEpoch === null || this.lastSequence === null) return;
     if (envelope.viewEpoch !== this.viewEpoch) {
-      // An older epoch is dropped; a newer one means the view moved on without us.
-      if (decimalCompare(envelope.viewEpoch, this.viewEpoch) > 0) this.attach();
+      // An older generation is ignored; a newer one means the view moved on without us.
+      if (decimalCompare(envelope.viewEpoch, this.viewEpoch) > 0) {
+        if (!this.autoRecoveryUsed) {
+          this.autoRecoveryUsed = true;
+          this.attach();
+        } else {
+          this.set({ ...this.state, display: "stale" });
+        }
+      }
+      return;
+    }
+    this.setChannelState(envelope.channelState);
+    const event = envelope.event;
+    const order = decimalCompare(envelope.sequence, this.lastSequence);
+    if (order <= 0) {
+      // Already covered by a newer applied snapshot (or seen before): consumed, nothing to apply.
+      this.consumed(decoded);
+      return;
+    }
+    if (event.type === "snapshot") {
+      // A full snapshot is authoritative even across a gap, and ends a recovery episode.
+      this.lastSequence = envelope.sequence;
+      this.autoRecoveryUsed = false;
+      this.applySnapshot(event.snapshot, "current");
+      this.consumed(decoded);
       return;
     }
     if (envelope.sequence !== decimalNext(this.lastSequence)) {
-      if (decimalCompare(envelope.sequence, this.lastSequence) > 0) this.attach();
+      // A gap: Rust dropped increments (saturated) or a message was lost. The increment cannot be
+      // applied; its content is superseded by the next snapshot, so its proof is still sent.
+      this.consumed(decoded);
+      this.recoveryNeeded();
       return;
     }
     this.lastSequence = envelope.sequence;
-    const event = envelope.event;
-    if (event.type === "snapshot") this.applySnapshot(event.snapshot);
-    else if (event.type === "operationSettled") this.applySettled(event);
-    else this.attach();
+    if (event.type === "operationSettled") this.applySettled(event);
+    this.consumed(decoded);
+    // Other domain events are not applied piecemeal: Rust's pushed snapshot carries them.
+    // resyncRequired asks for one bounded resync.
+    if (event.type === "domain" && event.name === "resyncRequired") this.recoveryNeeded();
   }
 
-  private applySnapshot(snapshot: Snapshot): void {
+  /** v3.2 M1: a proof is enqueued only after the message was decoded and applied (or superseded). */
+  private consumed(message: ChannelMessage): void {
+    this.sender?.enqueue(message.envelope.sequence, message.receiptToken);
+  }
+
+  /** Receipt sender counts for tests; never a token. */
+  receiptStats(): { pending: number; inFlight: number; unknown: number } | null {
+    return this.sender?.stats() ?? null;
+  }
+
+  private applySnapshot(snapshot: Snapshot, display: DisplayState): void {
     if (this.namespace !== snapshot.replayNamespace) {
       this.namespace = snapshot.replayNamespace;
       this.nextNumber = BigInt(snapshot.nextActionNumber);
@@ -189,7 +351,7 @@ export class BridgeClient {
         }
       }
     }
-    this.set({ ...this.state, phase: "ready", snapshot, controls });
+    this.set({ ...this.state, phase: "ready", snapshot, controls, display });
   }
 
   /** ADR r2.3 L-1: "not executed" only with Rust evidence; an operation proves it was received. */
@@ -320,9 +482,10 @@ export class BridgeClient {
         return;
       }
       if (receipt.code === "staleTarget" || receipt.code === "staleView") {
-        // The rejection may belong to a reply that was lost earlier: resolve it from the next snapshot.
+        // The rejection may belong to a reply that was lost earlier: resolve it from the next
+        // snapshot (pushed by Rust, or one bounded resync; never an unbounded attach loop).
         this.setControl(controlKey, { status: "unknown" });
-        this.attach();
+        this.recoveryNeeded();
         return;
       }
       this.records.delete(controlKey);

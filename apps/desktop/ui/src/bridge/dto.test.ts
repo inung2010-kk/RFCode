@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { envelope, snapshot } from "@/test/fakes";
+import { channelMsg, control, envelope, snapshot, tokenFor } from "@/test/fakes";
 import { decimalCompare, decimalNext, isDecimal } from "./decimal";
 import {
-  DecodeError, decodeAckReceipt, decodeDisplayText, decodeEnvelope, decodeReceipt, decodeSettled, decodeSnapshot,
+  DecodeError, MAX_CONVERSATIONS, decodeAckReceipt, decodeChannelAckReply, decodeChannelMessage, decodeControlReply,
+  decodeDisplayText, decodeEnvelope, decodeReceipt, decodeSettled, decodeSnapshot,
 } from "./dto";
 
 describe("canonical u64 decimals", () => {
@@ -81,5 +82,106 @@ describe("strict decoders", () => {
     const decoded = decodeSnapshot({ ...snapshot(), items });
     expect(decoded.items?.[1]).toEqual({ type: "unknown", handle: "i2" });
     expect(() => decodeSnapshot({ ...snapshot(), items: [{ type: "webSearch", handle: "i2", query: "x" }] })).toThrow();
+  });
+});
+
+describe("contract v3.1 envelope", () => {
+  const event = { type: "messageDelta" };
+  it("requires attachGeneration = viewEpoch and seq = sequence, as the same strings", () => {
+    const decoded = decodeEnvelope(envelope("3", "9", event));
+    expect([decoded.attachGeneration, decoded.viewEpoch, decoded.seq, decoded.sequence]).toEqual(["3", "3", "9", "9"]);
+    expect(() => decodeEnvelope({ ...envelope("3", "9", event), attachGeneration: "4" })).toThrow(DecodeError);
+    expect(() => decodeEnvelope({ ...envelope("3", "9", event), seq: "8" })).toThrow(DecodeError);
+    expect(() => decodeEnvelope({ ...envelope("3", "9", event), seq: "09" })).toThrow(DecodeError);
+    expect(() => decodeEnvelope({ ...envelope("3", "9", event), attachGeneration: 3 })).toThrow(DecodeError);
+    for (const key of ["attachGeneration", "seq", "channelState"]) {
+      const partial: Record<string, unknown> = { ...envelope("3", "9", event) };
+      delete partial[key];
+      expect(() => decodeEnvelope(partial), key).toThrow(DecodeError);
+    }
+  });
+  it("accepts only ok, saturated and replaceRequired", () => {
+    for (const state of ["ok", "saturated", "replaceRequired"] as const) {
+      expect(decodeEnvelope(envelope("1", "1", event, state)).channelState).toBe(state);
+    }
+    expect(() => decodeEnvelope({ ...envelope("1", "1", event), channelState: "full" })).toThrow(DecodeError);
+  });
+  it("an invoke Envelope never carries a receiptToken; a channel message always does", () => {
+    expect(() => decodeEnvelope(channelMsg("1", "1", event))).toThrow(DecodeError);
+    expect(() => decodeChannelMessage(envelope("1", "1", event))).toThrow(DecodeError);
+    const message = decodeChannelMessage(channelMsg("1", "1", event));
+    expect(message.receiptToken).toBe(tokenFor("1", "1"));
+    expect(message.envelope).not.toHaveProperty("receiptToken");
+  });
+  it("accepts only 32 lowercase hex tokens and never echoes one in an error", () => {
+    const secret = "0123456789abcdef0123456789abcdef";
+    expect(decodeChannelMessage({ ...channelMsg("1", "1", event), receiptToken: secret }).receiptToken).toBe(secret);
+    for (const bad of [secret.toUpperCase(), secret.slice(1), secret + "0", "g" + secret.slice(1), 1, null]) {
+      expect(() => decodeChannelMessage({ ...channelMsg("1", "1", event), receiptToken: bad })).toThrow(DecodeError);
+    }
+    const errors: string[] = [];
+    for (const bad of [{ ...channelMsg("1", "1", event), receiptToken: secret, seq: "2" },
+      { ...channelMsg("1", "1", event), receiptToken: secret.toUpperCase() },
+      { ...channelMsg("1", "1", event), receiptToken: secret, extra: secret }]) {
+      try { decodeChannelMessage(bad); } catch (error) { errors.push(String(error)); }
+    }
+    expect(errors).toHaveLength(3);
+    for (const text of errors) expect(text.toLowerCase()).not.toContain(secret);
+  });
+});
+
+describe("contract v3.1 ControlReply and v3.2 L1 channel ack reply", () => {
+  it("decodes a ControlReply with or without an Envelope", () => {
+    const ok = decodeControlReply(control(envelope("1", "0", { type: "snapshot", snapshot: snapshot() })));
+    expect(ok.envelope?.event.type).toBe("snapshot");
+    expect(decodeControlReply(control(null, { channelState: "replaceRequired", markerState: "recoveryNeeded" })))
+      .toEqual({ channelState: "replaceRequired", markerState: "recoveryNeeded", envelope: null, code: null, retryAfterMs: null });
+    expect(decodeControlReply(control(null, { code: "rateLimited", retryAfterMs: "250" })).retryAfterMs).toBe("250");
+  });
+  it("rejects a ControlReply out of shape, and a token inside one", () => {
+    expect(() => decodeControlReply({ ...control(null), extra: 1 })).toThrow(DecodeError);
+    expect(() => decodeControlReply(control(null, { markerState: "sent" }))).toThrow(DecodeError);
+    expect(() => decodeControlReply(control(null, { code: "nope" }))).toThrow(DecodeError);
+    expect(() => decodeControlReply(control(null, { retryAfterMs: "-1" }))).toThrow(DecodeError);
+    expect(() => decodeControlReply(control(channelMsg("1", "0", { type: "snapshot", snapshot: snapshot() }))))
+      .toThrow(DecodeError);
+    const partial: Record<string, unknown> = control(null);
+    delete partial.markerState;
+    expect(() => decodeControlReply(partial)).toThrow(DecodeError);
+  });
+  it("accepts exactly {true,null} and {false, invalidRequest|staleView|unavailable}", () => {
+    expect(decodeChannelAckReply({ acknowledged: true, code: null })).toEqual({ acknowledged: true, code: null });
+    for (const code of ["invalidRequest", "staleView", "unavailable"]) {
+      expect(decodeChannelAckReply({ acknowledged: false, code })).toEqual({ acknowledged: false, code });
+    }
+    for (const bad of [{ acknowledged: true, code: "staleView" }, { acknowledged: false, code: null },
+      { acknowledged: false, code: "staleTarget" }, { acknowledged: false, code: "busy" },
+      { acknowledged: "true", code: null }, { acknowledged: true }, { acknowledged: true, code: null, extra: 1 },
+      null, [], "ok"]) {
+      expect(() => decodeChannelAckReply(bad), JSON.stringify(bad)).toThrow(DecodeError);
+    }
+  });
+});
+
+describe("contract v3 display boundaries", () => {
+  const mcp = (server: unknown, tool: unknown = { kind: "text", text: "search" }) => decodeSnapshot({ ...snapshot(),
+    items: [{ type: "mcpToolCall", handle: "i1", server, tool, status: "completed", error: null }] });
+  it("MCP server and tool are DisplayText of at most 256 UTF-8 bytes", () => {
+    expect(mcp({ kind: "text", text: "a".repeat(256) }).items?.[0]).toMatchObject({ server: { kind: "text" } });
+    expect(mcp({ kind: "protected" }).items?.[0]).toMatchObject({ server: { kind: "protected" } });
+    expect(() => mcp({ kind: "text", text: "a".repeat(257) })).toThrow(DecodeError);
+    // 86 Hangul syllables are 86 characters but 258 UTF-8 bytes.
+    expect(() => mcp({ kind: "text", text: "가".repeat(86) })).toThrow(DecodeError);
+    expect(mcp({ kind: "text", text: "가".repeat(85) }).items).toHaveLength(1);
+    expect(() => mcp({ kind: "text", text: "docs" }, { kind: "text", text: "b".repeat(257) })).toThrow(DecodeError);
+    expect(() => mcp("docs")).toThrow(DecodeError);
+  });
+  it("conversations is the full list: at most 200, each handle once", () => {
+    const list = (n: number) => Array.from({ length: n }, (_, i) =>
+      ({ handle: `c${i}`, title: { kind: "text", text: "t" }, updatedMs: "1" }));
+    expect(decodeSnapshot({ ...snapshot(), conversations: list(MAX_CONVERSATIONS) }).conversations).toHaveLength(200);
+    expect(() => decodeSnapshot({ ...snapshot(), conversations: list(201) })).toThrow(DecodeError);
+    const dup = [...list(2), { handle: "c0", title: { kind: "text", text: "again" }, updatedMs: "2" }];
+    expect(() => decodeSnapshot({ ...snapshot(), conversations: dup })).toThrow(DecodeError);
   });
 });

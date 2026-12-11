@@ -4,11 +4,13 @@
 // A throw drops the message: nothing reaches Rust and the caller's 5 s deadline reports it.
 
 /**
- * Whole raw body limit in UTF-8 bytes per fixed command (FORGE UI contract v2 lines 65-69).
+ * Whole raw body limit in UTF-8 bytes per fixed command (FORGE UI contract v2 lines 65-69; v3.1 lines 82-83).
  * Must equal RAW_LIMITS in src/bridge/raw.ts; a test enforces it. Any other command is refused.
  */
 export const RAW_LIMITS = Object.freeze({
   rf_ui_attach: 4096,
+  rf_ui_resync: 4096,
+  rf_channel_ack: 4096,
   rf_conversation_page: 4096,
   rf_prompt_submit: 262144,
   rf_operation_ack: 24576,

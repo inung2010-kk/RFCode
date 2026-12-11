@@ -99,7 +99,7 @@ export function ItemView({ item, onSelectFile }: { item: DisplayItem; onSelectFi
       return <ToolBash command={textOf(item.command)} output={item.output ? textOf(item.output) : null}
         status={vendorStatus(item.status)} exitCode={exitCodeOf(item.exitCode)} />;
     case "mcpToolCall":
-      return <ToolMcp server={item.server} tool={item.tool} status={vendorStatus(item.status)}
+      return <ToolMcp server={textOf(item.server)} tool={textOf(item.tool)} status={vendorStatus(item.status)}
         errorText={item.error ? textOf(item.error) : null} />;
     case "fileChange": {
       if (!item.changes.length) return null;

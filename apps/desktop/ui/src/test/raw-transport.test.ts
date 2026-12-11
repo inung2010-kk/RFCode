@@ -17,9 +17,9 @@ vi.mock("@tauri-apps/api/core", () => ({
 const text = (bytes: unknown) => new TextDecoder().decode(bytes as Uint8Array);
 const isBytes = (value: unknown) => Object.prototype.toString.call(value) === "[object Uint8Array]";
 
-// FORGE UI contract v2 lines 13-15 and 65-69.
+// FORGE UI contract v2 lines 13-15 and 65-69; v3.1 lines 82-83 (19 commands).
 const CONTRACT_LIMITS = {
-  rf_ui_attach: 4096, rf_conversation_page: 4096, rf_prompt_submit: 262144, rf_operation_ack: 24576,
+  rf_ui_attach: 4096, rf_ui_resync: 4096, rf_channel_ack: 4096, rf_conversation_page: 4096, rf_prompt_submit: 262144, rf_operation_ack: 24576,
   rf_conversation_create: 8192, rf_conversation_select: 8192, rf_conversation_rename: 8192,
   rf_conversation_delete: 8192, rf_project_choose: 8192, rf_connection_check: 8192,
   rf_connection_disconnect: 8192, rf_turn_stop: 8192, rf_consent_review: 8192, rf_approval_review: 8192,
@@ -42,6 +42,22 @@ describe("raw bridge bodies", () => {
     expect(JSON.parse(text(body))).toEqual({ request });
     expect(text(body).startsWith('{"request":{"context":')).toBe(true);
     expect(options).toBeUndefined();
+  });
+  it("registers exactly the 19 contract v3.1 commands, resync and channel ack at 4096 bytes", () => {
+    expect(Object.keys(CONTRACT_LIMITS)).toHaveLength(19);
+    expect(Object.keys(BRIDGE_LIMITS)).toHaveLength(19);
+    for (const limits of [BRIDGE_LIMITS, HOOK_LIMITS] as Record<string, number>[]) {
+      expect([limits.rf_ui_resync, limits.rf_channel_ack]).toEqual([4096, 4096]);
+    }
+  });
+  it("resync and channel ack go as raw {request} bytes, bounded at 4096", async () => {
+    const { tauriTransport } = await import("@/bridge/tauri");
+    await tauriTransport.invoke("rf_ui_resync", { viewEpoch: "1", attachGeneration: "1" });
+    const [command, body] = invokeMock.mock.calls[0]!;
+    expect(command).toBe("rf_ui_resync");
+    expect(text(body)).toBe('{"request":{"viewEpoch":"1","attachGeneration":"1"}}');
+    expect(() => tauriTransport.invoke("rf_channel_ack", sized(4097))).toThrow(RawBodyError);
+    expect(isBytes(commandBody("rf_channel_ack", sized(4096)))).toBe(true);
   });
   it("attach sends {request, channel:'__CHANNEL__:id'} as bytes", async () => {
     const { tauriTransport } = await import("@/bridge/tauri");

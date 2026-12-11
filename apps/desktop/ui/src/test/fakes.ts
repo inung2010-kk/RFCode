@@ -72,8 +72,39 @@ export function snapshot(overrides: Partial<Snapshot> = {}): Snapshot {
   };
 }
 
-export function envelope(epoch: string, sequence: string, event: unknown) {
-  return { uiProtocolVersion: 1, viewEpoch: epoch, connectionGeneration: "1", sequence, event };
+type Channel = "ok" | "saturated" | "replaceRequired";
+
+/** An invoke Envelope (contract v3.1): attachGeneration = viewEpoch, seq = sequence, no token. */
+export function envelope(epoch: string, sequence: string, event: unknown, channelState: Channel = "ok") {
+  return {
+    uiProtocolVersion: 1, viewEpoch: epoch, attachGeneration: epoch, connectionGeneration: "1",
+    sequence, seq: sequence, channelState, event,
+  };
+}
+
+/** A fixed, recognisable 32-hex test token per (epoch, seq). Never a real secret. */
+export function tokenFor(epoch: string, sequence: string): string {
+  return (BigInt(epoch) * 1_000_003n + BigInt(sequence) + 0xabcdefn).toString(16).padStart(32, "e");
+}
+
+/** A ChannelEnvelope: the Envelope plus its receiptToken. */
+export function channelMsg(epoch: string, sequence: string, event: unknown, channelState: Channel = "ok") {
+  return { ...envelope(epoch, sequence, event, channelState), receiptToken: tokenFor(epoch, sequence) };
+}
+
+/** A ControlReply (rf_ui_attach / rf_ui_resync). */
+export function control(env: unknown, options: {
+  channelState?: Channel; markerState?: string; code?: string | null; retryAfterMs?: string | null;
+} = {}) {
+  return {
+    channelState: options.channelState ?? "ok", markerState: options.markerState ?? "reserved",
+    envelope: env, code: options.code ?? null, retryAfterMs: options.retryAfterMs ?? null,
+  };
+}
+
+/** A successful ControlReply carrying a snapshot Envelope. */
+export function controlOk(epoch: string, sequence: string, event: unknown, channelState: Channel = "ok") {
+  return control(envelope(epoch, sequence, event, channelState), { channelState });
 }
 
 export const flush = async () => {

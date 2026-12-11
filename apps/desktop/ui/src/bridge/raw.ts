@@ -4,12 +4,15 @@
 // Decoded envelope: {request} for every command; rf_ui_attach alone is {request, channel}.
 
 /**
- * Whole raw body limit in UTF-8 bytes per fixed command (contract v2 lines 65-69).
+ * Whole raw body limit in UTF-8 bytes per fixed command (contract v2 lines 65-69; v3.1 lines 82-83 add
+ * rf_ui_resync and rf_channel_ack).
  * Must equal RAW_LIMITS in src/isolation/isolation-hook.js; a test enforces it.
  * The prompt text keeps its own 32768-byte limit (MAX_PROMPT_BYTES); 262144 is the transport bound.
  */
 export const RAW_LIMITS: Readonly<Record<string, number>> = Object.freeze({
   rf_ui_attach: 4096,
+  rf_ui_resync: 4096,
+  rf_channel_ack: 4096,
   rf_conversation_page: 4096,
   rf_prompt_submit: 262144,
   rf_operation_ack: 24576,

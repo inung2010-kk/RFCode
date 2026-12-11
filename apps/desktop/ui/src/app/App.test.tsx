@@ -4,7 +4,7 @@ import { BridgeClient } from "@/bridge/client";
 import { Commands } from "@/bridge/commands";
 import type { DisplayItem, Snapshot } from "@/bridge/dto";
 import { S } from "@/strings";
-import { FakeClock, FakeTransport, envelope, flush, snapshot } from "@/test/fakes";
+import { FakeClock, FakeTransport, channelMsg, control, controlOk, tokenFor, flush, snapshot } from "@/test/fakes";
 import { App } from "./App";
 
 async function mount(snap: Snapshot) {
@@ -15,13 +15,13 @@ async function mount(snap: Snapshot) {
   client.attach();
   render(<App client={client} commands={commands} />);
   await act(async () => {
-    transport.attaches[0]!.reply.resolve(envelope("1", "0", { type: "snapshot", snapshot: snap }));
+    transport.attaches[0]!.reply.resolve(controlOk("1", "0", { type: "snapshot", snapshot: snap }));
     await flush();
   });
   let sequence = 0;
   const push = (next: Snapshot) => act(() => {
     sequence++;
-    transport.attaches[0]!.send(envelope("1", String(sequence), { type: "snapshot", snapshot: next }));
+    transport.attaches[0]!.send(channelMsg("1", String(sequence), { type: "snapshot", snapshot: next }));
   });
   return { transport, clock, client, push };
 }
@@ -125,7 +125,7 @@ describe("S3 · conversation", () => {
     });
     expect(screen.queryByText(S.notExecuted)).toBeNull();
     await act(async () => {
-      transport.attaches[1]!.reply.resolve(envelope("2", "0", { type: "snapshot",
+      transport.last("rf_ui_resync").reply.resolve(controlOk("1", "1", { type: "snapshot",
         snapshot: snapshot({ rejectedActions: [{ clientActionId: "ns.1", notExecuted: true }] }) }));
       await flush();
     });
@@ -161,7 +161,7 @@ describe("S3 · conversation", () => {
     expect(screen.getByText(S.ipcTimeout)).toBeTruthy();
     expect(screen.getByText(S.retrySendsOriginal)).toBeTruthy();
     await act(async () => {
-      transport.attaches[1]!.reply.resolve(envelope("2", "0", { type: "snapshot",
+      transport.last("rf_ui_resync").reply.resolve(controlOk("1", "1", { type: "snapshot",
         snapshot: snapshot({ rejectedActions: [{ clientActionId: "ns.1", notExecuted: true }] }) }));
       await flush();
     });
@@ -291,7 +291,8 @@ describe("S6 · approval preview", () => {
 const items: DisplayItem[] = [
   { type: "commandExecution", handle: "i1", command: { kind: "text", text: "cargo test" }, status: "completed",
     exitCode: "0", output: { kind: "text", text: "ok" } },
-  { type: "mcpToolCall", handle: "i2", server: "docs", tool: "search", status: "failed",
+  { type: "mcpToolCall", handle: "i2", server: { kind: "text", text: "docs" },
+    tool: { kind: "text", text: "search" }, status: "failed",
     error: { kind: "text", text: "boom" } },
   { type: "unknown", handle: "i3" },
   { type: "fileChange", handle: "i4", status: "completed", changes: [
@@ -343,5 +344,66 @@ describe("S4/S5 · items and changes", () => {
       status: "declined", exitCode: null, output: null }] }));
     expect(screen.queryByText("Failed")).toBeNull();
     expect(screen.getByText("rm x")).toBeTruthy();
+  });
+});
+
+describe("contract v3.1 channel states", () => {
+  it("replaceRequired shows only the native recovery instruction, as an alert", async () => {
+    const { transport } = await mount(snapshot());
+    await act(async () => {
+      transport.attaches[0]!.send(channelMsg("1", "1", { type: "snapshot", snapshot: snapshot() }, "replaceRequired"));
+      await flush();
+    });
+    const alert = screen.getByRole("alert");
+    expect(alert.textContent).toBe(S.recoverTitle + S.recoverHint);
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(transport.commands("rf_ui_resync")).toHaveLength(0);
+  });
+  it("an attach answering replaceRequired shows the recovery screen, not the timeout text", async () => {
+    const transport = new FakeTransport();
+    const client = new BridgeClient(transport, new FakeClock());
+    client.attach();
+    render(<App client={client} commands={new Commands(client)} />);
+    await act(async () => {
+      transport.attaches[0]!.reply.resolve(control(null, { channelState: "replaceRequired" }));
+      await flush();
+    });
+    expect(screen.getByRole("alert").textContent).toContain(S.recoverHint);
+    expect(screen.queryByText(S.ipcTimeout)).toBeNull();
+  });
+  it("saturated shows the catching-up status and no button", async () => {
+    const { transport } = await mount(snapshot());
+    await act(async () => {
+      transport.attaches[0]!.send(channelMsg("1", "1", { type: "messageDelta" }, "saturated"));
+      await flush();
+    });
+    expect(screen.getByText(S.displayCatchingUp).getAttribute("role")).toBe("status");
+    expect(screen.queryByRole("button", { name: S.refreshDisplay })).toBeNull();
+  });
+  it("stale offers Refresh display, which sends one rf_ui_resync", async () => {
+    const { transport, client, clock } = await mount(snapshot());
+    await act(async () => { client.refreshDisplay(); clock.advance(5000); await flush(); });
+    expect(screen.getByText(S.displayOutOfDate)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: S.refreshDisplay }));
+    expect(transport.commands("rf_ui_resync")).toHaveLength(2);
+    await act(async () => {
+      transport.last("rf_ui_resync").reply.resolve(controlOk("1", "1", { type: "snapshot", snapshot: snapshot() }));
+      await flush();
+    });
+    expect(screen.queryByText(S.displayOutOfDate)).toBeNull();
+  });
+  it("never renders a receiptToken", async () => {
+    const { push } = await mount(snapshot());
+    await push(snapshot({ revision: "8" }));
+    await push(snapshot({ revision: "9" }));
+    expect(document.documentElement.outerHTML).not.toContain(tokenFor("1", "1"));
+    expect(document.documentElement.outerHTML).not.toContain(tokenFor("1", "2"));
+  });
+  it("shows MCP server and tool as DisplayText, protected ones with the fixed line", async () => {
+    await mount(snapshot({ items: [{ type: "mcpToolCall", handle: "m1", server: { kind: "protected" },
+      tool: { kind: "text", text: "lookup" }, status: "completed", error: null }] }));
+    expect(document.body.textContent).toContain(S.protectedContent);
+    expect(document.body.textContent).toContain("lookup");
   });
 });

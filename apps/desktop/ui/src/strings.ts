@@ -34,6 +34,12 @@ export const S = {
   ipcTimeout: "RF Code did not receive a response. The action may still be in progress.", // [ADR ui_ipc_timeout]
   notExecuted: "The action did not run.", // [new] ADR r2.3 L-1 state; pairs with ipcTimeout
   retrySendsOriginal: "Send retries the original message. You can edit it once RF Code knows the result.", // [new] GUARD H-1 (PIXEL)
+  // Contract v3.1 channel states. [new] PIXEL review pending (SWIFT3 g5-1 v3).
+  displayCatchingUp: "Updates are delayed. RF Code is catching up.", // [new] saturated (PIXEL)
+  displayOutOfDate: "The display may be out of date.", // [new] automatic recovery spent (PIXEL)
+  refreshDisplay: "Refresh display", // [new] one rf_ui_resync (PIXEL)
+  recoverTitle: "This window needs to be recovered.", // [new] replaceRequired (PIXEL)
+  recoverHint: "Choose Recover display in the menu bar.", // [new] native menu item "Recover display", contract v3.1 M2 (PIXEL)
 } as const;
 
 /** "Edit · N files changed +a −d"; counts appear only when Rust sent them. */
