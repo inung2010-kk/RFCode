@@ -1108,3 +1108,21 @@ fn n4_a_stopped_generations_late_output_never_joins_the_next_turn() {
     codex_in(&mut state, GEN + 1, delta("second"));
     assert_eq!(agent_texts(&state, a), vec!["first".to_string(), "second".to_string()]);
 }
+
+#[test]
+fn n4_a_turn_keeps_the_generation_it_claimed_first() {
+    let mut state = running();
+    let a = state.active_id();
+    codex(&mut state, CodexEventKind::RootThread { thread_id: ROOT.into() });
+    codex(&mut state, delta("mine"));
+    // Another generation binds to the same conversation while this turn runs: it is not this
+    // turn's, so nothing of it shows and its question gets no card.
+    bind(&mut state, GEN + 1, SESSION);
+    codex_in(&mut state, GEN + 1, CodexEventKind::RootThread { thread_id: ROOT.into() });
+    codex_in(&mut state, GEN + 1, delta(" other"));
+    codex_in(&mut state, GEN + 1, request(CodexKey { generation: GEN + 1, id: RequestId::Int(1) }));
+    assert_eq!(agent_texts(&state, a), vec!["mine".to_string()]);
+    assert!(state.codex_pending().is_none());
+    codex(&mut state, delta(" again"));
+    assert_eq!(agent_texts(&state, a), vec!["mine again".to_string()]);
+}
