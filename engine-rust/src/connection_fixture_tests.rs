@@ -194,3 +194,26 @@ async fn disconnect_after_a_true_cache_discards_a_late_true() {
         })
         .await;
 }
+
+#[tokio::test]
+async fn busy_status_keeps_a_true_cache() {
+    let f = fixture(Scenario::Chatgpt);
+    assert!(f.status(Some(json!({})), &ctx()).await.is_ok());
+    assert!(f.state.borrow().signed_in);
+    f.scenario.set(Scenario::SlowStatus);
+    f.set_status_timing(Duration::from_millis(50), Duration::from_millis(500));
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let first = {
+                let f = f.clone();
+                let ctx = ctx();
+                tokio::task::spawn_local(async move { f.status(Some(json!({})), &ctx).await })
+            };
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            assert_eq!(f.status(Some(json!({})), &ctx()).await, Err(HandlerError::ConnectionBusy));
+            assert!(f.state.borrow().signed_in, "busy must not clear a true cache");
+            assert!(first.await.unwrap().is_ok());
+            assert!(f.state.borrow().signed_in);
+        })
+        .await;
+}
