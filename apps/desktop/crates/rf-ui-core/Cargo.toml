@@ -1,0 +1,21 @@
+[package]
+name = "rf-ui-core"
+description = "RF Code typed display/controller boundary, without a renderer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+sha2 = { version = "=0.11.3", default-features = false }
+url = { version = "=2.5.9", default-features = false, features = ["std"] }
+rf-code-state = { path = "../rf-code-state" }
+rf-engine-client = { path = "../rf-engine-client" }
+rf-native-review = { path = "../rf-native-review" }
+rf-path-policy = { path = "../../../../crates/rf-path-policy" }
+
+[lints]
+workspace = true

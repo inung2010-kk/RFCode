@@ -1,0 +1,15 @@
+[package]
+name = "rf-native-review"
+description = "RF Code protected native presentation state"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde_json.workspace = true
+rf-code-state = { path = "../rf-code-state" }
+
+[lints]
+workspace = true

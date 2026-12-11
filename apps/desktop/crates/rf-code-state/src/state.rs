@@ -608,6 +608,19 @@ impl AppState {
             Input::Submit { now_ms } => self.submit(now_ms, &mut out),
             Input::NewConversation { now_ms } => self.new_conversation(now_ms, &mut out),
             Input::SelectConversation(id) => self.select(id, &mut out),
+            Input::RenameConversation { id, title, now_ms } => {
+                if !self.closing()
+                    && !title.is_empty()
+                    && title.chars().count() <= crate::TITLE_MAX_CHARS
+                    && !title.chars().any(char::is_control)
+                    && let Some(c) = self.conv_mut(id)
+                {
+                    c.title = Some(title);
+                    c.updated_ms = now_ms;
+                    c.dirty = true;
+                    out.push(Command::SaveConversation(id));
+                }
+            }
             Input::Restored(metas) => self.restored(metas),
             Input::Loaded { id, messages, workspace } => self.loaded(id, messages, workspace, &mut out),
             Input::DeleteConversation { id, now_ms } => self.delete(id, now_ms, &mut out),

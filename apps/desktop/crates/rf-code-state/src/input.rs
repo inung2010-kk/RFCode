@@ -53,6 +53,12 @@ pub enum Input {
     },
     /// Show this conversation. One not loaded yet asks for its messages first.
     SelectConversation(ConvId),
+    /// G5 native controller: validated title, persisted by the existing save command.
+    RenameConversation {
+        id: ConvId,
+        title: String,
+        now_ms: u64,
+    },
     /// The saved conversations found at launch (titles and times only), any order.
     Restored(Vec<StoredMeta>),
     /// The messages of a saved conversation; `None` when its file could not be read. `workspace`
