@@ -382,7 +382,7 @@ fn is_temp(name: &std::ffi::OsStr) -> bool {
 }
 
 fn read_meta(path: &Path, id: u64) -> Option<StoredMeta> {
-    let mut file = File::open(path).ok()?;
+    let mut file = open_regular(path)?;
     let mut head = Vec::with_capacity(META_PEEK);
     Read::take(&mut file, META_PEEK as u64).read_to_end(&mut head).ok()?;
     if let Some(at) = head.windows(MESSAGES_KEY.len()).position(|w| w == MESSAGES_KEY) {
@@ -412,9 +412,42 @@ fn header_of(value: &Value, id: u64) -> Option<StoredMeta> {
     })
 }
 
-/// The whole file, if it is a regular file of at most `max` bytes.
+/// `open(2)` flag that refuses a symbolic link as the last path part (Darwin `<fcntl.h>`).
+/// Written here because `libc` is not a dependency of this crate.
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+const O_NOFOLLOW: i32 = 0x0100;
+
+/// Open `path` for reading only if it is a regular file and not a symbolic link.
+/// The link check happens twice: on the path before opening (`lstat`), and on the open file,
+/// which must be the same file (device and inode), so a link swapped in between is refused too.
+/// On Apple systems the open itself also refuses a link (`O_NOFOLLOW`).
+fn open_regular(path: &Path) -> Option<File> {
+    let before = fs::symlink_metadata(path).ok()?;
+    if !before.file_type().is_file() {
+        return None;
+    }
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    options.custom_flags(O_NOFOLLOW);
+    let file = options.open(path).ok()?;
+    let after = file.metadata().ok()?;
+    if !after.is_file() {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (before.dev(), before.ino()) != (after.dev(), after.ino()) {
+            return None;
+        }
+    }
+    Some(file)
+}
+
+/// The whole file, if it is a regular file of at most `max` bytes (never through a link).
 fn read_bounded(path: &Path, max: u64) -> Option<Vec<u8>> {
-    let file = File::open(path).ok()?;
+    let file = open_regular(path)?;
     let meta = file.metadata().ok()?;
     if !meta.is_file() || meta.len() > max {
         return None;
@@ -651,6 +684,34 @@ mod tests {
         assert_eq!(fs::metadata(folder.join("7.json")).unwrap().permissions().mode() & 0o777, 0o600);
         let names: Vec<_> = fs::read_dir(&folder).unwrap().map(|e| e.unwrap().file_name()).collect();
         assert_eq!(names, vec![std::ffi::OsString::from("7.json")]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn g4a_load_refuses_symlink_file() {
+        let dir = TempDir::new("link");
+        let mut store = dir.store();
+        // A valid conversation file outside the folder, and a link to it inside.
+        let c = conversation(42, "outside", "file");
+        let outside = dir.0.join("outside.json");
+        fs::write(&outside, encode(&c)).unwrap();
+        store.save(ConvId(1), &encode(&conversation(1, "q", "a"))).unwrap();
+        let link = dir.0.join("conversations").join("42.json");
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        assert!(read_bounded(&outside, FILE_MAX).is_some(), "the target itself is readable");
+
+        assert_eq!(store.load(ConvId(42)), None);
+        assert_eq!(read_bounded(&link, FILE_MAX), None);
+        assert_eq!(read_meta(&link, 42), None);
+        let listing = dir.store().list();
+        assert!(listing.metas.iter().all(|m| m.id != ConvId(42)), "{:?}", listing.metas);
+
+        // Settings: a linked settings file is read as defaults.
+        let settings_target = dir.0.join("elsewhere.json");
+        fs::write(&settings_target, b"{\"version\":1,\"translucent\":false}").unwrap();
+        std::os::unix::fs::symlink(&settings_target, dir.0.join(SETTINGS_FILE)).unwrap();
+        assert!(Settings::read(&dir.0).translucent, "a link is not followed");
+        assert!(fs::metadata(&outside).is_ok() && fs::symlink_metadata(&link).is_ok(), "nothing removed");
     }
 
     #[test]
