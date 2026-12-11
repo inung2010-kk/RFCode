@@ -45,7 +45,7 @@ fn force_active(c: &Connections, kind: Kind) {
 fn capabilities_are_a_closed_c1_snapshot() {
     let (c, _) = conns(None);
     let value = c.capabilities();
-    assert_eq!(value["version"], 1);
+    assert_eq!(value["version"], 2);
     let rows = value["kinds"].as_array().unwrap();
     assert_eq!(rows.len(), 4);
     for row in rows {
@@ -74,7 +74,6 @@ fn every_locked_path_refuses_before_the_opener() {
         assert_eq!((s["code"].as_str(), changed, refused), (Some(LOCKED), false, Some(LOCKED)));
         assert_eq!(c.disconnect(Some(json!({"kind": k}))).2, Some(LOCKED));
     }
-    assert_eq!(c.chatgpt(Some(Kind::CodexAppServer))["code"], LOCKED);
     assert_eq!(built.get(), 0);
     assert_eq!(c.status(), json!({"seq": 0, "kind": null, "state": "none"}));
 }
@@ -370,73 +369,5 @@ fn a_preset_is_kept_by_id_and_its_address_is_looked_up_on_every_build() {
     assert_eq!(bare.set(Some(preset)).2, Some("preset_integrity_failed"));
     let direct = json!({"kind": "byok", "params": {"baseUrl": "https://api.example.com/v1", "model": "m"}});
     assert_eq!(bare.set(Some(direct)).0["state"], "ready");
-    std::fs::remove_dir_all(&d).unwrap();
-}
-
-/// #81 LOW-2: `signedIn` comes from `chatgpt/accounts.json` next to the store, and only `signed_in: true`.
-#[test]
-fn signed_in_reads_only_the_accounts_file_flag() {
-    let d = tmp("signed");
-    let (c, _) = conns(Some(d.join("engine/connection.json")));
-    let file = d.join("engine/chatgpt/accounts.json");
-    assert!(!c.chatgpt_signed_in());
-    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-    let pad = " ".repeat(MAX_ACCOUNTS_BYTES as usize);
-    for (text, want) in [
-        (r#"{"accounts":[{"local_id":"a","signed_in":false},{"local_id":"b","signed_in":true}]}"#.to_string(), true),
-        (r#"{"accounts":[{"local_id":"a","signed_in":false}]}"#.into(), false),
-        (r#"{"accounts":[{"local_id":"a"}]}"#.into(), false),
-        (r#"{"accounts":[{"signed_in":"true"}]}"#.into(), false),
-        (r#"{"accounts":[]}"#.into(), false),
-        ("not json".into(), false),
-        (format!(r#"{{"accounts":[{{"signed_in":true}}]}}{pad}"#), false),
-    ] {
-        std::fs::write(&file, &text).unwrap();
-        assert_eq!(c.chatgpt_signed_in(), want, "{}", &text[..text.len().min(80)]);
-    }
-    assert!(!conns(None).0.chatgpt_signed_in());
-    // A locked ChatGPT row has no `signedIn`, even when the file says so; other rows never have it.
-    std::fs::write(&file, r#"{"accounts":[{"signed_in":true}]}"#).unwrap();
-    let list = c.list();
-    for row in list["kinds"].as_array().unwrap() {
-        let open = row["kind"] == "codex_app_server" && row["locked"].is_null();
-        assert_eq!(row.get("signedIn").is_some(), open, "{row}");
-    }
-    std::fs::remove_dir_all(&d).unwrap();
-}
-
-/// E13c (#82 LOW): a preset saved by E13b as `byok {presetId, model}` starts as `preset`, and the file is
-/// rewritten in the new form once. A direct BYOK and anything that fails the check are not touched by it.
-#[test]
-fn an_old_byok_preset_is_migrated_to_the_preset_kind() {
-    let d = tmp("migrate");
-    let path = d.join("engine/connection.json");
-    write_private(&path, br#"{"kind":"byok","params":{"presetId":"openai","model":"m"}}"#).unwrap();
-    let (c, built) = conns(Some(path.clone()));
-    assert_eq!(c.status(), json!({"seq": 0, "kind": "preset", "state": "ready", "model": "m"}));
-    assert_eq!(built.get(), 1);
-    let new = r#"{"kind":"preset","params":{"model":"m","presetId":"openai"}}"#;
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), new);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
-    }
-    // Starting again reads the new form as it is.
-    assert_eq!(conns(Some(path.clone())).0.status()["kind"], "preset");
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), new);
-    // An unknown id is still migrated (the choice is kept) and reports the build error.
-    write_private(&path, br#"{"kind":"byok","params":{"presetId":"gone","model":"m"}}"#).unwrap();
-    assert_eq!(conns(Some(path.clone())).0.status()["code"], "invalid_params");
-    assert!(std::fs::read_to_string(&path).unwrap().starts_with(r#"{"kind":"preset""#));
-    // A direct BYOK is kept as `byok`; a byok with both fields fails the check and is removed (#74 L1).
-    let direct = br#"{"kind":"byok","params":{"baseUrl":"https://api.example.com/v1","model":"m"}}"#;
-    write_private(&path, direct).unwrap();
-    assert_eq!(conns(Some(path.clone())).0.status()["kind"], "byok");
-    assert_eq!(std::fs::read(&path).unwrap(), direct);
-    write_private(&path, br#"{"kind":"byok","params":{"presetId":"openai","baseUrl":"https://x","model":"m"}}"#)
-        .unwrap();
-    let (c, built) = conns(Some(path.clone()));
-    assert_eq!((c.status()["state"].as_str(), built.get(), path.exists()), (Some("none"), 0, false));
     std::fs::remove_dir_all(&d).unwrap();
 }

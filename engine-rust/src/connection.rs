@@ -34,7 +34,7 @@ impl Kind {
         match self {
             Kind::Byok => "API key",
             Kind::Preset => "Preset",
-            Kind::CodexAppServer => "ChatGPT",
+            Kind::CodexAppServer => "Codex CLI (ChatGPT)",
             Kind::ClaudeCode => "Claude Code",
         }
     }
@@ -46,7 +46,7 @@ impl Kind {
         match self {
             Kind::Byok => &[("baseUrl", true), ("model", true)],
             Kind::Preset => &[("presetId", true), ("model", true)],
-            Kind::CodexAppServer => &[("localId", true), ("model", false)],
+            Kind::CodexAppServer => &[("model", false)],
             Kind::ClaudeCode => &[("model", false)],
         }
     }
@@ -60,8 +60,6 @@ pub const LOCKS: &[(Kind, &str)] =
 pub const LOCKED: &str = "connection_locked";
 const MAX_FIELD_BYTES: usize = 256;
 const MAX_STORE_BYTES: u64 = 16 * 1024;
-/// ADR 0003 §4.2 `chatgpt/accounts.json`, read for `signedIn` only.
-const MAX_ACCOUNTS_BYTES: u64 = 64 * 1024;
 
 pub fn is_locked(kind: Kind) -> bool {
     LOCKS.iter().any(|(k, _)| *k == kind) && !dev_unlocked(kind)
@@ -162,6 +160,8 @@ pub struct Connections {
     presets: Option<PathBuf>,
     seq: Cell<u64>,
     active: RefCell<Option<Active>>,
+    /// Last accepted CLI status result. `None` is "not checked"; a locked row never shows it.
+    codex_signed_in: Cell<Option<bool>>,
     /// Debug test-provider binaries may advertise their synthetic policy; compiled out of release.
     #[cfg(feature = "test-provider")]
     fixture_policy: Cell<bool>,
@@ -189,7 +189,7 @@ fn fixture_capabilities() -> Value {
             })
         })
         .collect();
-    json!({"version": 1, "kinds": kinds})
+    json!({"version": 2, "kinds": kinds})
 }
 
 /// `(Status, changed, refusal)`: the refusal code is `Some` only when nothing ran. A no-op
@@ -212,6 +212,7 @@ impl Connections {
             presets,
             seq: Cell::new(0),
             active: RefCell::new(None),
+            codex_signed_in: Cell::new(None),
             #[cfg(feature = "test-provider")]
             fixture_policy: Cell::new(false),
         };
@@ -295,15 +296,17 @@ impl Connections {
             .map(|&kind| {
                 // C1 production has no real login/adapter yet: every kind is closed. The debug
                 // `rf-engine-c1-test` binary replaces this snapshot with its fixture policy.
+                let locked = is_locked(kind);
+                let can_login = matches!(kind, Kind::CodexAppServer | Kind::ClaudeCode) && !locked;
                 json!({
                     "kind": kind.name(),
-                    "canLogin": false,
+                    "canLogin": can_login,
                     "canChat": false,
                     "executionPolicy": "disabled"
                 })
             })
             .collect();
-        json!({"version": 1, "kinds": kinds})
+        json!({"version": 2, "kinds": kinds})
     }
 
     /// Debug `rf-engine-g2-test` only: the synthetic byok connection can chat, under `fixture`.
@@ -331,9 +334,10 @@ impl Connections {
                 let locked = is_locked(k);
                 let mut row = json!({"kind": k.name(), "available": !locked,
                        "locked": if locked { Some("release_gate") } else { None }, "label": k.label()});
-                // ADR 0005 §2.3: the ChatGPT row only, and only when open (a locked kind's store is not read).
+                // ADR 0005 §2.3: the ChatGPT row only, and only when open. This is the last CLI
+                // status cache, never a Ready/canChat claim.
                 if k == Kind::CodexAppServer && self.open_kind(k).is_ok() {
-                    row["signedIn"] = self.chatgpt_signed_in().into();
+                    row["signedIn"] = self.codex_signed_in.get().unwrap_or(false).into();
                 }
                 row
             })
@@ -386,31 +390,13 @@ impl Connections {
         (self.change(None), true, None)
     }
 
-    /// `_rf/login` and `_rf/chatgpt/*`: the codex kind's account store. Not wired until E-C3.
-    pub fn chatgpt(&self, kind: Option<Kind>) -> Value {
-        match kind.filter(|k| *k == Kind::CodexAppServer) {
-            None => self.refusal(None, "invalid_params"),
-            Some(k) => match self.open_kind(k) {
-                Err(code) => self.refusal(Some(k), code),
-                Ok(_) => self.refusal(Some(k), "unsupported"),
-            },
-        }
+    /// Records one accepted CLI status result (§3.3-3). The fake coordinator is the only caller in C1.
+    pub fn set_codex_signed_in(&self, signed_in: bool) {
+        self.codex_signed_in.set(Some(signed_in));
     }
 
-    /// `signedIn` (ADR 0005 §2.3, #81 LOW-2): an account in the engine data folder's `chatgpt/accounts.json`
-    /// (ADR 0003 §4.2, not a secret) with `signed_in: true`. The file only: no keychain, no network, no
-    /// token, name or count leaves this function. Missing, too large or unreadable is false.
-    fn chatgpt_signed_in(&self) -> bool {
-        let Some(dir) = self.store.as_ref().and_then(|p| p.parent()) else { return false };
-        let Ok(f) = std::fs::File::open(dir.join("chatgpt/accounts.json")) else { return false };
-        let mut text = String::new();
-        let read = std::io::Read::read_to_string(&mut std::io::Read::take(f, MAX_ACCOUNTS_BYTES + 1), &mut text);
-        if read.is_err() || text.len() as u64 > MAX_ACCOUNTS_BYTES {
-            return false;
-        }
-        let file: Option<Value> = serde_json::from_str(&text).ok();
-        let accounts = file.as_ref().and_then(|v| v.get("accounts")?.as_array());
-        accounts.is_some_and(|a| a.iter().any(|x| x.get("signed_in") == Some(&Value::Bool(true))))
+    pub fn codex_signed_in(&self) -> Option<bool> {
+        self.codex_signed_in.get()
     }
 
     fn load(&self) -> Option<(Kind, Map<String, Value>)> {
@@ -507,7 +493,7 @@ fn check_params(kind: Kind, params: Map<String, Value>) -> Option<Map<String, Va
 
 /// Fixed connection-control codes (G4-C ARCH §3.2). A refusal keeps the previous Status and never
 /// sends `_rf/connection`; the code travels in `error.data.code` and `Status.code` alike.
-pub const CONTROL_CODES: [&str; 28] = [
+pub const CONTROL_CODES: [&str; 35] = [
     "connection_locked",
     "connection_busy",
     "unsupported",
@@ -534,6 +520,13 @@ pub const CONTROL_CODES: [&str; 28] = [
     "chatgpt_client_invalid",
     "chatgpt_storage_failed",
     "chatgpt_unsupported",
+    "codex_signin_required",
+    "codex_auth_method_unsupported",
+    "codex_login_interaction_required",
+    "codex_login_cancelled",
+    "codex_login_timeout",
+    "codex_consent_required",
+    "codex_policy_overridden",
     "codex_unavailable",
     "codex_version_unsupported",
 ];
@@ -558,31 +551,11 @@ pub(crate) fn exact_object(p: Option<Value>, allowed: &[&str]) -> Option<Map<Str
     Some(object)
 }
 
-/// A non-secret display/identifier field: printable, non-empty, at most 256 bytes.
-pub(crate) fn plain_field(value: &Value) -> Option<&str> {
-    value
-        .as_str()
-        .filter(|text| !text.is_empty() && text.len() <= MAX_FIELD_BYTES && !text.chars().any(char::is_control))
-}
-
-/// `_rf/login`: `{kind:"codex_app_server", localId?}` or `{kind:"claude_code"}` only.
+/// `_rf/login`: `{kind:"codex_app_server"}` or `{kind:"claude_code"}` only.
 fn parse_login(p: Option<Value>) -> Option<Kind> {
-    let object = exact_object(p, &["kind", "localId"])?;
+    let object = exact_object(p, &["kind"])?;
     let kind = Kind::parse(object.get("kind")?.as_str()?)?;
-    match kind {
-        Kind::CodexAppServer => {
-            if let Some(local_id) = object.get("localId") {
-                plain_field(local_id)?;
-            }
-        }
-        Kind::ClaudeCode => {
-            if object.contains_key("localId") {
-                return None;
-            }
-        }
-        Kind::Byok | Kind::Preset => return None,
-    }
-    Some(kind)
+    matches!(kind, Kind::CodexAppServer | Kind::ClaudeCode).then_some(kind)
 }
 
 /// `a_` + 32 lowercase hex.
@@ -601,37 +574,10 @@ fn parse_cancel(p: Option<Value>) -> Option<()> {
     Some(())
 }
 
-/// Account method params, exact. `list` is `{}`; `setActive`/`signOut` take `{localId}`;
-/// `rename` takes `{localId,label}`.
-fn parse_accounts(method: &str, p: Option<Value>) -> Option<()> {
-    let object = exact_object(
-        p,
-        if method.ends_with("/rename") {
-            &["localId", "label"]
-        } else if method.ends_with("/list") {
-            &[]
-        } else {
-            &["localId"]
-        },
-    )?;
-    match method {
-        "_rf/chatgpt/accounts/list" => (object.is_empty()).then_some(()),
-        "_rf/chatgpt/accounts/rename" => {
-            if object.len() != 2 {
-                return None;
-            }
-            plain_field(object.get("localId")?)?;
-            plain_field(object.get("label")?)?;
-            Some(())
-        }
-        _ => {
-            if object.len() != 1 {
-                return None;
-            }
-            plain_field(object.get("localId")?)?;
-            Some(())
-        }
-    }
+/// Claude cancel in a production engine: strict id, then an idempotent no-op (no attempt is wired).
+fn cancel(p: Option<Value>) -> Result<Value, HandlerError> {
+    parse_cancel(p).ok_or(HandlerError::InvalidParamsCode("invalid_params"))?;
+    Ok(json!({}))
 }
 
 /// `_rf/login` in a production engine: locked kinds are refused before any account access; a kind
@@ -642,18 +588,18 @@ fn login(c: &Connections, p: Option<Value>) -> Result<Value, HandlerError> {
     Err(HandlerError::Connection("unsupported"))
 }
 
-/// Cancel is an idempotent no-op when no matching attempt exists; the production engine has none.
-fn cancel(p: Option<Value>) -> Result<Value, HandlerError> {
+/// Codex cancel in a production engine. Locked kinds are refused; unlocked C1 has no real attempt.
+fn codex_cancel(c: &Connections, p: Option<Value>) -> Result<Value, HandlerError> {
     parse_cancel(p).ok_or(HandlerError::InvalidParamsCode("invalid_params"))?;
+    c.open_kind(Kind::CodexAppServer).map_err(control_error)?;
     Ok(json!({}))
 }
 
-/// Account methods in a production engine: the codex kind is locked in release, and no account store
-/// is wired yet. The lock check stays before any store access.
-fn accounts(c: &Connections, method: &str, p: Option<Value>) -> Result<Value, HandlerError> {
-    parse_accounts(method, p).ok_or(HandlerError::InvalidParamsCode("invalid_params"))?;
+/// Production `_rf/codex/status`: the real runner is not wired in C1, and the lock is checked first.
+fn codex_status(c: &Connections, p: Option<Value>) -> Result<Value, HandlerError> {
+    exact_empty(p)?;
     c.open_kind(Kind::CodexAppServer).map_err(control_error)?;
-    Err(HandlerError::Connection("unsupported"))
+    Err(HandlerError::Connection("codex_unavailable"))
 }
 
 /// Registers `session/prompt` (its model comes from `picker`, so every turn goes through `open_kind`) and
@@ -736,24 +682,23 @@ fn register_inner(
             Box::pin(async move { login(&c, p) })
         }),
     );
-    for method in ["_rf/chatgpt/login/cancel", "_rf/claude/login/cancel"] {
-        engine.register(method, Rc::new(move |p, _ctx| Box::pin(async move { cancel(p) })));
-    }
-    for method in [
-        "_rf/chatgpt/accounts/list",
-        "_rf/chatgpt/accounts/setActive",
-        "_rf/chatgpt/accounts/rename",
-        "_rf/chatgpt/accounts/signOut",
-    ] {
-        let conn = c.clone();
-        engine.register(
-            method,
-            Rc::new(move |p, _ctx| {
-                let c = conn.clone();
-                Box::pin(async move { accounts(&c, method, p) })
-            }),
-        );
-    }
+    let status_conn = c.clone();
+    engine.register(
+        "_rf/codex/status",
+        Rc::new(move |p, _ctx| {
+            let c = status_conn.clone();
+            Box::pin(async move { codex_status(&c, p) })
+        }),
+    );
+    let codex_cancel_conn = c.clone();
+    engine.register(
+        "_rf/codex/login/cancel",
+        Rc::new(move |p, _ctx| {
+            let c = codex_cancel_conn.clone();
+            Box::pin(async move { codex_cancel(&c, p) })
+        }),
+    );
+    engine.register("_rf/claude/login/cancel", Rc::new(move |p, _ctx| Box::pin(async move { cancel(p) })));
 }
 
 #[cfg(test)]

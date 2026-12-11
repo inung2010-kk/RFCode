@@ -8,7 +8,7 @@
 #[cfg(unix)]
 pub mod claude_code;
 #[cfg(unix)]
-pub mod codex_app_server;
+pub mod codex_cli;
 
 use crate::sse::{Sse, SseError};
 use serde::Deserialize;

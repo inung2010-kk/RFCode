@@ -102,6 +102,7 @@ fn the_engine_reads_only_known_env_names() {
         "connection.rs:RF_ENGINE_DEV_UNLOCK",
         "provider/claude_code/child.rs:RF_BRIDGE_KEY",
         "provider/claude_code/child.rs:RF_BRIDGE_SOCKET",
+        "provider/codex_cli.rs:HOME",
         "workspace.rs:HOME",
     ];
     assert_eq!(seen.iter().map(String::as_str).collect::<Vec<_>>(), want);

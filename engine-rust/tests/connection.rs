@@ -62,8 +62,6 @@ fn l1_locked_kinds_are_shown_locked_and_every_path_refuses() {
             ("_rf/setConnection", json!({"kind": "claude_code", "params": {}})),
             ("_rf/setConnection", json!({"kind": "codex_app_server", "params": {"localId": "a"}})),
             ("_rf/login", json!({"kind": "codex_app_server"})),
-            ("_rf/chatgpt/accounts/signOut", json!({"localId": "a"})),
-            ("_rf/chatgpt/accounts/setActive", json!({"localId": "a"})),
             ("_rf/disconnect", json!({"kind": "claude_code"})),
             ("session/prompt", json!({"sessionId": "s1", "prompt": [{"type": "text", "text": "x"}]})),
         ],
@@ -74,13 +72,13 @@ fn l1_locked_kinds_are_shown_locked_and_every_path_refuses() {
     }
     assert_eq!(kind_row(&r[0], "byok"), json!({"kind":"byok","available":true,"locked":null,"label":"API key"}));
     assert_eq!(r[0]["active"], json!({"seq": 0, "kind": null, "state": "none"}));
-    for (i, res) in r.iter().enumerate().take(7).skip(1) {
+    for (i, res) in r.iter().enumerate().take(5).skip(1) {
         assert_eq!(res["code"], -32004, "call {}", i + 1);
         assert_eq!(res["data"]["code"], "connection_locked", "call {}", i + 1);
         assert!(res.get("seq").is_none(), "a refusal has no Status seq");
     }
     // G2-E: an unknown session is refused before any provider lookup.
-    assert_eq!(r[7]["code"], -32602);
+    assert_eq!(r[5]["code"], -32602);
     assert!(!text.contains("_rf/connection\""), "no state change, no notification");
     assert!(!store(&h).exists(), "nothing saved");
     std::fs::remove_dir_all(&h).unwrap();
@@ -143,7 +141,7 @@ fn capabilities_and_list_accept_only_an_empty_object() {
     }
     let (ok, _) = run(&h, None, &[("_rf/listConnections", json!({})), ("_rf/connection/capabilities", json!({}))]);
     assert_eq!(ok[0]["active"], json!({"seq": 0, "kind": null, "state": "none"}));
-    assert_eq!(ok[1]["version"], 1);
+    assert_eq!(ok[1]["version"], 2);
     std::fs::remove_dir_all(&h).unwrap();
 }
 
@@ -230,28 +228,5 @@ fn a_change_sends_one_connection_notification_equal_to_the_status() {
     assert_eq!(r[0]["seq"], 1);
     assert_eq!(r[1], json!({"seq": 2, "kind": null, "state": "none"}));
     assert_eq!(notes, vec![r[0].clone(), r[1].clone()]);
-    std::fs::remove_dir_all(&h).unwrap();
-}
-
-/// #81 LOW-2 through the binary: with codex unlocked (dev only), its row says `signedIn` from the data
-/// folder's `chatgpt/accounts.json`; no other row has it, and no account detail is in the output.
-#[cfg(feature = "dev-unlock")]
-#[test]
-fn signed_in_shows_on_the_open_chatgpt_row_only() {
-    let h = home("signed");
-    let file = store(&h).with_file_name("chatgpt/accounts.json");
-    let list = |h: &Path| run(h, Some("codex_app_server"), &[("_rf/listConnections", json!({}))]);
-    assert_eq!(kind_row(&list(&h).0[0], "codex_app_server")["signedIn"], false);
-    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-    std::fs::write(&file, r#"{"accounts":[{"local_id":"acct-1","email":"a@example.com","signed_in":true}]}"#).unwrap();
-    let (r, text) = list(&h);
-    assert_eq!(kind_row(&r[0], "codex_app_server")["signedIn"], true);
-    for k in ["byok", "claude_code"] {
-        assert_eq!(kind_row(&r[0], k).get("signedIn"), None, "{k}");
-    }
-    assert!(!text.contains("acct-1") && !text.contains("example.com"));
-    // Locked again (claude unlocked instead): no `signedIn` even though the file says so.
-    let (r, _) = run(&h, Some("claude_code"), &[("_rf/listConnections", json!({}))]);
-    assert_eq!(kind_row(&r[0], "codex_app_server").get("signedIn"), None);
     std::fs::remove_dir_all(&h).unwrap();
 }
