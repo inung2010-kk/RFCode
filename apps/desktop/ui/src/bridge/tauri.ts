@@ -1,11 +1,11 @@
 import { Channel, SERIALIZE_TO_IPC_FN, invoke } from "@tauri-apps/api/core";
-import { attachBody, encodeRaw } from "./raw";
+import { attachBody, commandBody } from "./raw";
 import type { Transport } from "./transport";
 
 // The typed request is built as before; only the wire form is raw UTF-8 JSON bytes.
-// An over-limit body throws before invoke, which callWithTimeout reports as an error.
+// An unregistered command or an over-limit body throws before invoke, which callWithTimeout reports as an error.
 export const tauriTransport: Transport = {
-  invoke: (command, request) => invoke(command, encodeRaw(request)),
+  invoke: (command, request) => invoke(command, commandBody(command, request)),
   attach: (request, onMessage) => {
     const channel = new Channel<unknown>();
     channel.onmessage = onMessage;
