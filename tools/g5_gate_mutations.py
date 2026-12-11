@@ -175,19 +175,33 @@ MUTATIONS = [
             value = _js_unescape(raw)''',
     ),
     (
-        "install evidence substring check restored",
+        "npm token match narrowed to command start",
         HERE / "g5_npm_lock_check.py",
-        '''            exact_ignore = "--ignore-scripts" in tokens
-            negated = any(
-                token.startswith("--ignore-scripts=") or token == "--no-ignore-scripts" for token in tokens
-            )''',
-        '''            exact_ignore = "--ignore-scripts" in command
-            negated = False''',
+        '''        for match in re.finditer(r"(?<![\\w-])npm(?![\\w-])", segment):''',
+        '''        for match in re.finditer(r"(?:^|[\\s;&|()])npm(?=\\s|$)", segment):''',
+    ),
+    (
+        "ignore-scripts value check removed",
+        HERE / "g5_npm_lock_check.py",
+        '''def _ignore_scripts_ok(tokens):
+    for token in tokens:
+        if token == "--no-ignore-scripts" or token.startswith("--ignore-scripts=false"):
+            return False
+    for index, token in enumerate(tokens):
+        if token == "--ignore-scripts=true":
+            return True
+        if token == "--ignore-scripts":
+            if index + 1 < len(tokens) and not tokens[index + 1].startswith("-"):
+                return False
+            return True
+    return False''',
+        '''def _ignore_scripts_ok(tokens):
+    return "--ignore-scripts" in tokens''',
     ),
     (
         "shell connector split removed",
         HERE / "g5_npm_lock_check.py",
-        '''    for segment in re.split(r"&&|\\|\\||;|\\||\\n", text):''',
+        '''    for segment in re.split(r"&&|\\|\\||;|\\||&|\\n", text):''',
         '''    for segment in [text]:''',
     ),
     (

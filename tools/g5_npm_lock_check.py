@@ -56,6 +56,117 @@ NPM_VALUE_OPTIONS = {
     "--location",
     "--prefer-dedupe",
 }
+NPM_BOOLEAN_OPTIONS = {
+    "-g",
+    "--global",
+    "-S",
+    "--save",
+    "-D",
+    "--save-dev",
+    "-O",
+    "--save-optional",
+    "-E",
+    "--save-exact",
+    "--save-peer",
+    "--save-bundle",
+    "--no-save",
+    "--package-lock-only",
+    "--no-package-lock",
+    "--ignore-scripts",
+    "--foreground-scripts",
+    "--no-audit",
+    "--no-fund",
+    "--dry-run",
+    "--json",
+    "--long",
+    "--parseable",
+    "--global-style",
+    "--legacy-peer-deps",
+    "--strict-peer-deps",
+    "--prefer-offline",
+    "--prefer-online",
+    "--offline",
+    "--no-progress",
+    "-s",
+    "--silent",
+    "-q",
+    "--quiet",
+    "--verbose",
+    "--no-color",
+    "--color",
+    "--unicode",
+    "--no-unicode",
+    "-y",
+    "--yes",
+    "-f",
+    "--force",
+    "--workspaces",
+    "--include-workspace-root",
+    "--install-links",
+    "--no-bin-links",
+    "--bin-links",
+    "--no-optional",
+    "--optional",
+}
+NPM_INSTALL_SUBCOMMANDS = {"ci", "clean-install", "install", "isntall", "i", "add", "in"}
+NPM_NON_INSTALL_SUBCOMMANDS = {
+    "access",
+    "audit",
+    "bin",
+    "bugs",
+    "c",
+    "completion",
+    "config",
+    "create",
+    "dedupe",
+    "deprecate",
+    "dist-tag",
+    "docs",
+    "doctor",
+    "exec",
+    "explain",
+    "explore",
+    "fund",
+    "help",
+    "home",
+    "hook",
+    "info",
+    "init",
+    "link",
+    "list",
+    "login",
+    "logout",
+    "ls",
+    "outdated",
+    "owner",
+    "pack",
+    "ping",
+    "prefix",
+    "profile",
+    "prune",
+    "publish",
+    "query",
+    "repo",
+    "restart",
+    "root",
+    "run",
+    "search",
+    "shrinkwrap",
+    "start",
+    "stop",
+    "team",
+    "test",
+    "token",
+    "unlink",
+    "unpublish",
+    "update",
+    "version",
+    "view",
+    "whoami",
+    "why",
+    "x",
+}
+SHELL_NOISE = str.maketrans({'"': " ", "'": " ", "`": " ", "$": " ", "(": " ", ")": " ", "{": " ", "}": " "})
 
 
 def _load(path):
@@ -288,33 +399,87 @@ def _npmrc_values(path):
     return values
 
 
-def _npm_commands(text):
-    """Yield (command, (subcommand, tokens)) for each shell-separated npm call.
-
-    A shell connector starts a new command: `npm ci --ignore-scripts && npm
-    install` is two commands. A malformed quote yields a command with no tokens
-    so the caller fails closed instead of treating the raw text as evidence.
-    """
-    for segment in re.split(r"&&|\|\||;|\||\n", text):
-        match = re.search(r"(?:^|[\s;&|()])npm(?=\s|$)", segment)
-        if not match:
-            continue
-        command = segment[match.start() :].strip()
-        try:
-            tokens = shlex.split(command)
-        except ValueError:
-            yield command, None
-            continue
-        if not tokens or tokens[0] != "npm":
-            continue
-        index = 1
-        while index < len(tokens) and tokens[index].startswith("-"):
-            if tokens[index] in NPM_VALUE_OPTIONS and index + 1 < len(tokens):
+def _strip_shell_comment(line):
+    quote = None
+    index = 0
+    while index < len(line):
+        ch = line[index]
+        if quote:
+            if ch == "\\" and quote != "'":
                 index += 2
-            else:
-                index += 1
-        subcommand = tokens[index] if index < len(tokens) and not tokens[index].startswith("-") else None
-        yield command, (subcommand, tokens)
+                continue
+            if ch == quote:
+                quote = None
+            index += 1
+            continue
+        if ch in "'\"`":
+            quote = ch
+            index += 1
+            continue
+        if ch == "#" and (index == 0 or line[index - 1].isspace()):
+            return line[:index]
+        index += 1
+    return line
+
+
+def _ignore_scripts_ok(tokens):
+    for token in tokens:
+        if token == "--no-ignore-scripts" or token.startswith("--ignore-scripts=false"):
+            return False
+    for index, token in enumerate(tokens):
+        if token == "--ignore-scripts=true":
+            return True
+        if token == "--ignore-scripts":
+            if index + 1 < len(tokens) and not tokens[index + 1].startswith("-"):
+                return False
+            return True
+    return False
+
+
+def _npm_commands(text):
+    """Yield (command, (subcommand, tokens)) for every npm token in the text.
+
+    Shell connectors start a new command. Quoting, command substitution and
+    backticks are neutralised before tokenization. An npm token that cannot be
+    parsed yields a parsed value of None so the caller fails closed instead of
+    skipping it.
+    """
+    text = _strip_shell_comment(text)
+    for segment in re.split(r"&&|\|\||;|\||&|\n", text):
+        for match in re.finditer(r"(?<![\w-])npm(?![\w-])", segment):
+            command = " ".join(segment[match.start() :].strip().split())
+            clean = command.translate(SHELL_NOISE)
+            try:
+                tokens = shlex.split(clean)
+            except ValueError:
+                yield command, None
+                continue
+            if not tokens or tokens[0] != "npm":
+                yield command, None
+                continue
+            index = 1
+            unknown_option = False
+            while index < len(tokens) and tokens[index].startswith("-"):
+                token = tokens[index]
+                key = token.split("=", 1)[0]
+                if key in NPM_VALUE_OPTIONS:
+                    if "=" in token:
+                        index += 1
+                    elif index + 1 < len(tokens):
+                        index += 2
+                    else:
+                        unknown_option = True
+                        break
+                elif token in NPM_BOOLEAN_OPTIONS:
+                    index += 1
+                else:
+                    unknown_option = True
+                    break
+            if unknown_option:
+                yield command, (None, tokens)
+                continue
+            subcommand = tokens[index] if index < len(tokens) and not tokens[index].startswith("-") else None
+            yield command, (subcommand, tokens)
 
 
 def _install_evidence(repo_root):
@@ -331,19 +496,21 @@ def _install_evidence(repo_root):
         item = {"path": path.relative_to(root).as_posix(), "line": line_number, "command": command}
         if parsed is not None:
             subcommand, tokens = parsed
-            exact_ignore = "--ignore-scripts" in tokens
-            negated = any(
-                token.startswith("--ignore-scripts=") or token == "--no-ignore-scripts" for token in tokens
-            )
-            if subcommand == "ci" and exact_ignore and not negated:
-                evidence.append(item)
+            if subcommand in NPM_NON_INSTALL_SUBCOMMANDS:
+                return
+            if subcommand in NPM_INSTALL_SUBCOMMANDS:
+                if subcommand == "ci" and _ignore_scripts_ok(tokens):
+                    evidence.append(item)
+                    return
+                forbidden.append(item)
+                return
+            if subcommand is None and any(token in ("--version", "-v", "--help", "-h") for token in tokens):
                 return
         forbidden.append(item)
 
     def scan_text(path, text):
         for line_number, raw in enumerate(text.splitlines(), 1):
-            line = raw.split("#", 1)[0]
-            for command, parsed in _npm_commands(line):
+            for command, parsed in _npm_commands(raw):
                 record(path, line_number, command, parsed)
 
     candidates = set()
@@ -847,12 +1014,29 @@ def self_test():
             ("a second npm install still fails", "npm ci --ignore-scripts && npm install"),
             ("an echoed --ignore-scripts is not evidence", "npm ci && echo --ignore-scripts"),
             ("a semicolon-separated npm install still fails", "npm ci --ignore-scripts; npm install"),
+            ("a single & connector still fails", "npm ci & npm install"),
+            ("ignore-scripts with a false value still fails", "npm ci --ignore-scripts false"),
+            ("double-quoted npm install still fails", 'run: "npm install"'),
+            ("single-quoted npm install still fails", "run: 'npm install'"),
+            ("command substitution npm install still fails", "$(npm install)"),
+            ("backtick npm install still fails", "`npm install`"),
+            ("parenthesized npm install still fails", "(npm install)"),
+            ("an echoed npm install still fails", 'echo "npm install"'),
         ):
             (workflow / "ci.yml").write_text("run: " + command + "\n", encoding="utf-8")
             expect(
                 run(fs_lock, None, cache, False, now, True, {}, lifecycle_policy=policy, repo_root=root, install_command="npm ci --ignore-scripts")[1] == 1,
                 label,
             )
+        for label, command in (
+            ("ignore-scripts=true is evidence", "npm ci --ignore-scripts=true"),
+            ("a later boolean flag is evidence", "npm ci --ignore-scripts --foreground-scripts"),
+        ):
+            (workflow / "ci.yml").write_text("run: " + command + "\n", encoding="utf-8")
+            result, rc = run(
+                fs_lock, None, cache, False, now, True, {}, lifecycle_policy=policy, repo_root=root, install_command="npm ci --ignore-scripts"
+            )
+            expect(rc == 0 and result["installEvidence"]["status"] == "PASS", label)
 
     return {"checks": len(checks), "passed": len(checks), "self_test": "PASS"}
 

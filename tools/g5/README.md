@@ -168,3 +168,12 @@ line into INCOMPLETE (exit 2) for release use.
 - These are deliberate escape formats, documented alongside the residual risk
   of a malicious public-repository writer and rewrites outside the fingerprint
   threshold.
+
+### Shell parsing limits
+
+- npm evidence parsing is conservative. A `;` inside a quoted argument is still
+  split as a command boundary and can fail an otherwise safe command. Unknown
+  npm options also fail closed because the gate cannot tell whether they consume
+  the next token. Both are false-positive directions, never a pass-side bypass.
+- `#` is treated as a comment only outside quotes. A quoted `#` is kept and can
+  cause a fail if it is followed by an npm install token.
