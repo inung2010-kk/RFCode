@@ -1403,7 +1403,9 @@ fn session_time(then_ms: u64, now_ms: u64, utc_offset: i64) -> (String, String) 
         let s = now_ms.saturating_sub(then_ms) / 1000;
         return match s {
             0..60 => ("now".into(), "just now".into()),
-            60..3600 => (format!("{}m", s / 60), format!("{} minutes ago", s / 60)),
+            60..120 => ("1m".into(), "1 minute ago".into()),
+            120..3600 => (format!("{}m", s / 60), format!("{} minutes ago", s / 60)),
+            3600..7200 => ("1h".into(), "1 hour ago".into()),
             _ => (format!("{}h", s / 3600), format!("{} hours ago", s / 3600)),
         };
     }
@@ -1620,5 +1622,21 @@ mod tests {
         assert_eq!(session_time(late, NOON, 9 * 3600).0, "13h", "08:00 and 21:00 the same day in UTC+9");
         // A clock that went back: never a negative time.
         assert_eq!(session_time(NOON + 60_000, NOON, 0).0, "now");
+    }
+
+    #[test]
+    fn g4ab_spoken_session_times_use_singular_until_the_second_whole_unit() {
+        for (elapsed_ms, short, spoken) in [
+            (59_999, "now", "just now"),
+            (60_000, "1m", "1 minute ago"),
+            (119_999, "1m", "1 minute ago"),
+            (120_000, "2m", "2 minutes ago"),
+            (3_599_999, "59m", "59 minutes ago"),
+            (3_600_000, "1h", "1 hour ago"),
+            (7_199_999, "1h", "1 hour ago"),
+            (7_200_000, "2h", "2 hours ago"),
+        ] {
+            assert_eq!(session_time(NOON, NOON + elapsed_ms, 0), (short.into(), spoken.into()), "{elapsed_ms}");
+        }
     }
 }
