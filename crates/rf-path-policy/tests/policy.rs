@@ -163,6 +163,65 @@ fn selection_rejects_case_variants_of_home_library_and_trash() {
 }
 
 #[test]
+fn home_directories_allow_korean_and_cjk_but_reject_library_variants() {
+    let fx = Fixture::new("home-cjk");
+    for dir in [
+        "프로젝트",
+        "프로젝트/RFCode",
+        "작업실",
+        "작업실/Winter",
+        "개발폴더/RFCode",
+        "테스트",
+        "가나다라마바사",
+        "日本語/app",
+    ] {
+        let path = fx.home.join(dir);
+        fs::create_dir_all(&path).unwrap();
+        assert!(validate_selection(&path, &fx.home).is_ok(), "{dir}");
+    }
+
+    // A fresh fixture per spelling also works on a case-sensitive volume.
+    for name in ["Library", "library", "LIBRARY", "LiBrArY"] {
+        let fx = Fixture::new("home-library");
+        let path = fx.home.join(name);
+        fs::create_dir_all(&path).unwrap();
+        assert_eq!(
+            validate_selection(&path, &fx.home).unwrap_err(),
+            PathError::Forbidden,
+            "{name}"
+        );
+    }
+    let fx = Fixture::new("home-library-sub");
+    let sub = fx.home.join("library/sub");
+    fs::create_dir_all(&sub).unwrap();
+    assert_eq!(
+        validate_selection(&sub, &fx.home).unwrap_err(),
+        PathError::Forbidden
+    );
+
+    for name in [".Trash", ".trash"] {
+        let fx = Fixture::new("home-trash");
+        let path = fx.home.join(name);
+        fs::create_dir_all(&path).unwrap();
+        assert_eq!(
+            validate_selection(&path, &fx.home).unwrap_err(),
+            PathError::Forbidden,
+            "{name}"
+        );
+    }
+    for name in [".Kube", ".ſsh"] {
+        let fx = Fixture::new("home-alias");
+        let path = fx.home.join(name);
+        fs::create_dir_all(&path).unwrap();
+        assert_eq!(
+            validate_selection(&path, &fx.home).unwrap_err(),
+            PathError::Forbidden,
+            "{name}"
+        );
+    }
+}
+
+#[test]
 fn selection_resolves_the_initial_symlink_but_rejects_a_forbidden_target() {
     let fx = Fixture::new("selection-link");
     let link = fx.home.join("Projects/link");

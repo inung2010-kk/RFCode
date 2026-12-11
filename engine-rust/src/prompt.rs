@@ -11,9 +11,11 @@ use crate::provider::{Delta, Stream, StreamError};
 use crate::session::Sessions;
 #[cfg(feature = "test-provider")]
 use crate::session::TurnGuard;
-#[cfg(feature = "test-provider")]
-use crate::workspace::identity_json;
 use crate::workspace::WorkspaceState;
+#[cfg(feature = "test-provider")]
+use crate::workspace::{identity_json, map_path};
+#[cfg(feature = "test-provider")]
+use rf_path_policy::PathError;
 use serde_json::{json, Value};
 use std::{future::Future, pin::Pin, rc::Rc};
 use tokio::io::{AsyncRead, AsyncReadExt};
@@ -182,6 +184,7 @@ async fn run(
                         session_value,
                         stop,
                         guard: guard.as_ref(),
+                        sessions: sessions.as_ref(),
                         workspace: workspace.as_deref(),
                         g4b,
                     };
@@ -208,8 +211,20 @@ struct ToolTurn<'a> {
     session_value: Value,
     stop: &'a str,
     guard: Option<&'a TurnGuard>,
+    sessions: Option<&'a Rc<Sessions>>,
     workspace: Option<&'a WorkspaceState>,
     g4b: bool,
+}
+
+/// G4B1-L2: a root-level preview failure in the approval path gets the same fail-closed treatment
+/// as the prompt-start revalidation: every running turn and pending approval is cancelled and the
+/// wire error is the workspace_* one (-32602 + data.code, or -32603 when the root is unavailable).
+#[cfg(feature = "test-provider")]
+fn root_error(error: PathError) -> Option<HandlerError> {
+    match error {
+        PathError::Changed | PathError::Forbidden | PathError::Unavailable => Some(map_path(error)),
+        _ => None,
+    }
 }
 
 /// A complete tool call must end with `tool_calls` and a normal stream end. Only one call is
@@ -278,7 +293,16 @@ async fn finish_tools(ctx: &Ctx, mut tools: ToolCalls, turn: &ToolTurn<'_>) -> R
             if let Some((first, workspace)) = binding {
                 let again = match workspace.preview("g4b-simulation.txt") {
                     Ok(preview) => preview,
-                    Err(error) => return tool_failure(ctx, turn.session_value.clone(), error.code()).await,
+                    Err(error) => {
+                        if let Some(root) = root_error(error) {
+                            if let Some(sessions) = turn.sessions {
+                                sessions.cancel_all();
+                            }
+                            ctx.cancel_all_permissions();
+                            return Err(root);
+                        }
+                        return tool_failure(ctx, turn.session_value.clone(), error.code()).await;
+                    }
                 };
                 if again != first {
                     return tool_failure(ctx, turn.session_value.clone(), "path_race").await;

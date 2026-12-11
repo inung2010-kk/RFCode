@@ -287,10 +287,19 @@ fn a_root_change_before_allow_stops_the_simulation() {
     let mut p = Proc::new(&fx);
     p.init();
     p.open(&fx);
-    let session = p.new_session(&fx);
+    let target = p.new_session(&fx);
+    let running = p.new_session(&fx);
+    let slow_id = p.next;
+    p.next += 1;
+    send_prompt(&mut p, slow_id, &running, "[g2:slow]");
+    loop {
+        if update_text(&p.read()).is_some() {
+            break;
+        }
+    }
     let id = p.next;
     p.next += 1;
-    send_prompt(&mut p, id, &session, "[g4b:simulation]");
+    send_prompt(&mut p, id, &target, "[g4b:simulation]");
     let request = loop {
         let value = p.read();
         if value["method"] == "session/request_permission" {
@@ -299,22 +308,28 @@ fn a_root_change_before_allow_stops_the_simulation() {
     };
     fs::rename(&fx.root, fx.base.join("root-old")).unwrap();
     p.respond(&request["id"], json!({"outcome":{"outcome":"selected","optionId":"allow-once"}}));
-    let (mut error, mut text) = (None, String::new());
-    let reply = loop {
+    let (mut reply, mut slow, mut text) = (None, None, String::new());
+    while reply.is_none() || slow.is_none() {
         let value = p.read();
-        if value["method"] == "_rf/error" {
-            error = Some(value.clone());
-        }
-        if let Some(chunk) = update_text(&value) {
-            text.push_str(chunk);
-        }
         if value["id"] == json!(id) {
-            break value;
+            reply = Some(value);
+        } else if value["id"] == json!(slow_id) {
+            slow = Some(value);
+        } else if value["params"]["sessionId"] == json!(target) {
+            if let Some(chunk) = update_text(&value) {
+                text.push_str(chunk);
+            }
         }
-    };
-    assert_eq!(error.unwrap()["params"]["code"], "workspace_changed");
+    }
+    let reply = reply.unwrap();
+    assert_eq!(reply["error"]["code"], -32602);
+    assert_eq!(reply["error"]["data"]["code"], "workspace_changed");
     assert!(text.is_empty(), "the simulation text must not be sent: {text}");
-    assert_eq!(reply["error"]["code"], -32603);
+    assert_eq!(slow.unwrap()["result"]["stopReason"], "cancelled");
+    let listed = p.request("_rf/session/list", json!({}));
+    for row in listed["result"]["sessions"].as_array().unwrap() {
+        assert_eq!(row["state"], "idle");
+    }
 }
 
 #[test]

@@ -575,8 +575,11 @@ fn same_path_ci(path: &Path, other: &Path) -> bool {
     }
 }
 
-/// `home/<name>` below the (case-insensitive) home prefix, with the protected-name alias rule for
-/// the folder itself so `library`, `Library` and Unicode aliases are all refused.
+/// `home/<name>` below the (case-insensitive) home prefix. Dot-prefixed entries (`.ssh`, `.trash`,
+/// …) keep the protected-name alias rule (`like_name`, anchored by the leading `.`). Non-dot
+/// entries (`library`) use ASCII case-insensitive equality so normal 3–7 character non-ASCII home
+/// folders such as `~/프로젝트` or `~/작업실` are never falsely rejected; on macOS, `canonicalize`
+/// already resolves any APFS alias of an existing `~/Library` to `"Library"` before this check.
 fn under_home_dir(path: &Path, home: &Path, name: &str) -> bool {
     let mut items = path.components();
     for want in home.components() {
@@ -590,7 +593,13 @@ fn under_home_dir(path: &Path, home: &Path, name: &str) -> bool {
     let Some(Component::Normal(next)) = items.next() else {
         return false;
     };
-    next.to_str().is_some_and(|next| like_name(next, name))
+    next.to_str().is_some_and(|next| {
+        if name.starts_with('.') {
+            like_name(next, name)
+        } else {
+            next.eq_ignore_ascii_case(name)
+        }
+    })
 }
 
 fn is_forbidden(path: &Path, home: &Path) -> bool {
@@ -621,8 +630,8 @@ fn is_forbidden(path: &Path, home: &Path) -> bool {
     {
         return true;
     }
-    // Lowercase on purpose: `like_name` expects a lowercase ASCII pattern and its alias rule
-    // already ignores ASCII case (`library`, `Library`, `LiBrArY`).
+    // Lowercase on purpose: `like_name` expects a lowercase ASCII pattern. Dot names keep the
+    // alias rule in `under_home_dir`; non-dot names use ASCII case-insensitive equality.
     const HOME_DIRS: [&str; 8] = [
         "library", ".ssh", ".gnupg", ".aws", ".azure", ".kube", ".config", ".trash",
     ];
@@ -898,6 +907,35 @@ mod tests {
             relative_parts(&"a/".repeat(65)).unwrap_err(),
             PathError::Invalid
         );
+    }
+
+    #[test]
+    fn home_dir_matcher_keeps_aliases_only_for_dot_names() {
+        let home = Path::new("/Users/me");
+        for path in [
+            "/Users/me/프로젝트",
+            "/Users/me/작업실",
+            "/Users/me/日本語",
+            "/Users/me/가나다라마바사",
+        ] {
+            assert!(!under_home_dir(Path::new(path), home, "library"), "{path}");
+        }
+        for path in [
+            "/Users/me/Library",
+            "/Users/me/library",
+            "/Users/me/LIBRARY",
+            "/Users/me/library/sub",
+        ] {
+            assert!(under_home_dir(Path::new(path), home, "library"), "{path}");
+        }
+        for (path, name) in [
+            ("/Users/me/.Trash", ".trash"),
+            ("/Users/me/.trash", ".trash"),
+            ("/Users/me/.Kube", ".kube"),
+            ("/Users/me/.ſsh", ".ssh"),
+        ] {
+            assert!(under_home_dir(Path::new(path), home, name), "{path}");
+        }
     }
 
     #[test]

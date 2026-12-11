@@ -203,7 +203,7 @@ fn empty_params(params: Option<Value>) -> Result<(), HandlerError> {
     }
 }
 
-fn map_path(error: PathError) -> HandlerError {
+pub(crate) fn map_path(error: PathError) -> HandlerError {
     if error.is_unavailable() {
         HandlerError::WorkspaceUnavailable
     } else {
