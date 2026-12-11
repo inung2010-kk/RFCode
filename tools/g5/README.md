@@ -75,7 +75,10 @@ general YAML parser. Install evidence is an exact-line allowlist:
   workflow-level `defaults.run.shell` value other than exactly `bash` are
   `FAIL`. `shell: bash` matches GitHub's default shell and is accepted,
   including in composite actions. `shell: sh`, `shell: bash {0}`, `shell:
-  "bash"`, `shell:` with no value and every other value fail closed.
+  "bash"`, `shell:` with no value and every other value fail closed. A flow
+  collection in the value of `defaults`, `defaults.run` or `shell` is also
+  `FAIL`, whether it starts on the same line or the next line, even when it
+  contains `shell: bash`; write the block form instead.
 - `steps:` is a job's step list only under a top-level `jobs:` mapping
   (indent 0). In `action.yml` or `action.yaml`, it is a step list only under a
   top-level `runs:` key (indent 0). A `steps:` under `env:`, `with:`, `matrix:`,
@@ -118,12 +121,13 @@ general YAML parser. Install evidence is an exact-line allowlist:
   `with:` are findings, because they are action inputs, not workflow steps.
 - Any YAML anchor (`&`), alias (`*`) or tag (`!`) at a value start in a
   scanned YAML file fails the whole file. A value start is line start after
-  indentation and list markers, after a mapping colon, or inside flow after
-  `[`, `{` or `,`. A `!` or `&` in the middle of a value is plain text, so
-  `github.event_name != 'pull_request'`, `make && test` and `${{ !cancelled() }}`
-  are allowed. Content lines of a `run: |` or `run: >` block are also plain
-  text, so `&&`, `*.txt` and a leading `!` there are allowed. A value that
-  starts with `&a`, `*a`, `!tag` or `!!str` still fails.
+  indentation and list markers, after a mapping colon (including a quoted key
+  and `:` without a space), or after `[`, `{` or `,` on any line, including a
+  flow continuation line. A `!` or `&` in the middle of a value is plain text,
+  so `github.event_name != 'pull_request'`, `make && test` and
+  `${{ !cancelled() }}` are allowed. Content lines of a `run: |` or `run: >`
+  block are also plain text, so `&&`, `*.txt` and a leading `!` there are
+  allowed. A value that starts with `&a`, `*a`, `!tag` or `!!str` still fails.
 - CR, NBSP, NEL, line separator, paragraph separator, vertical tab, form feed,
   other non-ASCII whitespace, NUL, ESC, DEL and other control characters
   (except space, tab and LF) fail the whole file. Unicode format characters

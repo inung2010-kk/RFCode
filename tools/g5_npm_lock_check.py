@@ -502,7 +502,14 @@ def _line_meta_character(raw):
                 if end is None:
                     return None
                 index = end
-                expect_value = False
+                probe = index
+                while probe < length and text[probe] in " \t":
+                    probe += 1
+                if probe < length and text[probe] == ":":
+                    index = probe + 1
+                    expect_value = True
+                else:
+                    expect_value = False
                 continue
             if ch in "[{":
                 flow_depth += 1
@@ -524,15 +531,14 @@ def _line_meta_character(raw):
             index += 1
             expect_value = True
             continue
-        if flow_depth:
-            if ch == ",":
-                index += 1
-                expect_value = True
-                continue
-            if ch in "]}":
-                flow_depth = max(0, flow_depth - 1)
-                index += 1
-                continue
+        if ch == ",":
+            index += 1
+            expect_value = True
+            continue
+        if flow_depth and ch in "]}":
+            flow_depth = max(0, flow_depth - 1)
+            index += 1
+            continue
         index += 1
     return None
 
@@ -629,7 +635,13 @@ def _block_key_only(raw, key):
 
 
 def _top_level_defaults_shell(lines, content):
-    """True when workflow-level defaults.run.shell is present and not bash."""
+    """True when workflow-level defaults.run.shell is present and not bash.
+
+    A flow collection in the value of ``defaults``, ``defaults.run`` or
+    ``shell`` also fails, whether it starts on the same line or the next line.
+    A keyless line under ``defaults`` is not the supported block form and
+    fails closed.
+    """
     for index, raw in enumerate(lines):
         if content[index] or not raw.strip():
             continue
@@ -644,17 +656,24 @@ def _top_level_defaults_shell(lines, content):
         for line_index in range(index + 1, len(lines)):
             if content[line_index] or not lines[line_index].strip():
                 continue
-            indent = _leading_indent(lines[line_index])
+            nested_raw = lines[line_index]
+            indent = _leading_indent(nested_raw)
             if indent == 0:
                 break
-            nested_key, _nested_indent = _yaml_key(lines[line_index])
+            if nested_raw.lstrip().startswith("#"):
+                continue
+            if _flow_value_start(nested_raw) or _next_line_starts_flow(lines, content, line_index):
+                return True
+            nested_key, _nested_indent = _yaml_key(nested_raw)
+            if nested_key is None:
+                return True
             if run_indent is None:
                 if nested_key == "run":
-                    if not _block_key_only(lines[line_index], "run"):
+                    if not _block_key_only(nested_raw, "run"):
                         return True
                     run_indent = indent
             elif indent > run_indent and nested_key == "shell":
-                return not _shell_line_allowed(lines[line_index])
+                return not _shell_line_allowed(nested_raw)
     return False
 
 
@@ -691,6 +710,8 @@ def _steps_block_context(lines, content, index, steps_indent, is_action):
                     defaults_run_indent = None
                     if not _block_key_only(raw, "defaults"):
                         job_shell = True
+                    elif _next_line_starts_flow(lines, content, line_index):
+                        job_shell = True
                 elif key == "steps" or (key is not None and key != "if"):
                     defaults_indent = None
                     defaults_run_indent = None
@@ -698,6 +719,13 @@ def _steps_block_context(lines, content, index, steps_indent, is_action):
                 defaults_indent = None
                 defaults_run_indent = None
         elif defaults_indent is not None and indent > defaults_indent:
+            if raw.lstrip().startswith("#"):
+                continue
+            if _flow_value_start(raw) or _next_line_starts_flow(lines, content, line_index):
+                job_shell = True
+            if key is None:
+                job_shell = True
+                continue
             if key == "run":
                 defaults_run_indent = indent
                 if not _block_key_only(raw, "run"):
@@ -1305,7 +1333,7 @@ def _install_evidence(repo_root):
             condition = bool(step_if.get(step) or step_job_if.get(step))
             invalid = step_invalid.get(step)
             if invalid is None and step_job_shell.get(step):
-                invalid = "job or workflow sets a non-bash defaults.run.shell override"
+                invalid = "job or workflow sets a non-bash shell or a flow defaults value"
             return condition, invalid
 
         for index, raw in enumerate(lines):
@@ -2414,6 +2442,75 @@ def self_test():
             found = evidence_fixture({".github/workflows/ci.yml": content})
             expect(found["status"] == "FAIL" and not found["evidence"], "job layout fails with no evidence: " + label)
 
+        # M-1 r20: a flow collection in defaults, defaults.run or shell fails,
+        # whether it starts on the same line or the next line.
+        defaults_flow_fail = (
+            (
+                "job defaults next-line flow",
+                "jobs:\n  b:\n    defaults:\n      { run: { shell: python } }\n    steps:\n      - run: npm ci --ignore-scripts\n",
+            ),
+            (
+                "job defaults flow with another key first",
+                "jobs:\n  b:\n    defaults:\n      {\n      \"x\": 1, run: { shell: python } }\n    steps:\n      - run: npm ci --ignore-scripts\n",
+            ),
+            (
+                "job defaults run next-line flow",
+                "jobs:\n  b:\n    defaults:\n      run:\n        { shell: python }\n    steps:\n      - run: npm ci --ignore-scripts\n",
+            ),
+            (
+                "job defaults flow with bash shell",
+                "jobs:\n  b:\n    defaults:\n      { run: { shell: bash } }\n    steps:\n      - run: npm ci --ignore-scripts\n",
+            ),
+            (
+                "workflow defaults next-line flow",
+                "defaults:\n  { run: { shell: bash } }\njobs:\n  b:\n    steps:\n      - run: npm ci --ignore-scripts\n",
+            ),
+            (
+                "workflow defaults run next-line flow",
+                "defaults:\n  run:\n    { shell: python }\njobs:\n  b:\n    steps:\n      - run: npm ci --ignore-scripts\n",
+            ),
+            (
+                "workflow defaults inline flow",
+                "defaults: { run: { shell: bash } }\njobs:\n  b:\n    steps:\n      - run: npm ci --ignore-scripts\n",
+            ),
+            (
+                "job defaults flow under another key",
+                "jobs:\n  b:\n    defaults:\n      x: { a: 1 }\n    steps:\n      - run: npm ci --ignore-scripts\n",
+            ),
+            (
+                "workflow defaults flow under another key",
+                "defaults:\n  x: { a: 1 }\njobs:\n  b:\n    steps:\n      - run: npm ci --ignore-scripts\n",
+            ),
+        )
+        for label, content in defaults_flow_fail:
+            found = evidence_fixture({".github/workflows/ci.yml": content})
+            expect(
+                found["status"] == "FAIL"
+                and not found["evidence"]
+                and any("defaults" in item["reason"] for item in found["forbidden"]),
+                "defaults flow fails with no evidence: " + label,
+            )
+        expect_evidence(
+            {
+                ".github/workflows/ci.yml": (
+                    "jobs:\n  b:\n    defaults:\n      run:\n        working-directory: src\n"
+                    "    steps:\n      - run: npm ci --ignore-scripts\n"
+                )
+            },
+            "PASS",
+            "job defaults without a shell still passes",
+        )
+        expect_evidence(
+            {
+                ".github/workflows/ci.yml": (
+                    "jobs:\n  b:\n    defaults:\n      run: {shell: bash}\n"
+                    "    steps:\n      - run: npm ci --ignore-scripts\n"
+                )
+            },
+            "FAIL",
+            "the old inline defaults flow test still fails",
+        )
+
         found = evidence_fixture(
             {
                 "action.yml": (
@@ -3432,6 +3529,49 @@ def self_test():
             "FAIL",
             "a value-start ! is still a tag",
         )
+
+        # L-1 / L-2 r20: meta characters on flow continuation lines and right
+        # after a quoted key colon are still value starts.
+        meta_continuation = (
+            (
+                "flow continuation alias",
+                "a: &h {if: false}\n"
+                "jobs:\n  b:\n    runs-on: x\n    needs: [\n      \"x\", *h ]\n"
+                "    steps:\n      - run: npm ci --ignore-scripts\n",
+            ),
+            (
+                "flow continuation anchor",
+                "jobs:\n  b:\n    runs-on: x\n    needs: [\n      \"x\", &k if ]\n"
+                "    steps:\n      - run: npm ci --ignore-scripts\n",
+            ),
+            (
+                "flow continuation alias key",
+                "jobs:\n  b:\n    runs-on: x\n    needs: [\n      \"x\", &r run ]\n"
+                "    defaults:\n      {\n      \"a\": 1, *r : {shell: python} }\n"
+                "    steps:\n      - run: npm ci --ignore-scripts\n",
+            ),
+            (
+                "tag on flow continuation",
+                "jobs:\n  b:\n    runs-on: x\n    env: {\n      \"a\": 1, b: !!str x }\n"
+                "    steps:\n      - run: npm ci --ignore-scripts\n",
+            ),
+            (
+                "quoted key colon alias without space",
+                "x: &h false\njobs:\n  b:\n    runs-on: x\n    \"if\":*h\n"
+                "    steps:\n      - run: npm ci --ignore-scripts\n",
+            ),
+            (
+                "quoted key colon anchor without space",
+                "jobs:\n  b:\n    runs-on: x\n    \"env\":&a {}\n"
+                "    steps:\n      - run: npm ci --ignore-scripts\n",
+            ),
+        )
+        for label, content in meta_continuation:
+            expect_evidence(
+                {".github/workflows/ci.yml": content},
+                "FAIL",
+                "meta on a continuation line fails: " + label,
+            )
 
         # M-2: hidden and control characters fail the whole file.
         hidden_cases = (

@@ -929,6 +929,42 @@ MUTATIONS = [
         '''        if True:''',
     ),
     (
+        "workflow defaults flow check removed",
+        HERE / "g5_npm_lock_check.py",
+        '''            if _flow_value_start(nested_raw) or _next_line_starts_flow(lines, content, line_index):
+                return True''',
+        '''            if False:
+                return True''',
+    ),
+    (
+        "job defaults flow check removed",
+        HERE / "g5_npm_lock_check.py",
+        '''            if _flow_value_start(raw) or _next_line_starts_flow(lines, content, line_index):
+                job_shell = True''',
+        '''            if False:
+                job_shell = True''',
+    ),
+    (
+        "meta comma continuation removed",
+        HERE / "g5_npm_lock_check.py",
+        '''        if ch == ",":
+            index += 1
+            expect_value = True
+            continue
+        if flow_depth and ch in "]}":''',
+        '''        if False:
+            index += 1
+            expect_value = True
+            continue
+        if flow_depth and ch in "]}":''',
+    ),
+    (
+        "quoted key colon value start narrowed",
+        HERE / "g5_npm_lock_check.py",
+        '''                if probe < length and text[probe] == ":":''',
+        '''                if probe > index and text[probe] == ":":''',
+    ),
+    (
         "block scalar content meta check restored",
         HERE / "g5_npm_lock_check.py",
         '''    for index, raw in enumerate(lines):
