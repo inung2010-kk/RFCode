@@ -614,7 +614,7 @@ describe("contract v3.1 H1 / v3.2 M1: channel receipts", () => {
 describe("contract v3.1 M1/M2: channelState and bounded recovery", () => {
   it("saturated: a gap waits for Rust's pushed snapshot and sends no control call", async () => {
     const { transport, client, channel } = await attached();
-    channel.send(channelMsg("1", "1", { type: "messageDelta" }, "saturated"));
+    channel.send(channelMsg("1", "2", { type: "messageDelta" }, "saturated"));
     channel.send(channelMsg("1", "5", { type: "messageDelta" }, "saturated"));
     expect(client.getState()).toMatchObject({ channelState: "saturated", display: "recovering" });
     expect(transport.commands("rf_ui_resync")).toHaveLength(0);
@@ -623,7 +623,7 @@ describe("contract v3.1 M1/M2: channelState and bounded recovery", () => {
     expect(client.getState().snapshot?.revision).toBe("12");
     await flush();
     expect(transport.commands("rf_ui_resync")).toHaveLength(0);
-    expect(transport.last("rf_channel_ack").request.receipts.map((r: { seq: string }) => r.seq)).toEqual(["1", "5", "9"]);
+    expect(transport.last("rf_channel_ack").request.receipts.map((r: { seq: string }) => r.seq)).toEqual(["2", "5", "9"]);
   });
   it("v3.3 addendum: replaceRequired on the channel, with quota and marker to spare, is never resynced", async () => {
     const { transport, client, channel } = await attached();
@@ -742,5 +742,100 @@ describe("contract v3.1 line 34: safety ids", () => {
       .map(c => c.request.context.clientActionId);
     for (const id of ids) expect(id).toMatch(/^ns\.safety\.[1-9][0-9]*$/);
     expect(ids.slice(9, 12)).toEqual(["ns.safety.10", "ns.safety.11", "ns.safety.12"]);
+  });
+});
+
+describe("GUARD v3 M-1: channelState only from messages that pass the order check", () => {
+  it("an early saturated message replayed after the attach reply does not undo its ok", async () => {
+    const transport = new FakeTransport();
+    const client = new BridgeClient(transport, new FakeClock());
+    client.attach();
+    const channel = transport.attaches[0]!;
+    channel.send(channelMsg("1", "9", { type: "messageDelta" }, "saturated"));
+    channel.reply.resolve(controlOk("1", "10", snapEvent({ revision: "20" })));
+    await flush();
+    expect(client.getState()).toMatchObject({ channelState: "ok", display: "current", snapshot: { revision: "20" } });
+    // A replayed duplicate is still consumed and acked once, and still changes nothing.
+    await flush();
+    transport.commands("rf_channel_ack")[0]!.reply.resolve({ acknowledged: true, code: null });
+    await flush();
+    channel.send(channelMsg("1", "9", { type: "messageDelta" }, "saturated"));
+    channel.send(channelMsg("1", "10", { type: "messageDelta" }, "saturated"));
+    await flush();
+    expect(client.getState()).toMatchObject({ channelState: "ok", display: "current" });
+    expect(transport.commands("rf_ui_resync")).toHaveLength(0);
+    expect(transport.commands("rf_channel_ack").flatMap(c => c.request.receipts.map((r: { seq: string }) => r.seq)))
+      .toEqual(["9", "10"]);
+  });
+  it("a newer message still sets saturated, and back to ok", async () => {
+    const { client, channel } = await attached();
+    channel.send(channelMsg("1", "1", { type: "operationSettled", ...settled("o1") }, "saturated"));
+    expect(client.getState().channelState).toBe("saturated");
+    channel.send(channelMsg("1", "1", { type: "operationSettled", ...settled("o1") }, "ok"));
+    expect(client.getState().channelState).toBe("saturated");
+    channel.send(channelMsg("1", "2", { type: "operationSettled", ...settled("o2") }, "ok"));
+    expect(client.getState().channelState).toBe("ok");
+  });
+  it("replaceRequired is final even on an old message of this generation", async () => {
+    const { transport, client, channel } = await attached(snapshot(), "1");
+    channel.send(channelMsg("1", "1", snapEvent()));
+    channel.send(channelMsg("1", "1", snapEvent(), "replaceRequired"));
+    expect(client.getState().channelState).toBe("replaceRequired");
+    expect(client.refreshDisplay()).toBe(false);
+    expect(transport.commands("rf_ui_resync")).toHaveLength(0);
+  });
+  it("an older generation's replaceRequired is ignored", async () => {
+    const { client, channel } = await attached(snapshot(), "5");
+    channel.send(channelMsg("4", "9", snapEvent(), "replaceRequired"));
+    expect(client.getState().channelState).toBe("ok");
+  });
+});
+
+describe("ATLAS L-1/L-2: dropped and unapplied messages", () => {
+  it("a gap message is acked once and asks for one resync", async () => {
+    const { transport, channel } = await attached();
+    channel.send(channelMsg("1", "3", { type: "operationSettled", ...settled("o1") }));
+    channel.send(channelMsg("1", "3", { type: "operationSettled", ...settled("o1") }));
+    await flush();
+    expect(transport.commands("rf_ui_resync")).toHaveLength(1);
+    expect(transport.commands("rf_channel_ack").flatMap(c => c.request.receipts.map((r: { seq: string }) => r.seq)))
+      .toEqual(["3"]);
+  });
+  it("an acked domain event that is not applied marks the display out of date until a snapshot", async () => {
+    const { transport, client, channel } = await attached();
+    channel.send(channelMsg("1", "1", { type: "messageDelta" }));
+    expect(client.getState().display).toBe("stale");
+    expect(transport.commands("rf_ui_resync")).toHaveLength(0);
+    channel.send(channelMsg("1", "2", snapEvent({ revision: "8" })));
+    expect(client.getState()).toMatchObject({ display: "current", snapshot: { revision: "8" } });
+    channel.send(channelMsg("1", "3", { type: "itemChanged" }));
+    expect(client.getState().display).toBe("stale");
+    expect(client.refreshDisplay()).toBe(true);
+    transport.last("rf_ui_resync").reply.resolve(controlOk("1", "3", snapEvent({ revision: "9" })));
+    await flush();
+    expect(client.getState()).toMatchObject({ display: "current", snapshot: { revision: "9" } });
+  });
+  it("a resync reply older than an unapplied domain event leaves the display out of date", async () => {
+    const { transport, client, channel } = await attached();
+    client.refreshDisplay();
+    channel.send(channelMsg("1", "1", { type: "messageDelta" }));
+    expect(client.getState().display).toBe("recovering");
+    transport.last("rf_ui_resync").reply.resolve(controlOk("1", "0", snapEvent({ revision: "12" })));
+    await flush();
+    expect(client.getState().display).toBe("stale");
+  });
+  it("a pushed snapshot clears the unapplied mark, so an older resync reply leaves the display current", async () => {
+    const { transport, client, channel } = await attached();
+    channel.send(channelMsg("1", "1", { type: "messageDelta" }));
+    channel.send(channelMsg("1", "2", snapEvent({ revision: "8" })));
+    expect(client.refreshDisplay()).toBe(true);
+    transport.last("rf_ui_resync").reply.resolve(controlOk("1", "1", snapEvent({ revision: "7" })));
+    await flush();
+    expect(client.getState()).toMatchObject({ display: "current", snapshot: { revision: "8" } });
+  });
+  it("a settled operation in order keeps the display current", async () => {
+    const { client, channel } = await attached();
+    channel.send(channelMsg("1", "1", { type: "operationSettled", ...settled("o1") }));
+    expect(client.getState().display).toBe("current");
   });
 });

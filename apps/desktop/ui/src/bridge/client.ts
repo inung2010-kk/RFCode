@@ -90,6 +90,8 @@ export class BridgeClient {
   private earlyOverflow = false;
   /** One automatic recovery per episode; a snapshot pushed on the channel ends the episode. */
   private autoRecoveryUsed = false;
+  /** ATLAS L-2: a domain event was acked but not applied; only a newer snapshot makes the display current. */
+  private unapplied = false;
   private sender: ReceiptSender | null = null;
   private namespace: string | null = null;
   private nextNumber = 0n;
@@ -203,8 +205,9 @@ export class BridgeClient {
           this.lastSequence = envelope.sequence;
           this.applySnapshot(envelope.event.snapshot, "current");
         } else {
-          // A pushed snapshot overtook the reply: the display is already newer.
-          this.set({ ...this.state, display: "current" });
+          // A pushed snapshot overtook the reply. lastSequence may also have moved on through a domain
+          // event that was never applied: then the display is still out of date.
+          this.set({ ...this.state, display: this.unapplied ? "stale" : "current" });
         }
       });
   }
@@ -269,11 +272,15 @@ export class BridgeClient {
       }
       return;
     }
-    this.setChannelState(envelope.channelState);
     const event = envelope.event;
     const order = decimalCompare(envelope.sequence, this.lastSequence);
+    // GUARD v3 M-1: an old message (an early one replayed after the attach reply, or a duplicate)
+    // carries a state that is already over; it must not overwrite the newer attach/resync state.
+    // replaceRequired is final, so it is taken from any message of this generation.
+    if (order > 0 || envelope.channelState === "replaceRequired") this.setChannelState(envelope.channelState);
     if (order <= 0) {
-      // Already covered by a newer applied snapshot (or seen before): consumed, nothing to apply.
+      // Taken off the queue and deliberately dropped: already covered by a newer applied snapshot
+      // (or seen before). ATLAS L-1: acked once (the sender remembers recent seqs).
       this.consumed(decoded);
       return;
     }
@@ -287,7 +294,8 @@ export class BridgeClient {
     }
     if (envelope.sequence !== decimalNext(this.lastSequence)) {
       // A gap: Rust dropped increments (saturated) or a message was lost. The increment cannot be
-      // applied; its content is superseded by the next snapshot, so its proof is still sent.
+      // applied; it was taken off the queue and dropped, so its proof is sent once (ATLAS L-1),
+      // and the gap asks for recovery.
       this.consumed(decoded);
       this.recoveryNeeded();
       return;
@@ -295,12 +303,21 @@ export class BridgeClient {
     this.lastSequence = envelope.sequence;
     if (event.type === "operationSettled") this.applySettled(event);
     this.consumed(decoded);
-    // Other domain events are not applied piecemeal: Rust's pushed snapshot carries them.
-    // resyncRequired asks for one bounded resync.
-    if (event.type === "domain" && event.name === "resyncRequired") this.recoveryNeeded();
+    if (event.type !== "domain") return;
+    // Domain events are not applied piecemeal: Rust's pushed snapshot carries them. Until one
+    // arrives the display is out of date (ATLAS L-2). resyncRequired asks for one bounded resync.
+    this.unapplied = true;
+    if (event.name === "resyncRequired") this.recoveryNeeded();
+    else this.markOutOfDate();
   }
 
-  /** v3.2 M1: a proof is enqueued only after the message was decoded and applied (or superseded). */
+  /** ATLAS L-2: show "out of date" with Refresh. A running control call's reply decides instead. */
+  private markOutOfDate(): void {
+    if (this.controlInFlight !== null || this.state.display === "stale") return;
+    this.set({ ...this.state, display: "stale" });
+  }
+
+  /** v3.2 M1 / ATLAS L-1: a proof is enqueued once the message was decoded and applied, or deliberately dropped. */
   private consumed(message: ChannelMessage): void {
     this.sender?.enqueue(message.envelope.sequence, message.receiptToken);
   }
@@ -311,6 +328,7 @@ export class BridgeClient {
   }
 
   private applySnapshot(snapshot: Snapshot, display: DisplayState): void {
+    this.unapplied = false;
     if (this.namespace !== snapshot.replayNamespace) {
       this.namespace = snapshot.replayNamespace;
       this.nextNumber = BigInt(snapshot.nextActionNumber);

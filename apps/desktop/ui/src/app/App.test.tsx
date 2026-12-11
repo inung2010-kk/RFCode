@@ -375,11 +375,21 @@ describe("contract v3.1 channel states", () => {
   it("saturated shows the catching-up status and no button", async () => {
     const { transport } = await mount(snapshot());
     await act(async () => {
-      transport.attaches[0]!.send(channelMsg("1", "1", { type: "messageDelta" }, "saturated"));
+      transport.attaches[0]!.send(channelMsg("1", "2", { type: "messageDelta" }, "saturated"));
       await flush();
     });
     expect(screen.getByText(S.displayCatchingUp).getAttribute("role")).toBe("status");
     expect(screen.queryByRole("button", { name: S.refreshDisplay })).toBeNull();
+  });
+  it("ATLAS L-2: an unapplied domain event shows out of date with Refresh display", async () => {
+    const { transport } = await mount(snapshot());
+    await act(async () => {
+      transport.attaches[0]!.send(channelMsg("1", "1", { type: "messageDelta" }));
+      await flush();
+    });
+    expect(screen.getByText(S.displayOutOfDate)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: S.refreshDisplay }));
+    expect(transport.commands("rf_ui_resync")).toHaveLength(1);
   });
   it("stale offers Refresh display, which sends one rf_ui_resync", async () => {
     const { transport, client, clock } = await mount(snapshot());
