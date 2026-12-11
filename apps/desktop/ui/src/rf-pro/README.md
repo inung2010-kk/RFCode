@@ -2,11 +2,16 @@
 
 This directory contains RF-authored contracts and public fallback components only.
 The app imports `@rf/pro`; without private sources it resolves to `stub.tsx`.
-The fallback preserves message text and the existing composer, and hides optional displays.
+The fallback preserves ordinary (`kind: text`) message text and the existing composer,
+and hides optional displays. It renders neither `approval` nor `error` content.
+The app's dedicated approval and error UI must present those signals independently;
+integration must never rely on this optional display to surface them.
 It does not attest that licensed components were tested.
 
 The public Vite configuration resolves the alias name `@rf/pro` to the RF stub.
-There is only one application alias. Contracts are RF-authored and contain no
+The Pro alias covers `@rf/pro` and its subpaths (`@rf/pro/…`), not `@rf/pro-x`.
+There is no subpath implementation, so those imports fail closed. Other application
+aliases are unaffected. Contracts are RF-authored and contain no
 supplier types or comments. The default mode ignores private environment values.
 
 The Vite owner calls `rfProBoundary({checkoutRoot, uiRoot, licensed})` from
@@ -22,6 +27,14 @@ Private sources, adapters, source manifests, patches, caches, intermediate asset
 and build output must stay outside the checkout, including ignored directories.
 Source maps are disabled. A private build output directory must be separate from
 both checkout and vendor root. Never publish that output as a JavaScript kit.
+
+Licensed builds also require an explicit absolute `cacheDir` in Vite config, outside
+both checkout and vendor root. For example, choose a build-cache sibling of the
+checkout and set `cacheDir` to that resolved absolute path. Vite's default
+`node_modules/.vite` is not allowed. There is no CLI `--cacheDir` replacement:
+set it in Vite config before building. The helper reports this requirement before
+Vite applies its default, and checks the final path again. Existing paths use native
+realpath casing; new output/cache paths resolve their nearest existing ancestor.
 
 The build path check is a source/build aid, not the sole evidence of security
 behavior or of Pro-public-zero. The independent trusted-corpus export gate,

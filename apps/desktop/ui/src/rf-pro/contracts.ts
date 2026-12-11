@@ -9,6 +9,8 @@ export type DisplayLifecycle = Readonly<{
 }>;
 export type LongMessageProps = Readonly<{
   text: string;
+  // Public fallback hides approval/error content. The app's dedicated approval/error
+  // UI must present those signals independently of this optional display component.
   kind: 'text' | 'approval' | 'error';
   lifecycle: DisplayLifecycle;
 }>;

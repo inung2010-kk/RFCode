@@ -5,7 +5,8 @@ import type {
 import './stub.css';
 
 // RF-authored public fallbacks. No private vendor implementation or acquisition access.
-export function LongMessageCollapse({ text }: LongMessageProps) {
+export function LongMessageCollapse({ text, kind }: LongMessageProps) {
+  if (kind !== 'text') return null;
   return <div className="rf-message-text">{text}</div>;
 }
 export function PasteChip({ children }: PasteChipProps) { return <>{children}</>; }

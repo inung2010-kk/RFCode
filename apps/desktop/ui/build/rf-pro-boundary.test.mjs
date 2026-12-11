@@ -1,12 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join, relative } from 'node:path';
 import { rfProBoundary, rfProGuard } from './rf-pro-boundary.mjs';
 
 function fixture(run) {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'rf-pro-boundary-')));
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'rf-pro-boundary-')));
   try {
     const checkout = join(root, 'checkout');
     const ui = join(checkout, 'ui');
@@ -100,4 +100,78 @@ test('prospective output symlink into checkout is refused', () => fixture(f => {
   assert.throws(() => plugin.configResolved(c), /separate/);
   c.build.outDir = join(f.root, 'output'); c.cacheDir = join(link, 'cache');
   assert.throws(() => plugin.configResolved(c), /cache/);
+}));
+
+function caseAlias(path, anchor) {
+  return join(dirname(anchor), basename(anchor).toUpperCase(), relative(anchor, path));
+}
+function caseFixture(t, run) {
+  fixture(f => {
+    const alias = caseAlias(f.checkout, f.checkout);
+    if (!existsSync(alias)) { t.skip('Requires a case-insensitive filesystem'); return; }
+    assert.equal(statSync(alias).ino, statSync(f.checkout).ino);
+    run(f);
+  });
+}
+function syntheticVendor(path) {
+  mkdirSync(path, { recursive:true });
+  writeFileSync(join(path,'package.json'), JSON.stringify({private:true,main:'synthetic-entry.tsx'}));
+  writeFileSync(join(path,'synthetic-entry.tsx'), '// synthetic RF test entry');
+}
+
+test('P2: case-varied vendor inside checkout is rejected', t => caseFixture(t, f => {
+  const vendor = join(f.checkout,'vendor'); syntheticVendor(vendor);
+  assert.throws(() => rfProBoundary({...options(f),env:{RF_PRIVATE_VENDOR_ROOT:caseAlias(vendor,f.checkout)}}), /overlaps/);
+}));
+test('P4: case-varied existing and future checkout output is rejected', t => caseFixture(t, f => {
+  const guard = rfProGuard(rfProBoundary({...options(f),env:{RF_PRIVATE_VENDOR_ROOT:f.vendor}}),f.checkout);
+  mkdirSync(join(f.ui,'existing-output'));
+  for (const path of [join(f.ui,'existing-output'),join(f.ui,'not-created','assets')]) {
+    const c=config(f);c.build.outDir=caseAlias(path,f.checkout);
+    assert.throws(() => guard.configResolved(c), /separate/);
+  }
+}));
+test('P5: case-varied existing and future checkout cache is rejected', t => caseFixture(t, f => {
+  const guard = rfProGuard(rfProBoundary({...options(f),env:{RF_PRIVATE_VENDOR_ROOT:f.vendor}}),f.checkout);
+  mkdirSync(join(f.ui,'existing-cache'));
+  for (const path of [join(f.ui,'existing-cache'),join(f.ui,'not-created','cache')]) {
+    const c=config(f);c.cacheDir=caseAlias(path,f.checkout);
+    assert.throws(() => guard.configResolved(c), /explicit absolute cacheDir/);
+  }
+}));
+test('P6: case-varied vendor output and cache are rejected', t => caseFixture(t, f => {
+  const guard = rfProGuard(rfProBoundary({...options(f),env:{RF_PRIVATE_VENDOR_ROOT:f.vendor}}),f.checkout);
+  for (const slot of ['output','cache']) {
+    const c=config(f);const path=caseAlias(join(f.vendor,'not-created',slot),f.vendor);
+    if(slot==='output') c.build.outDir=path; else c.cacheDir=path;
+    assert.throws(() => guard.configResolved(c), slot==='output'?/separate/:/cacheDir/);
+  }
+}));
+test('P7: case-varied checkout symlink cannot conceal a vendor', t => caseFixture(t, f => {
+  const vendor=join(f.checkout,'vendor');syntheticVendor(vendor);
+  const link=join(f.root,'checkout-link');symlinkSync(caseAlias(f.checkout,f.checkout),link);
+  assert.throws(() => rfProBoundary({...options(f),env:{RF_PRIVATE_VENDOR_ROOT:caseAlias(join(link,'vendor'),link)}}), /overlaps/);
+}));
+test('P9: case-varied vendor in node_modules is rejected', t => caseFixture(t, f => {
+  const vendor=join(f.ui,'node_modules','synthetic-vendor');syntheticVendor(vendor);
+  assert.throws(() => rfProBoundary({...options(f),env:{RF_PRIVATE_VENDOR_ROOT:caseAlias(vendor,f.checkout)}}), /overlaps/);
+}));
+test('P8: an external case-varied vendor remains usable', t => caseFixture(t, f => {
+  const boundary=rfProBoundary({...options(f),env:{RF_PRIVATE_VENDOR_ROOT:caseAlias(f.vendor,f.vendor)}});
+  assert.equal(boundary.root,realpathSync.native(f.vendor));
+  const guard=rfProGuard(boundary,f.checkout);
+  assert.doesNotThrow(() => guard.configResolved(config(f)));
+}));
+test('licensed cache must be configured before Vite applies its default', () => fixture(f => {
+  const guard=rfProGuard(rfProBoundary({...options(f),env:{RF_PRIVATE_VENDOR_ROOT:f.vendor}}),f.checkout);
+  for(const cacheDir of [undefined,'','node_modules/.vite']) {
+    assert.throws(() => guard.config({cacheDir}), /set cacheDir in Vite config/);
+  }
+  assert.doesNotThrow(() => guard.config({cacheDir:join(f.root,'explicit-cache')}));
+  const c=config(f);c.cacheDir=join(f.ui,'node_modules','.vite');
+  assert.throws(() => guard.configResolved(c), /set cacheDir in Vite config/);
+}));
+test('public builds retain Vite default-cache behavior', () => fixture(f => {
+  const guard=rfProGuard(rfProBoundary({...options(f),licensed:false}),f.checkout);
+  assert.doesNotThrow(() => guard.config({}));
 }));
