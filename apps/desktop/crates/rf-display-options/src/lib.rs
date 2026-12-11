@@ -157,9 +157,12 @@ mod platform {
     pub fn utc_offset_seconds() -> i64 {
         use objc2::runtime::AnyObject;
         use objc2::{class, msg_send, msg_send_id};
-        // SAFETY: `+[NSTimeZone localTimeZone]` takes no arguments and returns a retained,
-        // non-nil NSTimeZone (Foundation, macOS 10.0+); `-secondsFromGMT` takes no arguments and
-        // returns NSInteger (isize). NSTimeZone is immutable and thread-safe.
+        // SAFETY: `+[NSTimeZone localTimeZone]` takes no arguments and returns an NSTimeZone
+        // (Foundation, macOS 10.0+) that the caller does not own (autoreleased, Cocoa naming
+        // rules). `msg_send_id!` applies the matching retain semantics for that selector: it
+        // retains the result and checks it is non-null before making the `Retained`, so `zone`
+        // owns a valid reference. `-secondsFromGMT` takes no arguments and returns NSInteger
+        // (isize). NSTimeZone is immutable and thread-safe.
         let seconds: isize = unsafe {
             let zone: Retained<AnyObject> = msg_send_id![class!(NSTimeZone), localTimeZone];
             msg_send![&*zone, secondsFromGMT]
