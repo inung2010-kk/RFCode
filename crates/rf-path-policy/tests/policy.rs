@@ -8,7 +8,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use rf_path_policy::{
-    bind_startup, capture_startup, validate_selection, PathError, WorkspaceRoot, MAX_PATH_BYTES,
+    bind_startup, capture_startup, validate_selection, PathError, WorkspaceRoot, MAX_BRANCH_BYTES,
+    MAX_HEAD_BYTES, MAX_PATH_BYTES,
 };
 
 static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -141,6 +142,27 @@ fn selection_rejects_forbidden_home_temp_and_protected_components() {
 }
 
 #[test]
+fn selection_rejects_case_variants_of_home_library_and_trash() {
+    let fx = Fixture::new("case-variants");
+    let library = fx.home.join("library");
+    fs::create_dir_all(&library).unwrap();
+    assert_eq!(
+        validate_selection(&library, &fx.home).unwrap_err(),
+        PathError::Forbidden
+    );
+    let trash = fx.home.join(".trash");
+    fs::create_dir_all(&trash).unwrap();
+    assert_eq!(
+        validate_selection(&trash, &fx.home).unwrap_err(),
+        PathError::Forbidden
+    );
+    // A sibling with the same prefix is not the protected folder.
+    let sibling = fx.home.join("library2");
+    fs::create_dir_all(&sibling).unwrap();
+    assert!(validate_selection(&sibling, &fx.home).is_ok());
+}
+
+#[test]
 fn selection_resolves_the_initial_symlink_but_rejects_a_forbidden_target() {
     let fx = Fixture::new("selection-link");
     let link = fx.home.join("Projects/link");
@@ -207,17 +229,14 @@ fn preview_accepts_regular_missing_and_unicode_without_reading_bytes() {
         PathError::Missing
     );
     assert_eq!(root.preview("docs").unwrap_err(), PathError::Invalid);
-    for bad in [
-        "../x",
-        "/etc/passwd",
-        "a//b",
-        "a/./b",
-        "a/../b",
-        "a/",
-        ".",
-        "..",
-        "a/\0b",
-    ] {
+    for outside in ["../x", "/etc/passwd", "a/../b", ".."] {
+        assert_eq!(
+            root.preview(outside).unwrap_err(),
+            PathError::Outside,
+            "{outside:?}"
+        );
+    }
+    for bad in ["a//b", "a/./b", "a/", ".", "a/\0b"] {
         assert_eq!(
             root.preview(bad).unwrap_err(),
             PathError::Invalid,
@@ -305,6 +324,35 @@ fn branch_reads_only_a_plain_bounded_head() {
     fs::create_dir_all(&git_link).unwrap();
     write(&git_link.join("HEAD"), b"ref: refs/heads/main\n");
     symlink(&git_link, fx.root.join(".git")).unwrap();
+    assert_eq!(root.branch().unwrap(), None);
+}
+
+#[test]
+fn head_limits_are_exact_at_the_boundaries() {
+    // A mutation that raises MAX_HEAD_BYTES no longer hides behind MAX_BRANCH_BYTES.
+    assert_eq!(MAX_HEAD_BYTES, 4096);
+    assert_eq!(MAX_BRANCH_BYTES, 256);
+    let fx = Fixture::new("head-limits");
+    let root = fx.bound();
+    fs::create_dir_all(fx.root.join(".git")).unwrap();
+    let max_branch = "b".repeat(MAX_BRANCH_BYTES);
+    write(
+        &fx.root.join(".git/HEAD"),
+        format!("ref: refs/heads/{max_branch}\n").as_bytes(),
+    );
+    assert_eq!(root.branch().unwrap().as_deref(), Some(max_branch.as_str()));
+    let too_long = format!("ref: refs/heads/{}c\n", "b".repeat(MAX_BRANCH_BYTES));
+    write(&fx.root.join(".git/HEAD"), too_long.as_bytes());
+    assert_eq!(root.branch().unwrap(), None);
+    write(
+        &fx.root.join(".git/HEAD"),
+        vec![b'x'; MAX_HEAD_BYTES as usize].as_slice(),
+    );
+    assert_eq!(root.branch().unwrap(), None);
+    write(
+        &fx.root.join(".git/HEAD"),
+        vec![b'x'; MAX_HEAD_BYTES as usize + 1].as_slice(),
+    );
     assert_eq!(root.branch().unwrap(), None);
 }
 

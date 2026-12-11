@@ -22,7 +22,7 @@ use std::path::{Component, Path, PathBuf};
 pub const MAX_PATH_BYTES: usize = 4096;
 /// Components allowed in a preview path.
 pub const MAX_COMPONENTS: usize = 64;
-/// `.git/HEAD` bytes allowed, excluding the optional LF/CRLF.
+/// `.git/HEAD` bytes allowed, including the optional LF/CRLF.
 pub const MAX_HEAD_BYTES: u64 = 4096;
 /// Branch bytes allowed in a valid HEAD ref.
 pub const MAX_BRANCH_BYTES: usize = 256;
@@ -510,20 +510,24 @@ fn protected_name(name: &str) -> bool {
 }
 
 fn relative_parts(relative: &str) -> Result<Vec<&str>, PathError> {
+    if relative.starts_with('/') {
+        return Err(PathError::Outside);
+    }
     if relative.is_empty()
         || relative.len() > MAX_PATH_BYTES
-        || relative.starts_with('/')
         || relative.ends_with('/')
         || relative.chars().any(|c| c == '\0' || c.is_control())
     {
         return Err(PathError::Invalid);
     }
     let parts: Vec<&str> = relative.split('/').collect();
-    if parts.len() > MAX_COMPONENTS
-        || parts
-            .iter()
-            .any(|part| part.is_empty() || *part == "." || *part == "..")
-    {
+    if parts.len() > MAX_COMPONENTS {
+        return Err(PathError::Invalid);
+    }
+    if parts.contains(&"..") {
+        return Err(PathError::Outside);
+    }
+    if parts.iter().any(|part| part.is_empty() || *part == ".") {
         return Err(PathError::Invalid);
     }
     for part in &parts {
@@ -534,11 +538,66 @@ fn relative_parts(relative: &str) -> Result<Vec<&str>, PathError> {
     Ok(parts)
 }
 
+fn eq_component_ci(got: Component<'_>, want: Component<'_>) -> bool {
+    match (got, want) {
+        (Component::RootDir, Component::RootDir) => true,
+        (Component::Normal(a), Component::Normal(b)) => match (a.to_str(), b.to_str()) {
+            (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+/// Component-wise ASCII case-insensitive prefix. `/tmpfoo` is still not `/tmp`.
+fn starts_with_ci(path: &Path, prefix: &Path) -> bool {
+    let mut items = path.components();
+    for want in prefix.components() {
+        let Some(got) = items.next() else {
+            return false;
+        };
+        if !eq_component_ci(got, want) {
+            return false;
+        }
+    }
+    true
+}
+
+fn same_path_ci(path: &Path, other: &Path) -> bool {
+    let mut left = path.components();
+    let mut right = other.components();
+    loop {
+        match (left.next(), right.next()) {
+            (None, None) => return true,
+            (Some(a), Some(b)) if eq_component_ci(a, b) => {}
+            _ => return false,
+        }
+    }
+}
+
+/// `home/<name>` below the (case-insensitive) home prefix, with the protected-name alias rule for
+/// the folder itself so `library`, `Library` and Unicode aliases are all refused.
+fn under_home_dir(path: &Path, home: &Path, name: &str) -> bool {
+    let mut items = path.components();
+    for want in home.components() {
+        let Some(got) = items.next() else {
+            return false;
+        };
+        if !eq_component_ci(got, want) {
+            return false;
+        }
+    }
+    let Some(Component::Normal(next)) = items.next() else {
+        return false;
+    };
+    next.to_str().is_some_and(|next| like_name(next, name))
+}
+
 fn is_forbidden(path: &Path, home: &Path) -> bool {
     if path == Path::new("/")
-        || path == Path::new("/Users")
-        || path == Path::new("/Volumes")
-        || path == home
+        || same_path_ci(path, Path::new("/Users"))
+        || same_path_ci(path, Path::new("/Volumes"))
+        || same_path_ci(path, home)
     {
         return true;
     }
@@ -556,20 +615,25 @@ fn is_forbidden(path: &Path, home: &Path) -> bool {
         "/var",
         "/tmp",
     ];
-    if PREFIXES.iter().any(|prefix| path.starts_with(*prefix)) {
+    if PREFIXES
+        .iter()
+        .any(|prefix| starts_with_ci(path, Path::new(prefix)))
+    {
         return true;
     }
+    // Lowercase on purpose: `like_name` expects a lowercase ASCII pattern and its alias rule
+    // already ignores ASCII case (`library`, `Library`, `LiBrArY`).
     const HOME_DIRS: [&str; 8] = [
-        "Library", ".ssh", ".gnupg", ".aws", ".azure", ".kube", ".config", ".Trash",
+        "library", ".ssh", ".gnupg", ".aws", ".azure", ".kube", ".config", ".trash",
     ];
     if HOME_DIRS
         .iter()
-        .any(|name| path.starts_with(home.join(*name)))
+        .any(|name| under_home_dir(path, home, name))
     {
         return true;
     }
     if let Ok(temp) = fs::canonicalize(std::env::temp_dir()) {
-        if path.starts_with(&temp) {
+        if starts_with_ci(path, &temp) {
             return true;
         }
     }
@@ -805,9 +869,14 @@ mod tests {
 
     #[test]
     fn relative_paths_are_strict() {
-        for bad in [
-            "", "/abs", "a/", "a//b", "a/./b", "a/../b", ".", "..", "a/\0b", "a/\tb",
-        ] {
+        for outside in ["/abs", "/etc/passwd", "..", "../x", "a/../b"] {
+            assert_eq!(
+                relative_parts(outside).unwrap_err(),
+                PathError::Outside,
+                "{outside:?}"
+            );
+        }
+        for bad in ["", "a/", "a//b", "a/./b", ".", "a/\0b", "a/\tb"] {
             assert_eq!(
                 relative_parts(bad).unwrap_err(),
                 PathError::Invalid,

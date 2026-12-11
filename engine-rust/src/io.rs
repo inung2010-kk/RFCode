@@ -284,9 +284,9 @@ impl Engine {
         let (tx, rx) = mpsc::channel::<String>(self.limits.out_queue);
         let mut writer = tokio::task::spawn_local(write_out(rx, output, diag));
         let gate = Arc::new(Semaphore::new(self.limits.in_flight));
-        // G4-A: a small separate gate keeps list/close usable under full prompt load without
-        // letting control calls spawn unbounded tasks.
-        let control_gate = Arc::new(Semaphore::new(2));
+        // G4-A/G4-B: a small separate gate keeps session control and workspace calls usable under
+        // full prompt load without letting control calls spawn unbounded tasks.
+        let control_gate = Arc::new(Semaphore::new(4));
         let permissions = PermissionState::new();
         // Keyed by sessionId; requests without one (None) are reached only by shutdown, never by a cancel.
         let mut tokens: HashMap<Option<String>, Vec<watch::Sender<bool>>> = HashMap::new();
@@ -355,8 +355,12 @@ impl Engine {
                 Step::Call { id, method, params } => {
                     // T1 (ADR-0001, decided A): a full gate refuses at once. The reader never waits for a slot,
                     // so session/cancel, responses to engine requests and stdin EOF are always read (§4.2).
-                    // G4-A: list/close are tiny control calls and must still work when all prompt slots are used.
-                    let control = method == "_rf/session/list" || method == "_rf/session/close";
+                    // G4-A/G4-B: session control and workspace open/refresh are tiny local calls and
+                    // must still work when all prompt slots are used.
+                    let control = matches!(
+                        method.as_str(),
+                        "_rf/session/list" | "_rf/session/close" | "_rf/workspace/open" | "_rf/workspace/refresh"
+                    );
                     let slot = if control {
                         let Ok(slot) = control_gate.clone().try_acquire_owned() else {
                             if tx.send(encode_error(&id, SERVER_BUSY, "Server busy")).await.is_err() {

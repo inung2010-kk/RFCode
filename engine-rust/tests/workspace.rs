@@ -318,6 +318,157 @@ fn a_root_change_before_allow_stops_the_simulation() {
 }
 
 #[test]
+fn a_root_replacement_before_prompt_refuses_the_turn_and_cancels_others() {
+    let fx = Fixture::new("prompt-root-change");
+    let mut p = Proc::new(&fx);
+    p.init();
+    p.open(&fx);
+    let target = p.new_session(&fx);
+    let running = p.new_session(&fx);
+    let slow_id = p.next;
+    p.next += 1;
+    send_prompt(&mut p, slow_id, &running, "[g2:slow]");
+    loop {
+        if update_text(&p.read()).is_some() {
+            break;
+        }
+    }
+    fs::rename(&fx.root, fx.base.join("root-old")).unwrap();
+    fs::create_dir_all(&fx.root).unwrap();
+    let prompt_id = p.next;
+    p.next += 1;
+    send_prompt(&mut p, prompt_id, &target, "[g2:stream]");
+    let (mut reply, mut slow, mut text) = (None, None, String::new());
+    while reply.is_none() || slow.is_none() {
+        let value = p.read();
+        if value["id"] == json!(prompt_id) {
+            reply = Some(value);
+        } else if value["id"] == json!(slow_id) {
+            slow = Some(value);
+        } else if value["params"]["sessionId"] == json!(target) {
+            if let Some(chunk) = update_text(&value) {
+                text.push_str(chunk);
+            }
+        }
+    }
+    let reply = reply.unwrap();
+    assert_eq!(reply["error"]["code"], -32602);
+    assert_eq!(reply["error"]["data"]["code"], "workspace_changed");
+    assert!(text.is_empty(), "the refused turn must not stream: {text}");
+    assert_eq!(slow.unwrap()["result"]["stopReason"], "cancelled");
+    let listed = p.request("_rf/session/list", json!({}));
+    for row in listed["result"]["sessions"].as_array().unwrap() {
+        assert_eq!(row["state"], "idle");
+    }
+}
+
+#[test]
+fn refresh_succeeds_while_all_prompt_slots_are_busy() {
+    let fx = Fixture::new("refresh-busy");
+    let mut p = Proc::new(&fx);
+    p.init();
+    p.open(&fx);
+    let mut sessions = Vec::new();
+    for _ in 0..32 {
+        sessions.push(p.new_session(&fx));
+    }
+    for (index, session) in sessions.iter().enumerate() {
+        send_prompt(&mut p, 1000 + index as u64, session, "[g2:slow]");
+    }
+    let refresh_id = p.next;
+    p.next += 1;
+    p.send(json!({"jsonrpc":"2.0","id":refresh_id,"method":"_rf/workspace/refresh","params":{}}));
+    let refresh = loop {
+        let value = p.read();
+        if value["id"] == json!(refresh_id) {
+            break value;
+        }
+    };
+    assert!(refresh.get("error").is_none(), "{refresh}");
+    assert_eq!(refresh["result"]["workspace"]["path"], json!(fx.cwd()));
+}
+
+#[test]
+fn a_leaf_swap_before_allow_fails_with_path_race() {
+    let fx = Fixture::new("leaf-swap");
+    let target = fx.root.join("g4b-simulation.txt");
+    fs::write(&target, b"before").unwrap();
+    let mut p = Proc::new(&fx);
+    p.init();
+    p.open(&fx);
+    let session = p.new_session(&fx);
+    let id = p.next;
+    p.next += 1;
+    send_prompt(&mut p, id, &session, "[g4b:simulation]");
+    let request = loop {
+        let value = p.read();
+        if value["method"] == "session/request_permission" {
+            break value;
+        }
+    };
+    fs::remove_file(&target).unwrap();
+    fs::write(&target, b"after").unwrap();
+    p.respond(&request["id"], json!({"outcome":{"outcome":"selected","optionId":"allow-once"}}));
+    let (mut error, mut text) = (None, String::new());
+    let reply = loop {
+        let value = p.read();
+        if value["method"] == "_rf/error" {
+            error = Some(value.clone());
+        }
+        if let Some(chunk) = update_text(&value) {
+            text.push_str(chunk);
+        }
+        if value["id"] == json!(id) {
+            break value;
+        }
+    };
+    assert_eq!(error.unwrap()["params"]["code"], "path_race");
+    assert!(text.is_empty(), "the simulation text must not be sent: {text}");
+    assert_eq!(reply["error"]["code"], -32603);
+}
+
+#[test]
+fn a_leaf_symlink_before_allow_fails_with_path_symlink() {
+    let fx = Fixture::new("leaf-symlink");
+    let target = fx.root.join("g4b-simulation.txt");
+    fs::write(&target, b"before").unwrap();
+    let outside = fx.base.join("outside.txt");
+    fs::write(&outside, b"outside").unwrap();
+    let mut p = Proc::new(&fx);
+    p.init();
+    p.open(&fx);
+    let session = p.new_session(&fx);
+    let id = p.next;
+    p.next += 1;
+    send_prompt(&mut p, id, &session, "[g4b:simulation]");
+    let request = loop {
+        let value = p.read();
+        if value["method"] == "session/request_permission" {
+            break value;
+        }
+    };
+    fs::remove_file(&target).unwrap();
+    std::os::unix::fs::symlink(&outside, &target).unwrap();
+    p.respond(&request["id"], json!({"outcome":{"outcome":"selected","optionId":"allow-once"}}));
+    let (mut error, mut text) = (None, String::new());
+    let reply = loop {
+        let value = p.read();
+        if value["method"] == "_rf/error" {
+            error = Some(value.clone());
+        }
+        if let Some(chunk) = update_text(&value) {
+            text.push_str(chunk);
+        }
+        if value["id"] == json!(id) {
+            break value;
+        }
+    };
+    assert_eq!(error.unwrap()["params"]["code"], "path_symlink");
+    assert!(text.is_empty(), "the simulation text must not be sent: {text}");
+    assert_eq!(reply["error"]["code"], -32603);
+}
+
+#[test]
 fn unbound_simulation_fails_without_a_request() {
     let fx = Fixture::new("unbound");
     let mut p = Proc::new(&fx);

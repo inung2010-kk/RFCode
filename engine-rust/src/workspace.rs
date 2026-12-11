@@ -77,6 +77,16 @@ impl WorkspaceState {
         }))
     }
 
+    /// G4B-H2 (contract §2): revalidate a bound root before a prompt turn starts. An engine with
+    /// no binding keeps its existing behaviour; only a bound root is checked.
+    pub(crate) fn revalidate_if_bound(&self) -> Result<(), HandlerError> {
+        let bound = self.bound.borrow();
+        match bound.as_ref() {
+            Some(root) => root.revalidate().map_err(map_path),
+            None => Ok(()),
+        }
+    }
+
     /// G4-B synthetic scenario: preview through the bound root only.
     #[cfg(feature = "test-provider")]
     pub(crate) fn preview(&self, relative: &str) -> Result<PathPreview, PathError> {

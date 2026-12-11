@@ -4,7 +4,7 @@
 //! a tool, writes a file, starts a process or opens a network connection.
 //! Leaks (ADR-0001 §3): the only provider text that reaches the app is the answer text itself.
 
-use crate::io::{AsyncHandler, Ctx, HandlerError};
+use crate::io::{AsyncHandler, Ctx, HandlerError, SessionControl};
 #[cfg(feature = "test-provider")]
 use crate::permission::{self, PermissionDecision, MAX_SYNTHETIC_ARGS_BYTES};
 use crate::provider::{Delta, Stream, StreamError};
@@ -95,8 +95,18 @@ async fn run(
     let turn = guard.as_ref().map_or(0, |guard| guard.turn());
     #[cfg(feature = "test-provider")]
     let g4b = text == "[g4b:simulation]";
-    #[cfg(not(feature = "test-provider"))]
-    let _ = &workspace;
+    // G4B-H2 (contract §2): Send revalidates a bound root before any turn work. A changed root
+    // cancels every running turn and pending approval in this engine, then fails closed with the
+    // workspace_* code. An unbound engine keeps its previous behaviour.
+    if let Some(workspace) = &workspace {
+        if let Err(error) = workspace.revalidate_if_bound() {
+            if let Some(sessions) = &sessions {
+                sessions.cancel_all();
+            }
+            ctx.cancel_all_permissions();
+            return Err(error);
+        }
+    }
     let session_value = Value::String(session.clone());
     let model = match pick() {
         Ok(m) => m,
