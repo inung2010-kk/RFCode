@@ -876,32 +876,34 @@ fn g4b_client_refuses_a_workspace_command_for_another_folder() {
 
 // ── G4-C1: connection over the fake child ──────────────────────────────────────────────────────
 
-const GOOD_URL: &str = "https://auth.openai.com/api/accounts/authorize?client_id=dynamic_agent_client&agent_name_hint=RF%20Code&ext_agent_host_id=urn%3Auuid%3A00000000-0000-4000-8000-000000000000&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A1455%2Fauth%2Fcallback&scope=openid%20profile%20email%20offline_access%20resource.invoke%20chatgpt.tokens.use.direct&resource=https%3A%2F%2Fapi.openai.com%2Fv1&state=synthetic_state&nonce=synthetic_nonce&code_challenge_method=S256&code_challenge=synthetic_challenge";
 const ATTEMPT: &str = "a_0123456789abcdef0123456789abcdef";
 
-/// RECORDING plus sign-in arms: `_rf/login` is acknowledged with `ATTEMPT`; a ChatGPT attempt
-/// gets its page twice (the app opens it once); a cancel is answered and followed by a late
-/// `ended ok` (the app ignores it).
-fn sign_in_script() -> String {
+/// RECORDING plus the G4-C1-R1 CLI-fake arms: `_rf/login` is acknowledged with `ATTEMPT`; a
+/// cancel in either namespace is answered and followed by a late `ended ok` in both namespaces
+/// (the app ignores them); `_rf/codex/status` answers `__STATUS__`.
+fn sign_in_script_with(status: &str) -> String {
     let arms = r#"case "$line" in
     *'"method":"_rf/login"'*)
       id=$(printf '%s' "$line" | /usr/bin/sed -E 's/.*"id":([0-9]+).*/\1/')
       printf '{"jsonrpc":"2.0","id":%s,"result":{"attemptId":"__ATTEMPT__"}}\n' "$id"
-      case "$line" in *'"codex_app_server"'*)
-        printf '{"jsonrpc":"2.0","method":"_rf/chatgpt/openUrl","params":{"attemptId":"__ATTEMPT__","url":"%s"}}\n' '__URL__'
-        printf '{"jsonrpc":"2.0","method":"_rf/chatgpt/openUrl","params":{"attemptId":"__ATTEMPT__","url":"%s"}}\n' '__URL__'
-        ;;
-      esac
       ;;
-    *'"method":"_rf/chatgpt/login/cancel"'*|*'"method":"_rf/claude/login/cancel"'*)
+    *'"method":"_rf/codex/login/cancel"'*|*'"method":"_rf/claude/login/cancel"'*)
       id=$(printf '%s' "$line" | /usr/bin/sed -E 's/.*"id":([0-9]+).*/\1/')
       printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id"
       printf '{"jsonrpc":"2.0","method":"_rf/claude/login/ended","params":{"attemptId":"__ATTEMPT__","ok":true}}\n'
-      printf '{"jsonrpc":"2.0","method":"_rf/chatgpt/login/ended","params":{"attemptId":"__ATTEMPT__","ok":true,"localId":"acc_1"}}\n'
+      printf '{"jsonrpc":"2.0","method":"_rf/codex/login/ended","params":{"attemptId":"__ATTEMPT__","ok":true}}\n'
+      ;;
+    *'"method":"_rf/codex/status"'*)
+      id=$(printf '%s' "$line" | /usr/bin/sed -E 's/.*"id":([0-9]+).*/\1/')
+      printf '{"jsonrpc":"2.0","id":%s,"result":__STATUS__}\n' "$id"
       ;;"#
-        .replace("__ATTEMPT__", ATTEMPT)
-        .replace("__URL__", GOOD_URL);
+    .replace("__ATTEMPT__", ATTEMPT)
+    .replace("__STATUS__", status);
     RECORDING.replacen("case \"$line\" in", &arms, 1)
+}
+
+fn sign_in_script() -> String {
+    sign_in_script_with(r#"{"signedIn":true,"authMethod":"chatgpt"}"#)
 }
 
 /// Pump like [`Harness::pump_until`], keeping the app commands (the sign-in page) it would drop.
@@ -958,48 +960,103 @@ fn g4c_fake_bootstrap_makes_send_possible_and_asks_with_empty_params() {
 }
 
 #[test]
-fn g4c_fake_chatgpt_page_opens_once_and_settings_close_cancels_with_late_end_ignored() {
-    let mut harness = Harness::start("g4c-chatgpt", &sign_in_script(), EngineLimits::default());
+fn g4c_fake_codex_settings_close_cancels_in_its_namespace_with_late_ends_ignored() {
+    let mut harness = Harness::start("g4c-codex", &sign_in_script(), EngineLimits::default());
     harness.pump_until(Duration::from_secs(3), idle);
-    harness.send_input(Input::SignIn { provider: rf_code_state::Provider::ChatGpt, local_id: None });
-    let mut app = pump_app(&mut harness, Duration::from_secs(3), |s| {
-        matches!(s.connection_task(), rf_code_state::ConnectionTask::SigningIn(_))
-    });
+    harness.send_input(Input::SignIn(rf_code_state::Provider::Codex));
+    let mut app = pump_app(&mut harness, Duration::from_secs(3), |s| s.current_login_attempt().is_some());
     app.extend(drain(&mut harness, Duration::from_millis(300)));
-    let pages: Vec<&str> = app
-        .iter()
-        .filter_map(|c| match c {
-            Command::OpenSignInPage { url, .. } => Some(url.expose()),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(pages, [GOOD_URL], "the page opens exactly once");
-    assert!(!format!("{app:?}").contains("auth.openai.com"), "the link never shows in Debug output");
+    assert!(app.is_empty(), "nothing is opened by the app: {app:?}");
 
-    // Settings closed: only this attempt is cancelled; its late `ended ok` changes nothing.
+    // Settings closed: only this attempt is cancelled; the late `ended ok` of either namespace
+    // changes nothing.
     harness.send_input(Input::CancelSignIn);
     pump_app(&mut harness, Duration::from_secs(3), |s| s.connection_task() == rf_code_state::ConnectionTask::Idle);
     drain(&mut harness, Duration::from_millis(300));
     assert_eq!(
         harness.state.connection_outcome(),
-        Some(&rf_code_state::ConnectionOutcome::SignInCancelled(rf_code_state::Provider::ChatGpt))
+        Some(&rf_code_state::ConnectionOutcome::SignInCancelled(rf_code_state::Provider::Codex))
     );
+    assert_eq!(harness.state.codex_auth(), rf_code_state::CodexAuth::Unchecked);
     let lines = wire(&harness);
     let login = lines.iter().find(|l| l["method"] == "_rf/login").expect("login");
     assert_eq!(login["params"], serde_json::json!({"kind": "codex_app_server"}));
-    let cancels: Vec<_> = lines.iter().filter(|l| l["method"] == "_rf/chatgpt/login/cancel").collect();
+    let cancels: Vec<_> = lines.iter().filter(|l| l["method"] == "_rf/codex/login/cancel").collect();
     assert_eq!(cancels.len(), 1);
     assert_eq!(cancels[0]["params"], serde_json::json!({"attemptId": ATTEMPT}));
+    assert!(!lines.iter().any(|l| l["method"] == "_rf/claude/login/cancel"), "never the other namespace");
+    assert!(!lines.iter().any(|l| l["method"].as_str().is_some_and(|m| m.starts_with("_rf/chatgpt/"))));
     harness.send_input(Input::SetDraft("q".into()));
-    assert!(harness.state.can_send(), "a finished cancel leaves the earlier ready");
+    assert!(harness.state.can_send(), "a finished cancel leaves the earlier (Claude) ready");
     harness.client.shutdown(Duration::from_millis(300));
+}
+
+#[test]
+fn g4c_fake_codex_check_sends_empty_params_and_commits_only_valid_answers() {
+    for (answer, expected) in [
+        (r#"{"signedIn":true,"authMethod":"chatgpt"}"#, rf_code_state::CodexAuth::SignedIn),
+        (r#"{"signedIn":false,"authMethod":"none"}"#, rf_code_state::CodexAuth::SignedOut),
+        (r#"{"signedIn":false,"authMethod":"chatgpt"}"#, rf_code_state::CodexAuth::Unchecked),
+        (r#"{"signedIn":true,"authMethod":"api_key"}"#, rf_code_state::CodexAuth::Unchecked),
+    ] {
+        let mut harness = Harness::start("g4c-check", &sign_in_script_with(answer), EngineLimits::default());
+        harness.pump_until(Duration::from_secs(3), idle);
+        harness.send_input(Input::CheckCodex);
+        pump_app(&mut harness, Duration::from_secs(3), |s| s.connection_task() == rf_code_state::ConnectionTask::Idle);
+        assert_eq!(harness.state.codex_auth(), expected, "{answer}");
+        assert_eq!(harness.state.phase(), &EnginePhase::Ready, "a refused result is not a protocol stop");
+        let lines = wire(&harness);
+        let check: Vec<_> = lines.iter().filter(|l| l["method"] == "_rf/codex/status").collect();
+        assert_eq!(check.len(), 1, "one check, no polling");
+        assert_eq!(check[0]["params"], serde_json::json!({}));
+        harness.client.shutdown(Duration::from_millis(300));
+    }
+}
+
+#[test]
+fn g4c_fake_deprecated_notification_turns_connection_features_off() {
+    for note in [
+        r#"{"jsonrpc":"2.0","method":"_rf/chatgpt/openUrl","params":{"attemptId":"__ATTEMPT__","url":"https://auth.openai.com/x"}}"#,
+        r#"{"jsonrpc":"2.0","method":"_rf/chatgpt/login/ended","params":{"attemptId":"__ATTEMPT__","ok":true,"localId":"acc_1"}}"#,
+        r#"{"jsonrpc":"2.0","method":"_rf/chatgpt/login/ended","params":[1,2]}"#,
+    ] {
+        let note = note.replace("__ATTEMPT__", ATTEMPT);
+        let arms = format!(
+            r#"case "$line" in
+    *'"method":"_rf/login"'*)
+      id=$(printf '%s' "$line" | /usr/bin/sed -E 's/.*"id":([0-9]+).*/\1/')
+      printf '{{"jsonrpc":"2.0","id":%s,"result":{{"attemptId":"{ATTEMPT}"}}}}\n' "$id"
+      printf '%s\n' '{note}'
+      ;;
+    *'"method":"_rf/codex/login/cancel"'*)
+      id=$(printf '%s' "$line" | /usr/bin/sed -E 's/.*"id":([0-9]+).*/\1/')
+      printf '{{"jsonrpc":"2.0","id":%s,"result":{{}}}}\n' "$id"
+      ;;"#
+        );
+        let script = RECORDING.replacen("case \"$line\" in", &arms, 1);
+        let mut harness = Harness::start("g4c-deprecated", &script, EngineLimits::default());
+        harness.pump_until(Duration::from_secs(3), idle);
+        harness.send_input(Input::SignIn(rf_code_state::Provider::Codex));
+        let mut app = pump_app(&mut harness, Duration::from_secs(3), |s| {
+            s.capabilities() == &rf_code_state::Capabilities::Incompatible
+        });
+        app.extend(drain(&mut harness, Duration::from_millis(300)));
+        assert!(app.is_empty(), "nothing opened: {app:?}");
+        assert_eq!(harness.state.signing_in(), None);
+        assert_eq!(harness.state.phase(), &EnginePhase::Ready, "features off, not a crash");
+        harness.send_input(Input::SetDraft("q".into()));
+        assert!(!harness.state.can_send(), "Send is blocked");
+        let lines = wire(&harness);
+        assert_eq!(lines.iter().filter(|l| l["method"] == "_rf/codex/login/cancel").count(), 1, "{note}");
+        harness.client.shutdown(Duration::from_millis(300));
+    }
 }
 
 #[test]
 fn g4c_fake_window_close_cancels_the_sign_in_and_leaves_no_child() {
     let mut harness = Harness::start("g4c-close", &sign_in_script(), EngineLimits::default());
     harness.pump_until(Duration::from_secs(3), idle);
-    harness.send_input(Input::SignIn { provider: rf_code_state::Provider::ClaudeCode, local_id: None });
+    harness.send_input(Input::SignIn(rf_code_state::Provider::ClaudeCode));
     harness.pump_until(Duration::from_secs(3), |s| {
         s.connection_task() == rf_code_state::ConnectionTask::SigningIn(rf_code_state::Provider::ClaudeCode)
     });

@@ -18,13 +18,11 @@ use rf_engine_client::{EngineClient, EngineConfig, EngineLimits, EventReceiver};
 use serde_json::{Value, json};
 
 const ATTEMPT: &str = "a_0123456789abcdef0123456789abcdef";
-const LOCAL_ID: &str = "12345678-1234-4234-8234-123456789abc";
-const RAW_READY: &str = r#"{"seq":0,"kind":"claude_code","state":"ready","model":"fixture","account":"Work"}"#;
+const RAW_READY: &str = r#"{"seq":0,"kind":"claude_code","state":"ready","model":"fixture"}"#;
 const RAW_CAPS: &str =
-    r#"{"version":1,"kinds":[{"kind":"claude_code","canLogin":true,"canChat":true,"executionPolicy":"fixture"}]}"#;
+    r#"{"version":2,"kinds":[{"kind":"claude_code","canLogin":true,"canChat":true,"executionPolicy":"fixture"}]}"#;
 const RAW_LIST: &str = r#"{"kinds":[{"kind":"claude_code","label":"Claude Code","available":true,"locked":null,"signedIn":true}],"active":{"seq":0,"kind":"claude_code","state":"ready"}}"#;
-const RAW_ACCOUNTS: &str = r#"{"accounts":[{"localId":"12345678-1234-4234-8234-123456789abc","label":"Work","email":"fixture@example.invalid","planEnabled":true,"active":true}]}"#;
-const GOOD_URL: &str = "https://auth.openai.com/api/accounts/authorize?client_id=dynamic_agent_client&agent_name_hint=RF%20Code&ext_agent_host_id=urn%3Auuid%3A00000000-0000-4000-8000-000000000000&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A1455%2Fauth%2Fcallback&scope=openid%20profile%20email%20offline_access%20resource.invoke%20chatgpt.tokens.use.direct&resource=https%3A%2F%2Fapi.openai.com%2Fv1&state=synthetic_state&nonce=synthetic_nonce&code_challenge_method=S256&code_challenge=synthetic_challenge";
+const RAW_CODEX_STATUS: &str = r#"{"signedIn":true,"authMethod":"chatgpt"}"#;
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
 fn attempt() -> AttemptId {
@@ -107,14 +105,11 @@ enum ResultKind {
     Status,
     Ack,
     Cancel,
-    Accounts,
-    Rename,
-    SignedOut,
+    CodexStatus,
 }
 
 impl ResultKind {
-    const ALL: [Self; 8] =
-        [Self::List, Self::Caps, Self::Status, Self::Ack, Self::Cancel, Self::Accounts, Self::Rename, Self::SignedOut];
+    const ALL: [Self; 6] = [Self::List, Self::Caps, Self::Status, Self::Ack, Self::Cancel, Self::CodexStatus];
 
     fn command(self, op: OpId) -> Command {
         let generation = Generation(1);
@@ -124,11 +119,9 @@ impl ResultKind {
             Self::Status => {
                 Command::SetConnection { generation, op, target: ConnectTarget::ClaudeCode { model: None } }
             }
-            Self::Ack => Command::Login { generation, op, provider: Provider::ChatGpt, local_id: None },
-            Self::Cancel => Command::CancelLogin { generation, op, provider: Provider::ChatGpt, attempt: attempt() },
-            Self::Accounts => Command::ListAccounts { generation, op },
-            Self::Rename => Command::RenameAccount { generation, op, local_id: LOCAL_ID.into(), label: "Work".into() },
-            Self::SignedOut => Command::SignOut { generation, op, local_id: LOCAL_ID.into() },
+            Self::Ack => Command::Login { generation, op, provider: Provider::Codex },
+            Self::Cancel => Command::CancelLogin { generation, op, provider: Provider::Codex, attempt: attempt() },
+            Self::CodexStatus => Command::CodexStatus { generation, op },
         }
     }
 
@@ -138,9 +131,8 @@ impl ResultKind {
             Self::Caps => RAW_CAPS.into(),
             Self::Status => RAW_READY.into(),
             Self::Ack => json!({"attemptId": ATTEMPT}).to_string(),
-            Self::Cancel | Self::Rename => "{}".into(),
-            Self::Accounts => RAW_ACCOUNTS.into(),
-            Self::SignedOut => r#"{"remoteRevoked":false,"localDeleted":true}"#.into(),
+            Self::Cancel => "{}".into(),
+            Self::CodexStatus => RAW_CODEX_STATUS.into(),
         }
     }
 }
@@ -196,36 +188,18 @@ fn exact_requests_and_typed_results_cover_every_c1_control_method() {
             json!({}),
             ResultKind::Caps.raw(),
         ),
-        (Command::ListAccounts { generation, op }, "_rf/chatgpt/accounts/list", json!({}), ResultKind::Accounts.raw()),
-        (
-            Command::SetActiveAccount { generation, op, local_id: LOCAL_ID.into() },
-            "_rf/chatgpt/accounts/setActive",
-            json!({"localId": LOCAL_ID}),
-            ResultKind::Status.raw(),
-        ),
-        (
-            ResultKind::Rename.command(op),
-            "_rf/chatgpt/accounts/rename",
-            json!({"localId": LOCAL_ID, "label":"Work"}),
-            "{}".into(),
-        ),
-        (
-            ResultKind::SignedOut.command(op),
-            "_rf/chatgpt/accounts/signOut",
-            json!({"localId":LOCAL_ID}),
-            ResultKind::SignedOut.raw(),
-        ),
+        (Command::CodexStatus { generation, op }, "_rf/codex/status", json!({}), ResultKind::CodexStatus.raw()),
     ];
     for provider in Provider::ALL {
         cases.push((
-            Command::Login { generation, op, provider, local_id: None },
+            Command::Login { generation, op, provider },
             "_rf/login",
             json!({"kind":provider.wire()}),
             ResultKind::Ack.raw(),
         ));
         cases.push((
             Command::CancelLogin { generation, op, provider, attempt: attempt() },
-            if provider == Provider::ChatGpt { "_rf/chatgpt/login/cancel" } else { "_rf/claude/login/cancel" },
+            if provider == Provider::Codex { "_rf/codex/login/cancel" } else { "_rf/claude/login/cancel" },
             json!({"attemptId":ATTEMPT}),
             "{}".into(),
         ));
@@ -236,19 +210,11 @@ fn exact_requests_and_typed_results_cover_every_c1_control_method() {
             ResultKind::Status.raw(),
         ));
     }
-    cases.push((
-        Command::Login { generation, op, provider: Provider::ChatGpt, local_id: Some(LOCAL_ID.into()) },
-        "_rf/login",
-        json!({"kind":"codex_app_server","localId":LOCAL_ID}),
-        ResultKind::Ack.raw(),
-    ));
     for model in [None, Some("fixture-model".to_owned())] {
-        for target in [
-            ConnectTarget::ClaudeCode { model: model.clone() },
-            ConnectTarget::ChatGpt { local_id: LOCAL_ID.into(), model: model.clone() },
-        ] {
-            let mut params =
-                if matches!(target, ConnectTarget::ChatGpt { .. }) { json!({"localId":LOCAL_ID}) } else { json!({}) };
+        for target in
+            [ConnectTarget::ClaudeCode { model: model.clone() }, ConnectTarget::Codex { model: model.clone() }]
+        {
+            let mut params = json!({});
             if let Some(model) = &model {
                 params["model"] = json!(model);
             }
@@ -297,17 +263,11 @@ fn valid_result_fields_are_preserved_without_promoting_sign_in_to_ready() {
             }
             (ResultKind::Status, ReplyBody::ConnectionChanged(active)) => {
                 assert_eq!(active.model.as_deref(), Some("fixture"));
-                assert_eq!(active.account.as_deref(), Some("Work"));
+                assert_eq!(active.key_hint, None);
             }
             (ResultKind::Ack, ReplyBody::LoginStarted { attempt: id }) => assert_eq!(id, attempt()),
-            (ResultKind::Cancel, ReplyBody::LoginCancelled) | (ResultKind::Rename, ReplyBody::AccountRenamed) => {}
-            (ResultKind::Accounts, ReplyBody::Accounts(accounts)) => {
-                assert_eq!(accounts.len(), 1);
-                assert_eq!(accounts[0].local_id, LOCAL_ID);
-                assert_eq!(accounts[0].email.as_deref(), Some("fixture@example.invalid"));
-                assert!(accounts[0].plan_enabled && accounts[0].active);
-            }
-            (ResultKind::SignedOut, ReplyBody::SignedOut { remote_revoked: false, local_deleted: true }) => {}
+            (ResultKind::Cancel, ReplyBody::LoginCancelled) => {}
+            (ResultKind::CodexStatus, ReplyBody::CodexStatus { signed_in: true }) => {}
             other => panic!("incorrect typed result: {other:?}"),
         }
     }
@@ -324,10 +284,7 @@ fn unknown_fields_are_rejected_at_every_result_object_depth() {
         (ResultKind::Status, &[]),
         (ResultKind::Ack, &[]),
         (ResultKind::Cancel, &[]),
-        (ResultKind::Accounts, &[]),
-        (ResultKind::Accounts, &["accounts", "0"]),
-        (ResultKind::Rename, &[]),
-        (ResultKind::SignedOut, &[]),
+        (ResultKind::CodexStatus, &[]),
     ];
     reject_results(
         paths
@@ -351,9 +308,8 @@ fn duplicate_and_escaped_duplicate_result_keys_are_rejected() {
         (ResultKind::Caps, "canChat"),
         (ResultKind::Status, "state"),
         (ResultKind::Ack, "attemptId"),
-        (ResultKind::Accounts, "accounts"),
-        (ResultKind::Accounts, "localId"),
-        (ResultKind::SignedOut, "localDeleted"),
+        (ResultKind::CodexStatus, "signedIn"),
+        (ResultKind::CodexStatus, "authMethod"),
     ];
     let mut cases: Vec<_> = fields
         .into_iter()
@@ -376,9 +332,7 @@ fn required_result_fields_and_root_object_types_are_enforced() {
         (ResultKind::Caps, &["kinds", "0"], &["kind", "canLogin", "canChat", "executionPolicy"]),
         (ResultKind::Status, &[], &["seq", "state"]),
         (ResultKind::Ack, &[], &["attemptId"]),
-        (ResultKind::Accounts, &[], &["accounts"]),
-        (ResultKind::Accounts, &["accounts", "0"], &["localId", "label", "planEnabled", "active"]),
-        (ResultKind::SignedOut, &[], &["remoteRevoked", "localDeleted"]),
+        (ResultKind::CodexStatus, &[], &["signedIn", "authMethod"]),
     ];
     let mut cases = vec![];
     for (kind, path, keys) in fields {
@@ -391,7 +345,7 @@ fn required_result_fields_and_root_object_types_are_enforced() {
     for kind in ResultKind::ALL {
         for raw in ["null", "[]", "true", "0", "\"object\""] {
             // Positional struct-array acceptance is isolated in G4C1-SWIFT4-4 below.
-            if raw == "[]" && matches!(kind, ResultKind::Cancel | ResultKind::Rename) {
+            if raw == "[]" && matches!(kind, ResultKind::Cancel) {
                 continue;
             }
             cases.push((kind, raw.into()));
@@ -416,16 +370,10 @@ fn wrong_result_field_types_are_rejected_without_coercion() {
         (ResultKind::Status, &[], "kind", json!(1)),
         (ResultKind::Status, &[], "code", json!(false)),
         (ResultKind::Status, &[], "model", json!({})),
-        (ResultKind::Status, &[], "account", json!([])),
+        (ResultKind::Status, &[], "keyHint", json!([])),
         (ResultKind::Ack, &[], "attemptId", json!(null)),
-        (ResultKind::Accounts, &[], "accounts", json!({})),
-        (ResultKind::Accounts, &["accounts", "0"], "localId", json!(1)),
-        (ResultKind::Accounts, &["accounts", "0"], "label", json!(false)),
-        (ResultKind::Accounts, &["accounts", "0"], "email", json!([])),
-        (ResultKind::Accounts, &["accounts", "0"], "planEnabled", json!("true")),
-        (ResultKind::Accounts, &["accounts", "0"], "active", json!(1)),
-        (ResultKind::SignedOut, &[], "remoteRevoked", json!(0)),
-        (ResultKind::SignedOut, &[], "localDeleted", json!("true")),
+        (ResultKind::CodexStatus, &[], "signedIn", json!("true")),
+        (ResultKind::CodexStatus, &[], "authMethod", json!(1)),
     ];
     reject_results(
         fields
@@ -464,7 +412,7 @@ fn out_of_range_seq_unknown_state_and_invalid_attempt_ids_are_rejected() {
 #[test]
 fn result_labels_enforce_utf8_byte_limit_and_control_character_rejection() {
     let mut cases = vec![];
-    for field in ["model", "account"] {
+    for field in ["model"] {
         for bad in ["x".repeat(257), "가".repeat(86), "line\nbreak".into(), "\0".into()] {
             let mut value: Value = serde_json::from_str(RAW_READY).unwrap();
             value[field] = json!(bad);
@@ -482,19 +430,14 @@ fn result_labels_enforce_utf8_byte_limit_and_control_character_rejection() {
 }
 
 #[test]
-fn duplicate_registry_entries_or_multiple_active_accounts_are_rejected() {
+fn duplicate_registry_entries_are_rejected() {
     let mut cases = vec![];
-    for (kind, key) in [(ResultKind::List, "kinds"), (ResultKind::Caps, "kinds"), (ResultKind::Accounts, "accounts")] {
+    for (kind, key) in [(ResultKind::List, "kinds"), (ResultKind::Caps, "kinds")] {
         let mut value: Value = serde_json::from_str(&kind.raw()).unwrap();
         let duplicate = value[key][0].clone();
         value[key].as_array_mut().unwrap().push(duplicate);
         cases.push((kind, value.to_string()));
     }
-    let mut accounts: Value = serde_json::from_str(RAW_ACCOUNTS).unwrap();
-    let mut second = accounts["accounts"][0].clone();
-    second["localId"] = json!("ffffffff-ffff-4fff-8fff-ffffffffffff");
-    accounts["accounts"].as_array_mut().unwrap().push(second);
-    cases.push((ResultKind::Accounts, accounts.to_string()));
     reject_results(cases);
 }
 
@@ -519,8 +462,7 @@ fn reject_notes(cases: Vec<(String, String)>) {
 fn valid_notes() -> Vec<(&'static str, Value)> {
     vec![
         ("_rf/connection", serde_json::from_str(RAW_READY).unwrap()),
-        ("_rf/chatgpt/openUrl", json!({"attemptId":ATTEMPT,"url":GOOD_URL})),
-        ("_rf/chatgpt/login/ended", json!({"attemptId":ATTEMPT,"ok":true,"localId":LOCAL_ID})),
+        ("_rf/codex/login/ended", json!({"attemptId":ATTEMPT,"ok":true})),
         ("_rf/claude/login/ended", json!({"attemptId":ATTEMPT,"ok":false,"code":"claude_code_login_timeout"})),
     ]
 }
@@ -529,32 +471,14 @@ fn valid_notes() -> Vec<(&'static str, Value)> {
 fn exact_notification_fields_arrive_as_their_distinct_typed_events() {
     let lines: Vec<_> = valid_notes().into_iter().map(|(method, value)| note(method, &value.to_string())).collect();
     let mut probe = Probe::new(&lines);
-    for i in 0..4 {
+    for i in 0..3 {
         probe.client.send(ResultKind::List.command(OpId(i))).unwrap();
         match (i, probe.next()) {
             (0, EngineEvent::Connection(status)) => assert_eq!(status.state, ConnectionState::Ready),
-            (1, EngineEvent::OpenUrl { attempt: id, url }) => {
+            (1, EngineEvent::LoginEnded { provider: Provider::Codex, attempt: id, ok: true, code: None }) => {
                 assert_eq!(id, attempt());
-                assert!(url.is_allowed());
-                assert_eq!(format!("{url:?}"), "SignInUrl(***)");
             }
-            (
-                2,
-                EngineEvent::LoginEnded { provider: Provider::ChatGpt, attempt: id, ok: true, local_id, code: None },
-            ) => {
-                assert_eq!(id, attempt());
-                assert_eq!(local_id.as_deref(), Some(LOCAL_ID));
-            }
-            (
-                3,
-                EngineEvent::LoginEnded {
-                    provider: Provider::ClaudeCode,
-                    attempt: id,
-                    ok: false,
-                    local_id: None,
-                    code,
-                },
-            ) => {
+            (2, EngineEvent::LoginEnded { provider: Provider::ClaudeCode, attempt: id, ok: false, code }) => {
                 assert_eq!(id, attempt());
                 assert_eq!(code.as_deref(), Some("claude_code_login_timeout"));
             }
@@ -593,13 +517,7 @@ fn duplicate_and_escaped_duplicate_notification_keys_fail_closed() {
 fn missing_required_notification_fields_and_nonobject_params_fail_closed() {
     let mut cases = vec![];
     for (method, value) in valid_notes() {
-        let required = if method == "_rf/connection" {
-            vec!["seq", "state"]
-        } else if method.ends_with("openUrl") {
-            vec!["attemptId", "url"]
-        } else {
-            vec!["attemptId", "ok"]
-        };
+        let required = if method == "_rf/connection" { vec!["seq", "state"] } else { vec!["attemptId", "ok"] };
         for key in required {
             let mut bad = value.clone();
             bad.as_object_mut().unwrap().remove(key);
@@ -628,19 +546,18 @@ fn wrong_notification_field_types_fail_closed() {
 #[test]
 fn login_end_success_failure_and_provider_specific_fields_are_enforced() {
     let mut cases = vec![];
-    for method in ["_rf/chatgpt/login/ended", "_rf/claude/login/ended"] {
+    for method in ["_rf/codex/login/ended", "_rf/claude/login/ended"] {
         for value in [
             json!({"attemptId":ATTEMPT,"ok":true,"code":"unsupported"}),
             json!({"attemptId":ATTEMPT,"ok":false}),
             json!({"attemptId":ATTEMPT,"ok":false,"code":"Bad code!"}),
-            json!({"attemptId":ATTEMPT,"ok":false,"code":"unsupported","localId":LOCAL_ID}),
+            json!({"attemptId":ATTEMPT,"ok":false,"code":"unsupported","localId":"x"}),
             json!({"attemptId":"a_bad","ok":true}),
         ] {
             cases.push((method.into(), value.to_string()));
         }
     }
-    cases
-        .push(("_rf/claude/login/ended".into(), json!({"attemptId":ATTEMPT,"ok":true,"localId":LOCAL_ID}).to_string()));
+    cases.push(("_rf/codex/login/ended".into(), json!({"attemptId":ATTEMPT,"ok":true,"localId":"x"}).to_string()));
     reject_notes(cases);
 }
 
@@ -651,7 +568,7 @@ fn unknown_status_and_login_failure_codes_stay_errors_and_never_ready() {
     let lines = [
         result_line(&raw),
         note("_rf/connection", &raw),
-        note("_rf/chatgpt/login/ended", &json!({"attemptId":ATTEMPT,"ok":false,"code":code}).to_string()),
+        note("_rf/codex/login/ended", &json!({"attemptId":ATTEMPT,"ok":false,"code":code}).to_string()),
     ];
     let mut probe = Probe::new(&lines);
     let ReplyBody::ConnectionChanged(status) = probe.exchange(ResultKind::Status.command(OpId(1))).unwrap() else {
@@ -713,7 +630,6 @@ fn ready_with_pending_caps() -> (AppState, OpId) {
                         code: None,
                         model: None,
                         key_hint: None,
-                        account: None,
                     },
                 },
             ),
@@ -763,13 +679,22 @@ fn tools_future_or_malformed_execution_policy_never_enables_chat() {
 }
 
 #[test]
-fn unsupported_capability_version_and_missing_can_chat_fail_closed() {
-    let mut cases = vec![];
-    for version in [0, 2, u64::MAX] {
-        let mut value: Value = serde_json::from_str(RAW_CAPS).unwrap();
-        value["version"] = json!(version);
-        cases.push((ResultKind::Caps, value.to_string()));
+fn other_capability_versions_are_incompatible_and_missing_can_chat_fails_closed() {
+    let versions = [0, 1, 3, u64::MAX];
+    let lines: Vec<_> = versions
+        .iter()
+        .map(|version| {
+            let mut value: Value = serde_json::from_str(RAW_CAPS).unwrap();
+            value["version"] = json!(version);
+            result_line(&value.to_string())
+        })
+        .collect();
+    let mut probe = Probe::new(&lines);
+    for (i, version) in versions.into_iter().enumerate() {
+        let result = probe.exchange(ResultKind::Caps.command(OpId(i as u64 + 1)));
+        assert_eq!(result, Ok(ReplyBody::CapabilitiesIncompatible), "version {version} must not fall back");
     }
+    let mut cases = vec![];
     let mut value: Value = serde_json::from_str(RAW_CAPS).unwrap();
     value["kinds"][0].as_object_mut().unwrap().remove("canChat");
     cases.push((ResultKind::Caps, value.to_string()));
@@ -808,9 +733,7 @@ fn positional_result_arrays_cannot_replace_exact_result_objects() {
         (ResultKind::Status, json!([0, "claude_code", "ready", null, null, null, null])),
         (ResultKind::Ack, json!([ATTEMPT])),
         (ResultKind::Cancel, json!([])),
-        (ResultKind::Accounts, json!([[]])),
-        (ResultKind::Rename, json!([])),
-        (ResultKind::SignedOut, json!([false, true])),
+        (ResultKind::CodexStatus, json!([true, "chatgpt"])),
     ];
     let mut accepted = vec![];
     for (kind, raw) in cases {
@@ -826,7 +749,7 @@ fn positional_result_arrays_cannot_replace_exact_result_objects() {
 #[test]
 fn nested_positional_arrays_cannot_replace_capability_or_active_status_objects() {
     let cases = [
-        (ResultKind::Caps, json!({"version":1,"kinds":[["claude_code",true,true,"fixture"]]})),
+        (ResultKind::Caps, json!({"version":2,"kinds":[["claude_code",true,true,"fixture"]]})),
         (ResultKind::List, json!({"kinds":[],"active":[0,"claude_code","ready",null,null,null,null]})),
     ];
     let mut accepted = vec![];
@@ -844,8 +767,7 @@ fn nested_positional_arrays_cannot_replace_capability_or_active_status_objects()
 fn positional_notification_arrays_cannot_replace_exact_params_objects() {
     let cases = [
         ("_rf/connection", json!([0, "claude_code", "ready", null, null, null, null])),
-        ("_rf/chatgpt/openUrl", json!([ATTEMPT, GOOD_URL])),
-        ("_rf/chatgpt/login/ended", json!([ATTEMPT, true, LOCAL_ID, null])),
+        ("_rf/codex/login/ended", json!([ATTEMPT, true, null])),
         ("_rf/claude/login/ended", json!([ATTEMPT, true, null])),
     ];
     let mut accepted = vec![];
@@ -853,10 +775,25 @@ fn positional_notification_arrays_cannot_replace_exact_params_objects() {
         let mut probe = Probe::new(&[note(method, &raw.to_string())]);
         probe.client.send(ResultKind::List.command(OpId(1))).unwrap();
         let incoming = probe.next();
-        if matches!(incoming, EngineEvent::Connection(_) | EngineEvent::OpenUrl { .. } | EngineEvent::LoginEnded { .. })
-        {
+        if matches!(incoming, EngineEvent::Connection(_) | EngineEvent::LoginEnded { .. }) {
             accepted.push(method);
         }
     }
     assert!(accepted.is_empty(), "positional notification arrays accepted: {accepted:?}");
+}
+
+#[test]
+fn deprecated_chatgpt_notifications_have_one_outcome_connection_features_off() {
+    let cases = [
+        ("_rf/chatgpt/openUrl", json!({"attemptId":ATTEMPT,"url":"https://example.invalid/"})),
+        ("_rf/chatgpt/login/ended", json!({"attemptId":ATTEMPT,"ok":true})),
+        ("_rf/chatgpt/accounts/changed", json!([1, 2])),
+        ("_rf/chatgpt/future", json!(null)),
+    ];
+    for (method, raw) in cases {
+        let mut probe = Probe::new(&[note(method, &raw.to_string())]);
+        probe.client.send(ResultKind::List.command(OpId(1))).unwrap();
+        let incoming = probe.next();
+        assert!(matches!(incoming, EngineEvent::ConnectionIncompatible), "{method} gave {incoming:?}");
+    }
 }

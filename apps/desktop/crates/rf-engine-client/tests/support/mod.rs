@@ -66,7 +66,7 @@ pub const CONNECTION_ARMS: &str = r#"
       ;;
     *'"method":"_rf/connection/capabilities"'*)
       id=$(printf '%s' "$line" | /usr/bin/sed -E 's/.*"id":([0-9]+).*/\1/')
-      printf '{"jsonrpc":"2.0","id":%s,"result":{"version":1,"kinds":[{"kind":"claude_code","canLogin":true,"canChat":true,"executionPolicy":"fixture"},{"kind":"codex_app_server","canLogin":true,"canChat":true,"executionPolicy":"fixture"}]}}\n' "$id"
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"version":2,"kinds":[{"kind":"claude_code","canLogin":true,"canChat":true,"executionPolicy":"fixture"},{"kind":"codex_app_server","canLogin":true,"canChat":false,"executionPolicy":"disabled"}]}}\n' "$id"
       ;;"#;
 
 /// Add [`WORKSPACE_ARMS`] and [`CONNECTION_ARMS`] after the first `case "$line" in`.

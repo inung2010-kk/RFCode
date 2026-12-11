@@ -1,14 +1,15 @@
 //! G4-C connection wire (contract §3.1-3.2): exact request params, typed results and the three
 //! notifications. Results and notifications are read strictly: duplicate keys, unknown fields,
 //! wrong types, oversized or control-character strings and out-of-contract values are refused.
-//! No secret has a field here; the sign-in URL stays inside [`SignInUrl`].
+//! Wire v2 (Codex CLI amendment r3 §3.1): capabilities version 2 only, `_rf/codex/status`,
+//! `_rf/codex/login/{cancel,ended}`; no account, URL or local id has a field here.
 
 use std::collections::HashSet;
 use std::fmt;
 
 use rf_code_state::{
-    Account, AttemptId, ConnectTarget, ConnectionState, ConnectionStatus, ExecutionPolicy, KindCapability, KindInfo,
-    Provider, ReplyBody, ReplyError, SignInUrl, is_code_token, is_label,
+    AttemptId, ConnectTarget, ConnectionState, ConnectionStatus, ExecutionPolicy, KindCapability, KindInfo, Provider,
+    ReplyBody, ReplyError, is_code_token,
 };
 use serde::Deserialize;
 use serde::de::{self, Deserializer, MapAccess, SeqAccess, Visitor};
@@ -77,8 +78,8 @@ pub(crate) fn unique_keys(text: &str) -> bool {
     serde_json::from_str::<UniqueKeys>(text).is_ok()
 }
 
-/// The only keys whose values are lists (`kinds` in list/capabilities, `accounts`).
-const LIST_KEYS: [&str; 2] = ["kinds", "accounts"];
+/// The only key whose values are lists (`kinds` in list/capabilities).
+const LIST_KEYS: [&str; 1] = ["kinds"];
 
 /// True when every record is a JSON object (G4C1-SWIFT4-4): serde's derive would also read a
 /// positional array into a struct. The root must be an object, and an array may only be the value
@@ -120,38 +121,31 @@ fn nullable<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>
 
 // ── request params ──────────────────────────────────────────────────────────────────────────
 
+/// `_rf/setConnection {kind, params:{model?}}` for both kinds (no `localId`).
 pub(crate) fn set_connection_params(target: &ConnectTarget) -> Value {
-    match target {
-        ConnectTarget::ClaudeCode { model } => {
-            let mut params = json!({});
-            if let Some(model) = model {
-                params["model"] = json!(model);
-            }
-            json!({"kind": Provider::ClaudeCode.wire(), "params": params})
-        }
-        ConnectTarget::ChatGpt { local_id, model } => {
-            let mut params = json!({"localId": local_id});
-            if let Some(model) = model {
-                params["model"] = json!(model);
-            }
-            json!({"kind": Provider::ChatGpt.wire(), "params": params})
-        }
+    let (ConnectTarget::ClaudeCode { model } | ConnectTarget::Codex { model }) = target;
+    let mut params = json!({});
+    if let Some(model) = model {
+        params["model"] = json!(model);
     }
+    json!({"kind": target.provider().wire(), "params": params})
 }
 
-pub(crate) fn login_params(provider: Provider, local_id: Option<&str>) -> Value {
-    match (provider, local_id) {
-        (Provider::ChatGpt, Some(local_id)) => json!({"kind": provider.wire(), "localId": local_id}),
-        _ => json!({"kind": provider.wire()}),
-    }
+/// `_rf/login {kind}` (no `localId`).
+pub(crate) fn login_params(provider: Provider) -> Value {
+    json!({"kind": provider.wire()})
 }
 
+/// The attempt's own namespace (a cross-namespace cancel is a no-op on the engine).
 pub(crate) fn cancel_method(provider: Provider) -> &'static str {
     match provider {
         Provider::ClaudeCode => "_rf/claude/login/cancel",
-        Provider::ChatGpt => "_rf/chatgpt/login/cancel",
+        Provider::Codex => "_rf/codex/login/cancel",
     }
 }
+
+/// `_rf/codex/status` takes exactly `{}`.
+pub(crate) const CODEX_STATUS: &str = "_rf/codex/status";
 
 // ── results ─────────────────────────────────────────────────────────────────────────────────
 
@@ -166,7 +160,6 @@ struct WireStatus {
     state: String,
     code: Option<String>,
     model: Option<String>,
-    account: Option<String>,
     key_hint: Option<String>,
 }
 
@@ -188,15 +181,16 @@ impl WireStatus {
         };
         let kind_ok = self.kind.as_deref().is_none_or(is_code_token);
         let ready_kind = state != ConnectionState::Ready || self.kind.is_some();
-        let texts = opt_field(&self.model) && self.account.as_deref().is_none_or(is_label) && opt_field(&self.key_hint);
-        (code_ok && kind_ok && ready_kind && texts).then_some(ConnectionStatus {
+        let texts = opt_field(&self.model) && opt_field(&self.key_hint);
+        // r3 §3.1: a Codex status carries no account or key hint.
+        let codex_clean = self.kind.as_deref() != Some(Provider::Codex.wire()) || self.key_hint.is_none();
+        (code_ok && kind_ok && ready_kind && texts && codex_clean).then_some(ConnectionStatus {
             seq: self.seq,
             kind: self.kind,
             state,
             code: self.code,
             model: self.model,
             key_hint: self.key_hint,
-            account: self.account,
         })
     }
 }
@@ -244,27 +238,12 @@ struct WireLoginAck {
 #[serde(deny_unknown_fields)]
 struct WireEmpty {}
 
+/// `_rf/codex/status` result. Both keys required, exact types.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct WireAccount {
-    local_id: String,
-    label: String,
-    email: Option<String>,
-    plan_enabled: bool,
-    active: bool,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct WireAccounts {
-    accounts: Vec<WireAccount>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct WireSignedOut {
-    remote_revoked: bool,
-    local_deleted: bool,
+struct WireCodexStatus {
+    signed_in: bool,
+    auth_method: String,
 }
 
 /// `_rf/connection` params (strict). `None` refuses the whole notification.
@@ -291,18 +270,29 @@ fn list(result: &str) -> Option<ReplyBody> {
     Some(ReplyBody::Connections { kinds, active: list.active.typed()? })
 }
 
-/// Capabilities v1 only; `tools` or any other policy refuses the whole snapshot.
+/// The wire version this app speaks (r3 §3.1).
+const CAPABILITIES_VERSION: u64 = 2;
+
+/// Capabilities v2 only. A well-formed object naming another numeric version (v1, or a newer
+/// one) is the engine speaking another protocol: incompatible, never a fallback. `tools` or any
+/// other unknown policy refuses the whole snapshot.
 fn capabilities(result: &str) -> Option<ReplyBody> {
-    let caps: WireCapabilities = strict(result)?;
-    if caps.version != 1 {
+    if !unique_keys(result) {
         return None;
     }
+    let version = serde_json::from_str::<Value>(result).ok()?.get("version")?.as_u64()?;
+    if version != CAPABILITIES_VERSION {
+        return Some(ReplyBody::CapabilitiesIncompatible);
+    }
+    let caps: WireCapabilities = strict(result)?;
+    debug_assert_eq!(caps.version, CAPABILITIES_VERSION);
     let mut kinds: Vec<KindCapability> = Vec::with_capacity(caps.kinds.len());
     for cap in caps.kinds {
         let policy = match cap.execution_policy.as_str() {
             "disabled" => ExecutionPolicy::Disabled,
             "fixture" => ExecutionPolicy::Fixture,
             "text_only" => ExecutionPolicy::TextOnly,
+            "user_codex" => ExecutionPolicy::UserCodex,
             _ => return None,
         };
         if !is_code_token(&cap.kind) || kinds.iter().any(|k| k.kind == cap.kind) {
@@ -313,24 +303,14 @@ fn capabilities(result: &str) -> Option<ReplyBody> {
     Some(ReplyBody::Capabilities(kinds))
 }
 
-fn accounts(result: &str) -> Option<ReplyBody> {
-    let list: WireAccounts = strict(result)?;
-    let mut accounts: Vec<Account> = Vec::with_capacity(list.accounts.len());
-    for a in list.accounts {
-        let ok = field(&a.local_id) && is_label(&a.label) && opt_field(&a.email);
-        if !ok || accounts.iter().any(|b| b.local_id == a.local_id) {
-            return None;
-        }
-        accounts.push(Account {
-            local_id: a.local_id,
-            label: a.label,
-            email: a.email,
-            plan_enabled: a.plan_enabled,
-            active: a.active,
-        });
+/// r3 §3.3-5: `signedIn ⇔ authMethod == "chatgpt"`; only true/chatgpt and false/none exist.
+/// Any other object is a protocol error and never a signed-in (or signed-out) observation.
+fn codex_status(result: &str) -> Option<ReplyBody> {
+    let s: WireCodexStatus = strict(result)?;
+    match (s.signed_in, s.auth_method.as_str()) {
+        (true, "chatgpt") | (false, "none") => Some(ReplyBody::CodexStatus { signed_in: s.signed_in }),
+        _ => None,
     }
-    // At most one active account.
-    (accounts.iter().filter(|a| a.active).count() <= 1).then_some(ReplyBody::Accounts(accounts))
 }
 
 /// Which connection result a pending request expects.
@@ -338,13 +318,11 @@ fn accounts(result: &str) -> Option<ReplyBody> {
 pub(crate) enum ConnReply {
     List,
     Capabilities,
-    /// setConnection, accounts/setActive, disconnect.
+    /// setConnection, disconnect.
     Status,
     LoginAck,
     LoginCancelled,
-    Accounts,
-    Renamed,
-    SignedOut,
+    CodexStatus,
 }
 
 /// A connection result, read strictly from its raw text. A malformed one is a general error for
@@ -358,10 +336,7 @@ pub(crate) fn reply(kind: ConnReply, result: &str) -> Result<ReplyBody, ReplyErr
             .and_then(|ack| AttemptId::parse(&ack.attempt_id))
             .map(|attempt| ReplyBody::LoginStarted { attempt }),
         ConnReply::LoginCancelled => strict::<WireEmpty>(result).map(|_| ReplyBody::LoginCancelled),
-        ConnReply::Accounts => accounts(result),
-        ConnReply::Renamed => strict::<WireEmpty>(result).map(|_| ReplyBody::AccountRenamed),
-        ConnReply::SignedOut => strict::<WireSignedOut>(result)
-            .map(|s| ReplyBody::SignedOut { remote_revoked: s.remote_revoked, local_deleted: s.local_deleted }),
+        ConnReply::CodexStatus => codex_status(result),
     };
     body.ok_or(ReplyError::Remote { code: -32603, message: "invalid connection result".into() })
 }
@@ -374,34 +349,13 @@ pub(crate) fn error(code: i64, data_code: Option<String>) -> ReplyError {
 
 // ── notifications ───────────────────────────────────────────────────────────────────────────
 
+/// `_rf/codex/login/ended` and `_rf/claude/login/ended`: the same strict shape (no `localId`).
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct WireOpenUrl {
-    attempt_id: String,
-    url: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct WireChatGptEnded {
-    attempt_id: String,
-    ok: bool,
-    local_id: Option<String>,
-    code: Option<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct WireClaudeEnded {
+struct WireLoginEnded {
     attempt_id: String,
     ok: bool,
     code: Option<String>,
-}
-
-/// `_rf/chatgpt/openUrl {attemptId, url}`. The URL is only wrapped here; the state checks it.
-pub(crate) fn open_url(params: &str) -> Option<(AttemptId, SignInUrl)> {
-    let note: WireOpenUrl = strict(params)?;
-    Some((AttemptId::parse(&note.attempt_id)?, SignInUrl::new(note.url)))
 }
 
 /// A login end: `ok` with no code, or a failure with exactly one code token.
@@ -410,30 +364,31 @@ pub(crate) struct LoginEnd {
     pub provider: Provider,
     pub attempt: AttemptId,
     pub ok: bool,
-    pub local_id: Option<String>,
     pub code: Option<String>,
 }
 
 pub(crate) fn login_ended(provider: Provider, params: &str) -> Option<LoginEnd> {
-    let (attempt, ok, local_id, code) = match provider {
-        Provider::ChatGpt => {
-            let note: WireChatGptEnded = strict(params)?;
-            (note.attempt_id, note.ok, note.local_id, note.code)
-        }
-        Provider::ClaudeCode => {
-            let note: WireClaudeEnded = strict(params)?;
-            (note.attempt_id, note.ok, None, note.code)
-        }
-    };
-    let code_ok = match (ok, &code) {
+    let note: WireLoginEnded = strict(params)?;
+    let code_ok = match (note.ok, &note.code) {
         (true, None) => true,
         (false, Some(code)) => is_code_token(code),
         _ => false,
     };
-    if !code_ok || !opt_field(&local_id) || (!ok && local_id.is_some()) {
+    if !code_ok {
         return None;
     }
-    Some(LoginEnd { provider, attempt: AttemptId::parse(&attempt)?, ok, local_id, code })
+    Some(LoginEnd { provider, attempt: AttemptId::parse(&note.attempt_id)?, ok: note.ok, code: note.code })
+}
+
+/// The notification methods of this protocol version.
+pub(crate) const CONNECTION: &str = "_rf/connection";
+pub(crate) const CODEX_LOGIN_ENDED: &str = "_rf/codex/login/ended";
+pub(crate) const CLAUDE_LOGIN_ENDED: &str = "_rf/claude/login/ended";
+
+/// r3 §3.1: the retired `_rf/chatgpt/*` family. Seeing one means the engine speaks an older
+/// protocol: connection features go off. Its params are never read (nothing is opened).
+pub(crate) fn deprecated(method: &str) -> bool {
+    method.starts_with("_rf/chatgpt/")
 }
 
 #[cfg(test)]
@@ -458,25 +413,29 @@ mod tests {
             json!({"kind": "claude_code", "params": {}})
         );
         assert_eq!(
-            set_connection_params(&ConnectTarget::ChatGpt { local_id: "L1".into(), model: Some("m".into()) }),
-            json!({"kind": "codex_app_server", "params": {"localId": "L1", "model": "m"}})
+            set_connection_params(&ConnectTarget::Codex { model: Some("m".into()) }),
+            json!({"kind": "codex_app_server", "params": {"model": "m"}})
         );
-        assert_eq!(login_params(Provider::ClaudeCode, None), json!({"kind": "claude_code"}));
-        assert_eq!(login_params(Provider::ClaudeCode, Some("L1")), json!({"kind": "claude_code"}));
-        assert_eq!(login_params(Provider::ChatGpt, Some("L1")), json!({"kind": "codex_app_server", "localId": "L1"}));
-        assert_eq!(cancel_method(Provider::ChatGpt), "_rf/chatgpt/login/cancel");
+        assert_eq!(
+            set_connection_params(&ConnectTarget::Codex { model: None }),
+            json!({"kind": "codex_app_server", "params": {}})
+        );
+        assert_eq!(login_params(Provider::ClaudeCode), json!({"kind": "claude_code"}));
+        assert_eq!(login_params(Provider::Codex), json!({"kind": "codex_app_server"}));
+        assert_eq!(cancel_method(Provider::Codex), "_rf/codex/login/cancel");
         assert_eq!(cancel_method(Provider::ClaudeCode), "_rf/claude/login/cancel");
+        assert_eq!(CODEX_STATUS, "_rf/codex/status");
     }
 
     #[test]
     fn g4c_status_is_strict() {
-        let ok = status(r#"{"seq":0,"kind":"claude_code","state":"ready","model":"m","account":"Work"}"#).unwrap();
+        let ok = status(r#"{"seq":0,"kind":"claude_code","state":"ready","model":"m"}"#).unwrap();
         assert_eq!(ok.seq, 0);
         assert_eq!(ok.state, ConnectionState::Ready);
-        assert_eq!(ok.account.as_deref(), Some("Work"));
         assert!(status(r#"{"seq":1,"kind":null,"state":"none"}"#).is_some());
         assert!(status(r#"{"seq":1,"kind":"byok","state":"ready","keyHint":"0005"}"#).is_some());
         assert!(status(r#"{"seq":1,"kind":"claude_code","state":"error","code":"mystery_code"}"#).is_some());
+        assert!(status(r#"{"seq":1,"kind":"codex_app_server","state":"error","code":"codex_unavailable"}"#).is_some());
         for bad in [
             r#"{"seq":1,"kind":"claude_code","state":"ready","state":"error"}"#,
             r#"{"seq":1,"kind":"claude_code","state":"connected"}"#,
@@ -488,6 +447,10 @@ mod tests {
             r#"{"seq":1,"kind":null,"state":"ready"}"#,
             r#"{"seq":1,"kind":"claude_code","state":"ready","model":"a\u0007b"}"#,
             r#"{"kind":"claude_code","state":"ready"}"#,
+            // v2: no account field at all, and no key hint for Codex.
+            r#"{"seq":1,"kind":"claude_code","state":"ready","account":"Work"}"#,
+            r#"{"seq":1,"kind":"codex_app_server","state":"none","keyHint":"0005"}"#,
+            r#"{"seq":1,"kind":"codex_app_server","state":"none","account":null}"#,
         ] {
             assert!(status(bad).is_none(), "{bad}");
         }
@@ -497,7 +460,7 @@ mod tests {
 
     #[test]
     fn g4c_results_are_typed_and_strict() {
-        let list = r#"{"kinds":[{"kind":"claude_code","available":true,"locked":null,"label":"Claude Code"},{"kind":"codex_app_server","available":false,"locked":"release_gate","label":"ChatGPT","signedIn":false}],"active":{"seq":0,"kind":null,"state":"none"}}"#;
+        let list = r#"{"kinds":[{"kind":"claude_code","available":true,"locked":null,"label":"Claude Code"},{"kind":"codex_app_server","available":false,"locked":"release_gate","label":"Codex CLI (ChatGPT)","signedIn":false}],"active":{"seq":0,"kind":null,"state":"none"}}"#;
         match reply(ConnReply::List, list).unwrap() {
             ReplyBody::Connections { kinds, active } => {
                 assert_eq!(kinds.len(), 2);
@@ -506,11 +469,11 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
-        let caps = r#"{"version":1,"kinds":[{"kind":"claude_code","canLogin":true,"canChat":false,"executionPolicy":"disabled"},{"kind":"codex_app_server","canLogin":false,"canChat":true,"executionPolicy":"fixture"}]}"#;
+        let caps = r#"{"version":2,"kinds":[{"kind":"claude_code","canLogin":true,"canChat":false,"executionPolicy":"disabled"},{"kind":"codex_app_server","canLogin":true,"canChat":false,"executionPolicy":"user_codex"}]}"#;
         match reply(ConnReply::Capabilities, caps).unwrap() {
             ReplyBody::Capabilities(kinds) => {
                 assert!(kinds[0].can_login && !kinds[0].can_chat);
-                assert_eq!(kinds[1].policy, ExecutionPolicy::Fixture);
+                assert_eq!(kinds[1].policy, ExecutionPolicy::UserCodex);
             }
             other => panic!("{other:?}"),
         }
@@ -519,51 +482,74 @@ mod tests {
             Ok(ReplyBody::LoginStarted { attempt: AttemptId::parse(ATTEMPT).unwrap() })
         );
         assert_eq!(reply(ConnReply::LoginCancelled, "{}"), Ok(ReplyBody::LoginCancelled));
-        assert_eq!(reply(ConnReply::Renamed, "{}"), Ok(ReplyBody::AccountRenamed));
-        assert_eq!(
-            reply(ConnReply::SignedOut, r#"{"remoteRevoked":false,"localDeleted":true}"#),
-            Ok(ReplyBody::SignedOut { remote_revoked: false, local_deleted: true })
-        );
-        let accounts = r#"{"accounts":[{"localId":"L1","label":"Work","email":"w@example.com","planEnabled":true,"active":true},{"localId":"L2","label":"Home","email":null,"planEnabled":false,"active":false}]}"#;
-        match reply(ConnReply::Accounts, accounts).unwrap() {
-            ReplyBody::Accounts(list) => {
-                assert_eq!(list.len(), 2);
-                assert!(list[0].active);
-                assert_eq!(list[1].email, None);
-            }
-            other => panic!("{other:?}"),
-        }
         for (kind, bad) in [
             (ConnReply::List, r#"{"kinds":[],"active":{"seq":0,"kind":null,"state":"none"},"extra":1}"#),
             (ConnReply::List, r#"{"kinds":[],"kinds":[],"active":{"seq":0,"kind":null,"state":"none"}}"#),
-            (ConnReply::Capabilities, r#"{"version":2,"kinds":[]}"#),
             (
                 ConnReply::Capabilities,
-                r#"{"version":1,"kinds":[{"kind":"claude_code","canLogin":true,"canChat":true,"executionPolicy":"tools"}]}"#,
+                r#"{"version":2,"kinds":[{"kind":"claude_code","canLogin":true,"canChat":true,"executionPolicy":"tools"}]}"#,
             ),
             (
                 ConnReply::Capabilities,
-                r#"{"version":1,"kinds":[{"kind":"claude_code","canLogin":"yes","canChat":true,"executionPolicy":"fixture"}]}"#,
+                r#"{"version":2,"kinds":[{"kind":"claude_code","canLogin":"yes","canChat":true,"executionPolicy":"fixture"}]}"#,
             ),
             (
                 ConnReply::Capabilities,
-                r#"{"version":1,"kinds":[{"kind":"claude_code","canLogin":true,"canChat":true,"executionPolicy":"fixture"},{"kind":"claude_code","canLogin":true,"canChat":true,"executionPolicy":"fixture"}]}"#,
+                r#"{"version":2,"kinds":[{"kind":"claude_code","canLogin":true,"canChat":true,"executionPolicy":"fixture"},{"kind":"claude_code","canLogin":true,"canChat":true,"executionPolicy":"fixture"}]}"#,
             ),
+            (ConnReply::Capabilities, r#"{"version":2,"kinds":[],"extra":1}"#),
+            (ConnReply::Capabilities, r#"{"version":2,"version":1,"kinds":[]}"#),
+            (ConnReply::Capabilities, r#"{"version":"2","kinds":[]}"#),
+            (ConnReply::Capabilities, r#"{"kinds":[]}"#),
+            (ConnReply::Capabilities, r#"[2,[]]"#),
             (ConnReply::LoginAck, r#"{"attemptId":"a_123"}"#),
             (ConnReply::LoginAck, r#"{}"#),
+            (ConnReply::LoginAck, &format!(r#"{{"attemptId":"{ATTEMPT}","localId":"L1"}}"#)),
             (ConnReply::LoginCancelled, r#"{"ok":true}"#),
-            (ConnReply::SignedOut, r#"{"remoteRevoked":true}"#),
-            (
-                ConnReply::Accounts,
-                r#"{"accounts":[{"localId":"L1","label":"W","email":null,"planEnabled":true,"active":true,"token":"x"}]}"#,
-            ),
-            (
-                ConnReply::Accounts,
-                r#"{"accounts":[{"localId":"L1","label":"W","email":null,"planEnabled":true,"active":true},{"localId":"L2","label":"V","email":null,"planEnabled":true,"active":true}]}"#,
-            ),
             (ConnReply::Status, r#"{"seq":1,"kind":"claude_code","state":"ready","code":"unsupported"}"#),
         ] {
             assert!(reply(kind, bad).is_err(), "{kind:?} accepted {bad}");
+        }
+    }
+
+    #[test]
+    fn g4c_other_capabilities_versions_are_incompatible_not_a_fallback() {
+        for other in [
+            r#"{"version":1,"kinds":[{"kind":"codex_app_server","canLogin":true,"canChat":true,"executionPolicy":"fixture"}]}"#,
+            r#"{"version":3,"kinds":[]}"#,
+            r#"{"version":0,"kinds":[],"futureField":true}"#,
+        ] {
+            assert_eq!(reply(ConnReply::Capabilities, other), Ok(ReplyBody::CapabilitiesIncompatible), "{other}");
+        }
+    }
+
+    #[test]
+    fn g4c_codex_status_accepts_only_the_two_consistent_objects() {
+        assert_eq!(
+            reply(ConnReply::CodexStatus, r#"{"signedIn":true,"authMethod":"chatgpt"}"#),
+            Ok(ReplyBody::CodexStatus { signed_in: true })
+        );
+        assert_eq!(
+            reply(ConnReply::CodexStatus, r#"{"signedIn":false,"authMethod":"none"}"#),
+            Ok(ReplyBody::CodexStatus { signed_in: false })
+        );
+        for bad in [
+            r#"{"signedIn":false,"authMethod":"chatgpt"}"#,
+            r#"{"signedIn":true,"authMethod":"none"}"#,
+            r#"{"signedIn":true,"authMethod":"api_key"}"#,
+            r#"{"signedIn":true,"authMethod":"ChatGPT"}"#,
+            r#"{"signedIn":true,"authMethod":null}"#,
+            r#"{"signedIn":null,"authMethod":"none"}"#,
+            r#"{"signedIn":true}"#,
+            r#"{"authMethod":"chatgpt"}"#,
+            r#"{"signedIn":"true","authMethod":"chatgpt"}"#,
+            r#"{"signedIn":true,"authMethod":"chatgpt","email":"x@example.com"}"#,
+            r#"{"signedIn":true,"signedIn":false,"authMethod":"none"}"#,
+            r#"[true,"chatgpt"]"#,
+            r#"{}"#,
+            "null",
+        ] {
+            assert!(reply(ConnReply::CodexStatus, bad).is_err(), "{bad}");
         }
     }
 
@@ -579,15 +565,8 @@ mod tests {
 
     #[test]
     fn g4c_notifications_are_strict() {
-        let (attempt, url) =
-            open_url(&format!(r#"{{"attemptId":"{ATTEMPT}","url":"https://auth.openai.com/x"}}"#)).unwrap();
-        assert_eq!(attempt.as_str(), ATTEMPT);
-        assert_eq!(format!("{url:?}"), "SignInUrl(***)");
-        assert!(open_url(&format!(r#"{{"attemptId":"{ATTEMPT}","url":"u","code":"c"}}"#)).is_none());
-        assert!(open_url(r#"{"attemptId":"a_1","url":"u"}"#).is_none());
-
-        let ok = login_ended(Provider::ChatGpt, &format!(r#"{{"attemptId":"{ATTEMPT}","ok":true,"localId":"L1"}}"#));
-        assert_eq!(ok.unwrap().local_id.as_deref(), Some("L1"));
+        let ok = login_ended(Provider::Codex, &format!(r#"{{"attemptId":"{ATTEMPT}","ok":true}}"#)).unwrap();
+        assert!(ok.ok && ok.code.is_none());
         let failed = login_ended(
             Provider::ClaudeCode,
             &format!(r#"{{"attemptId":"{ATTEMPT}","ok":false,"code":"claude_code_login_timeout"}}"#),
@@ -595,14 +574,22 @@ mod tests {
         .unwrap();
         assert_eq!(failed.code.as_deref(), Some("claude_code_login_timeout"));
         for (provider, bad) in [
-            (Provider::ChatGpt, format!(r#"{{"attemptId":"{ATTEMPT}","ok":true,"code":"x"}}"#)),
-            (Provider::ChatGpt, format!(r#"{{"attemptId":"{ATTEMPT}","ok":false}}"#)),
-            (Provider::ChatGpt, format!(r#"{{"attemptId":"{ATTEMPT}","ok":false,"code":"x","localId":"L1"}}"#)),
+            (Provider::Codex, format!(r#"{{"attemptId":"{ATTEMPT}","ok":true,"code":"x"}}"#)),
+            (Provider::Codex, format!(r#"{{"attemptId":"{ATTEMPT}","ok":false}}"#)),
+            (Provider::Codex, format!(r#"{{"attemptId":"{ATTEMPT}","ok":true,"localId":"L1"}}"#)),
+            (Provider::Codex, format!(r#"{{"attemptId":"{ATTEMPT}","ok":false,"code":"x","localId":"L1"}}"#)),
+            (Provider::Codex, format!(r#"{{"attemptId":"{ATTEMPT}","ok":false,"code":"Bad Code"}}"#)),
+            (Provider::Codex, format!(r#"{{"attemptId":"{ATTEMPT}","ok":null}}"#)),
+            (Provider::Codex, format!(r#"["{ATTEMPT}",true]"#)),
             (Provider::ClaudeCode, format!(r#"{{"attemptId":"{ATTEMPT}","ok":true,"localId":"L1"}}"#)),
             (Provider::ClaudeCode, format!(r#"{{"attemptId":"{ATTEMPT}","ok":true,"ok":false,"code":"x"}}"#)),
-            (Provider::ChatGpt, r#"{"attemptId":"A_0123456789abcdef0123456789abcdef","ok":true}"#.to_owned()),
+            (Provider::Codex, r#"{"attemptId":"A_0123456789abcdef0123456789abcdef","ok":true}"#.to_owned()),
         ] {
             assert!(login_ended(provider, &bad).is_none(), "{bad}");
         }
+        assert!(deprecated("_rf/chatgpt/openUrl"));
+        assert!(deprecated("_rf/chatgpt/login/ended"));
+        assert!(!deprecated("_rf/codex/login/ended"));
+        assert!(!deprecated("_rf/connection"));
     }
 }

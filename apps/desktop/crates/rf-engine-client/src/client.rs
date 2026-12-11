@@ -212,26 +212,15 @@ impl EngineClient {
             Command::SetConnection { op, target, .. } => {
                 self.control("_rf/setConnection", connection::set_connection_params(&target), op, ConnReply::Status)
             }
-            Command::Login { op, provider, local_id, .. } => {
-                let params = connection::login_params(provider, local_id.as_deref());
-                self.control("_rf/login", params, op, ConnReply::LoginAck)
+            Command::Login { op, provider, .. } => {
+                self.control("_rf/login", connection::login_params(provider), op, ConnReply::LoginAck)
             }
             Command::CancelLogin { op, provider, attempt, .. } => {
                 let params = json!({"attemptId": attempt.as_str()});
                 self.control(connection::cancel_method(provider), params, op, ConnReply::LoginCancelled)
             }
-            Command::ListAccounts { op, .. } => {
-                self.control("_rf/chatgpt/accounts/list", json!({}), op, ConnReply::Accounts)
-            }
-            Command::SetActiveAccount { op, local_id, .. } => {
-                self.control("_rf/chatgpt/accounts/setActive", json!({"localId": local_id}), op, ConnReply::Status)
-            }
-            Command::RenameAccount { op, local_id, label, .. } => {
-                let params = json!({"localId": local_id, "label": label});
-                self.control("_rf/chatgpt/accounts/rename", params, op, ConnReply::Renamed)
-            }
-            Command::SignOut { op, local_id, .. } => {
-                self.control("_rf/chatgpt/accounts/signOut", json!({"localId": local_id}), op, ConnReply::SignedOut)
+            Command::CodexStatus { op, .. } => {
+                self.control(connection::CODEX_STATUS, json!({}), op, ConnReply::CodexStatus)
             }
             Command::Disconnect { op, provider, .. } => {
                 self.control("_rf/disconnect", json!({"kind": provider.wire()}), op, ConnReply::Status)
@@ -240,8 +229,7 @@ impl EngineClient {
             | Command::LoadConversation(_)
             | Command::DeleteStored(_)
             | Command::DeleteAllStored
-            | Command::FlushSaves
-            | Command::OpenSignInPage { .. } => Err(ClientError::WrongGeneration),
+            | Command::FlushSaves => Err(ClientError::WrongGeneration),
         }
     }
 
@@ -521,7 +509,7 @@ fn spawn_parser(
                         }
                         if let Some(event) = connection_event(&method, params.as_deref()) {
                             // A malformed connection notification fails closed: the app must not
-                            // guess a status, a sign-in page or a login result.
+                            // guess a status or a login result.
                             let Some(event) = event else {
                                 sink.stop(EngineStop::ProtocolViolation);
                                 lines.close();
@@ -609,24 +597,24 @@ fn open_params(folder: &Folder) -> serde_json::Value {
 /// The G4-C notifications: `None` when `method` is not one of them, `Some(None)` when it is but
 /// its params are not exactly the contract's.
 fn connection_event(method: &str, params: Option<&str>) -> Option<Option<EngineEvent>> {
+    // r3 §3.1/§5.3-9: an old `_rf/chatgpt/*` notification is never read, ignored or opened; it
+    // turns the connection features off.
+    if connection::deprecated(method) {
+        return Some(Some(EngineEvent::ConnectionIncompatible));
+    }
     let params = params.unwrap_or("");
-    Some(match method {
-        "_rf/connection" => connection::status(params).map(EngineEvent::Connection),
-        "_rf/chatgpt/openUrl" => {
-            connection::open_url(params).map(|(attempt, url)| EngineEvent::OpenUrl { attempt, url })
-        }
-        "_rf/chatgpt/login/ended" | "_rf/claude/login/ended" => {
-            let provider = if method == "_rf/claude/login/ended" { Provider::ClaudeCode } else { Provider::ChatGpt };
-            connection::login_ended(provider, params).map(|end| EngineEvent::LoginEnded {
-                provider: end.provider,
-                attempt: end.attempt,
-                ok: end.ok,
-                local_id: end.local_id,
-                code: end.code,
-            })
-        }
+    let provider = match method {
+        connection::CONNECTION => return Some(connection::status(params).map(EngineEvent::Connection)),
+        connection::CODEX_LOGIN_ENDED => Provider::Codex,
+        connection::CLAUDE_LOGIN_ENDED => Provider::ClaudeCode,
         _ => return None,
-    })
+    };
+    Some(connection::login_ended(provider, params).map(|end| EngineEvent::LoginEnded {
+        provider: end.provider,
+        attempt: end.attempt,
+        ok: end.ok,
+        code: end.code,
+    }))
 }
 
 /// A workspace code is only trusted with its own JSON-RPC code; anything else stays `Remote`.
