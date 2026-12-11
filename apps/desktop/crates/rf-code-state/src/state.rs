@@ -3,6 +3,7 @@ use std::collections::HashSet;
 use crate::approval::{ApprovalRequest, Decision, PermissionOutcome, choose_outcome};
 use crate::connection::ConnectionStatus;
 use crate::conversation::{Conversation, Session, StoredMeta, title_of};
+use crate::folder::{ActiveFolder, Folder, FolderRunId, FolderStatus, SendBlock, WorkspaceError, WorkspaceInfo};
 use crate::ids::{ConvId, Generation, OpId, RequestId};
 use crate::input::{EngineEvent, EngineStop, Input, ReplyBody, ReplyError, StopReason, error_code};
 
@@ -14,11 +15,26 @@ pub const SESSION_CAP: usize = 32;
 /// generation is not its live connection. The last four are for the app (files), never the engine.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
-    /// Start the engine child for this generation (the client owns path, env and limits).
+    /// Start the engine child for this generation with `cwd` (the open folder, G4-B) as its
+    /// working directory. The client owns path, env and limits.
     SpawnEngine {
         generation: Generation,
+        run: FolderRunId,
+        cwd: String,
     },
     Initialize {
+        generation: Generation,
+        op: OpId,
+    },
+    /// `_rf/workspace/open {cwd, expectedIdentity}`: the engine binds the folder it started in,
+    /// only if it is still this one. Nothing else is sent to the engine before it matched.
+    OpenWorkspace {
+        generation: Generation,
+        op: OpId,
+        folder: Folder,
+    },
+    /// `_rf/workspace/refresh {}`: check the bound folder again.
+    RefreshWorkspace {
         generation: Generation,
         op: OpId,
     },
@@ -68,14 +84,18 @@ pub enum Command {
     DeleteStored(ConvId),
     /// App: delete every conversation file.
     DeleteAllStored,
+    /// App: answer [`Input::SavesFlushed`] once every save queued before this one is done.
+    FlushSaves,
 }
 
 impl Command {
     /// The engine generation an engine command is for; `None` for app commands.
     pub fn generation(&self) -> Option<Generation> {
         match self {
-            Command::SpawnEngine { generation }
+            Command::SpawnEngine { generation, .. }
             | Command::Initialize { generation, .. }
+            | Command::OpenWorkspace { generation, .. }
+            | Command::RefreshWorkspace { generation, .. }
             | Command::NewSession { generation, .. }
             | Command::Prompt { generation, .. }
             | Command::CancelTurn { generation, .. }
@@ -86,7 +106,8 @@ impl Command {
             Command::SaveConversation(_)
             | Command::LoadConversation(_)
             | Command::DeleteStored(_)
-            | Command::DeleteAllStored => None,
+            | Command::DeleteAllStored
+            | Command::FlushSaves => None,
         }
     }
 }
@@ -94,12 +115,16 @@ impl Command {
 /// Where the app is with its engine (one process for all conversations).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EnginePhase {
-    /// No engine was started yet.
+    /// No engine: no folder was chosen yet (the first screen starts nothing).
     Idle,
     /// `initialize` sent.
     Starting { op: OpId },
-    /// Initialized: conversations open sessions and run turns.
+    /// `_rf/workspace/open` sent: the folder is not usable until it matched.
+    Binding { op: OpId },
+    /// Initialized and the folder bound: conversations open sessions and run turns.
     Ready,
+    /// A folder switch: the old engine was told to stop; the new one starts once it is gone.
+    Switching,
     /// The engine run failed; only `RestartEngine` or `WindowClosing` move on.
     Failed(Failure),
     /// Window closing: shutdown asked, waiting for the engine to stop.
@@ -131,12 +156,32 @@ pub enum Failure {
     /// The engine reused a request id that is pending or already answered.
     DuplicateRequestId,
     Stopped(EngineStop),
+    /// The folder could not be bound or failed a check (G4-B): choose it again.
+    Workspace(WorkspaceError),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum HandshakeStep {
     Initialize,
+    /// `_rf/workspace/open` or `_rf/workspace/refresh` failed without a workspace code.
+    OpenWorkspace,
     NewSession,
+}
+
+/// A folder switch in progress.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Switch {
+    target: Folder,
+    now_ms: u64,
+    stage: SwitchStage,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SwitchStage {
+    /// Turns stopped, saves queued, waiting for [`Input::SavesFlushed`].
+    Saving,
+    /// `ShutdownEngine` sent, waiting for [`Input::EngineShutDown`].
+    Stopping,
 }
 
 /// Transcript entries. Notices are kinds, not text: the view words them. Messages restored from a
@@ -189,6 +234,14 @@ pub struct AppState {
     /// Engine request ids answered in this generation.
     answered: HashSet<RequestId>,
     connection: Option<ConnectionStatus>,
+    /// The one open folder (G4-B); `None` on the first screen.
+    folder: Option<ActiveFolder>,
+    next_run: u64,
+    switch: Option<Switch>,
+    /// `_rf/workspace/refresh` in flight: Send waits for it.
+    checking: Option<OpId>,
+    /// The last folder switch stopped because a save failed.
+    switch_aborted: bool,
 }
 
 impl Default for AppState {
@@ -219,7 +272,66 @@ impl AppState {
             orphans: HashSet::new(),
             answered: HashSet::new(),
             connection: None,
+            folder: None,
+            next_run: 0,
+            switch: None,
+            checking: None,
+            switch_aborted: false,
         }
+    }
+
+    /// The open folder, its branch and whether it is still the one chosen.
+    pub fn folder(&self) -> Option<&ActiveFolder> {
+        self.folder.as_ref()
+    }
+
+    /// A folder switch is under way (saving or waiting for the old engine).
+    pub fn switching(&self) -> bool {
+        self.switch.is_some()
+    }
+
+    /// The last folder switch was stopped because a conversation could not be saved.
+    pub fn switch_aborted(&self) -> bool {
+        self.switch_aborted
+    }
+
+    /// A turn runs or an approval waits in some conversation: a folder switch must ask first
+    /// ("Stop active sessions and open this folder?").
+    pub fn busy(&self) -> bool {
+        self.conversations.iter().any(|c| c.turn.is_some())
+    }
+
+    /// Why the active conversation may not send in this folder now (`None`: the folder allows it).
+    pub fn send_block(&self) -> Option<SendBlock> {
+        let block = self.folder_block(self.active());
+        if block.is_none() && self.checking.is_some() {
+            return Some(SendBlock::Checking);
+        }
+        block
+    }
+
+    /// The folder rules for one conversation: it belongs to the open, bound folder, or has no
+    /// folder and no question yet (it binds at its first question).
+    fn folder_block(&self, c: &Conversation) -> Option<SendBlock> {
+        let Some(open) = &self.folder else { return Some(SendBlock::NoFolder) };
+        if matches!(open.status, FolderStatus::Lost(_)) {
+            return Some(SendBlock::FolderChanged);
+        }
+        if !c.loaded {
+            return None;
+        }
+        match &c.workspace {
+            Some(own) if *own == open.folder => None,
+            Some(own) if own.path == open.folder.path => Some(SendBlock::FolderChanged),
+            Some(_) => Some(SendBlock::ChooseFolder),
+            None if c.has_question() => Some(SendBlock::NeedsBinding),
+            None => None,
+        }
+    }
+
+    /// The folder a conversation made now belongs to.
+    fn open_folder_for_new(&self) -> Option<Folder> {
+        self.folder.as_ref().filter(|f| !matches!(f.status, FolderStatus::Lost(_))).map(|f| f.folder.clone())
     }
 
     pub fn phase(&self) -> &EnginePhase {
@@ -294,21 +406,35 @@ impl AppState {
             && c.loaded
             && !c.unreadable
             && !c.draft.trim().is_empty()
+            && self.switch.is_none()
+            && self.send_block().is_none()
     }
 
     /// Apply one input and return the commands to run, in order.
     pub fn reduce(&mut self, input: Input) -> Vec<Command> {
         let mut out = Vec::new();
         match input {
-            Input::StartEngine => {
-                if matches!(self.phase, EnginePhase::Idle) && self.generation == Generation(0) {
-                    self.start_generation(&mut out);
+            Input::OpenFolder { folder, now_ms } => self.open_folder(folder, now_ms, &mut out),
+            Input::SavesFlushed { ok } => self.saves_flushed(ok, &mut out),
+            Input::EngineShutDown { generation } => {
+                if generation == self.generation
+                    && self.switch.as_ref().is_some_and(|s| s.stage == SwitchStage::Stopping)
+                {
+                    // The old process group is gone: only now may the new engine start (§1).
+                    self.live = false;
+                    self.begin_folder(&mut out);
                 }
             }
+            Input::RefreshFolder => self.refresh(&mut out),
+            Input::ContinueHere => self.continue_here(&mut out),
             Input::RestartEngine => {
-                if matches!(self.phase, EnginePhase::Failed(_)) {
+                let restartable = self.folder.as_ref().is_some_and(|f| !matches!(f.status, FolderStatus::Lost(_)));
+                if matches!(self.phase, EnginePhase::Failed(_)) && restartable && self.switch.is_none() {
                     if self.live {
                         out.push(Command::ShutdownEngine { generation: self.generation });
+                    }
+                    if let Some(f) = &mut self.folder {
+                        f.status = FolderStatus::Binding;
                     }
                     self.start_generation(&mut out);
                 }
@@ -325,7 +451,7 @@ impl AppState {
             Input::NewConversation { now_ms } => self.new_conversation(now_ms, &mut out),
             Input::SelectConversation(id) => self.select(id, &mut out),
             Input::Restored(metas) => self.restored(metas),
-            Input::Loaded { id, messages } => self.loaded(id, messages, &mut out),
+            Input::Loaded { id, messages, workspace } => self.loaded(id, messages, workspace, &mut out),
             Input::DeleteConversation { id, now_ms } => self.delete(id, now_ms, &mut out),
             Input::DeleteAllConversations { now_ms } => self.delete_all(now_ms, &mut out),
             Input::StopTurn => {
@@ -361,19 +487,187 @@ impl AppState {
         self.conversations.iter().position(|c| c.id == id)
     }
 
+    /// A new engine run in the open folder. Generations only grow, across folders too.
     fn start_generation(&mut self, out: &mut Vec<Command>) {
+        let Some(folder) = &self.folder else { return };
+        let (run, cwd) = (folder.run, folder.folder.path.clone());
         self.generation = Generation(self.generation.0 + 1);
         self.live = true;
         self.answered.clear();
         self.orphans.clear();
         self.connection = None;
+        self.checking = None;
         for c in &mut self.conversations {
             drop_session(c);
         }
         let op = self.alloc_op();
-        out.push(Command::SpawnEngine { generation: self.generation });
+        out.push(Command::SpawnEngine { generation: self.generation, run, cwd });
         out.push(Command::Initialize { generation: self.generation, op });
         self.phase = EnginePhase::Starting { op };
+    }
+
+    // ── folder (G4-B) ───────────────────────────────────────────────────────────────────────
+
+    fn open_folder(&mut self, folder: Folder, now_ms: u64, out: &mut Vec<Command>) {
+        if self.closing() || !folder.is_valid() {
+            return;
+        }
+        if let Some(switch) = &mut self.switch {
+            // A switch is under way: the newest choice is where it ends.
+            switch.target = folder;
+            switch.now_ms = now_ms;
+            return;
+        }
+        self.switch_aborted = false;
+        let same = self.folder.as_ref().is_some_and(|f| f.folder == folder && f.status == FolderStatus::Bound);
+        if same && matches!(self.phase, EnginePhase::Ready) {
+            // Chosen again: check it, nothing restarts (§2).
+            self.refresh(out);
+            return;
+        }
+        // 1. Refuse every waiting approval and stop every turn of the old folder. Nothing moves
+        //    to the new folder: the turn ends here, its conversation keeps its folder.
+        let ids: Vec<ConvId> = self.conversations.iter().map(|c| c.id).collect();
+        for &id in &ids {
+            self.refuse_pending(id, out);
+        }
+        let (live, generation) = (self.live, self.generation);
+        for c in &mut self.conversations {
+            let Some(turn) = c.turn.take() else { continue };
+            if let (true, false, Some(session_id)) = (live, turn.cancelling, c.session_id()) {
+                out.push(Command::CancelTurn { generation, session_id: session_id.to_owned() });
+            }
+            c.messages.push(Message::Notice(Notice::TurnCancelled));
+            c.dirty = true;
+        }
+        // 2. Save; the switch goes on only when every save went through.
+        for &id in &ids {
+            self.save(id, out);
+        }
+        self.switch = Some(Switch { target: folder, now_ms, stage: SwitchStage::Saving });
+        out.push(Command::FlushSaves);
+    }
+
+    fn saves_flushed(&mut self, ok: bool, out: &mut Vec<Command>) {
+        if self.switch.as_ref().is_none_or(|s| s.stage != SwitchStage::Saving) {
+            return;
+        }
+        if !ok {
+            // A save failed: warn and stay in the old folder (§2).
+            self.switch = None;
+            self.switch_aborted = true;
+            let active = self.active;
+            self.ensure_session(active, out);
+            return;
+        }
+        if self.generation == Generation(0) {
+            // No engine ever ran: start at once.
+            self.begin_folder(out);
+            return;
+        }
+        // 3. Stop the old engine and wait until the worker reports it gone. Its sessions end
+        //    with it; late events of its generation are refused below.
+        out.push(Command::ShutdownEngine { generation: self.generation });
+        for c in &mut self.conversations {
+            drop_session(c);
+        }
+        self.orphans.clear();
+        self.checking = None;
+        self.phase = EnginePhase::Switching;
+        if let Some(switch) = &mut self.switch {
+            switch.stage = SwitchStage::Stopping;
+        }
+    }
+
+    /// 4. The new folder: a new run, then a new engine with it as cwd.
+    fn begin_folder(&mut self, out: &mut Vec<Command>) {
+        let Some(switch) = self.switch.take() else { return };
+        self.next_run += 1;
+        let target = switch.target;
+        // Conversations with nothing in them follow the open folder.
+        for c in &mut self.conversations {
+            if c.is_blank() && c.draft.trim().is_empty() && c.turn.is_none() {
+                c.workspace = Some(target.clone());
+            }
+        }
+        self.folder = Some(ActiveFolder {
+            run: FolderRunId(self.next_run),
+            folder: target.clone(),
+            branch: None,
+            status: FolderStatus::Binding,
+        });
+        // A conversation of another folder stays there: the new folder gets a new conversation.
+        let elsewhere = self.active().workspace.as_ref().is_some_and(|w| *w != target);
+        if elsewhere {
+            self.new_conversation(switch.now_ms, out);
+        }
+        self.start_generation(out);
+    }
+
+    /// `_rf/workspace/refresh` once (reactivation, resuming a conversation, choosing it again).
+    fn refresh(&mut self, out: &mut Vec<Command>) {
+        let bound = self.folder.as_ref().is_some_and(|f| f.status == FolderStatus::Bound);
+        if !bound || !self.live || self.checking.is_some() || self.switch.is_some() {
+            return;
+        }
+        if !matches!(self.phase, EnginePhase::Ready) {
+            return;
+        }
+        let op = self.alloc_op();
+        out.push(Command::RefreshWorkspace { generation: self.generation, op });
+        self.checking = Some(op);
+    }
+
+    fn continue_here(&mut self, out: &mut Vec<Command>) {
+        if self.folder_block(self.active()) != Some(SendBlock::NeedsBinding) || self.switch.is_some() {
+            return;
+        }
+        let Some(folder) = self.open_folder_for_new() else { return };
+        let active = self.active;
+        let Some(c) = self.conv_mut(active) else { return };
+        if c.unreadable || c.turn.is_some() {
+            return;
+        }
+        // The first binding of a conversation saved without a folder; its earlier messages are
+        // still not sent again (the notice comes with the next question).
+        c.workspace = Some(folder);
+        c.dirty = true;
+        self.save(active, out);
+        self.ensure_session(active, out);
+    }
+
+    /// The engine answered open/refresh: usable only when it is exactly the chosen folder.
+    fn workspace_reply(&mut self, result: Result<ReplyBody, ReplyError>, out: &mut Vec<Command>) {
+        match result {
+            Ok(ReplyBody::WorkspaceOpened(WorkspaceInfo { folder, branch })) => {
+                let matches = self.folder.as_ref().is_some_and(|f| f.folder == folder);
+                if !matches {
+                    self.lose(WorkspaceError::Changed, out);
+                    return;
+                }
+                if let Some(f) = &mut self.folder {
+                    f.status = FolderStatus::Bound;
+                    f.branch = branch;
+                }
+                if !matches!(self.phase, EnginePhase::Ready) {
+                    self.phase = EnginePhase::Ready;
+                }
+                let active = self.active;
+                self.ensure_session(active, out);
+            }
+            Ok(_) => self.fail(Failure::UnexpectedReply, out),
+            Err(ReplyError::Workspace(error)) => self.lose(error, out),
+            Err(error) => self.fail(Failure::Handshake { step: HandshakeStep::OpenWorkspace, error }, out),
+        }
+    }
+
+    /// The folder is not the chosen one any more: stop everything in it and ask for a new choice.
+    fn lose(&mut self, error: WorkspaceError, out: &mut Vec<Command>) {
+        if let Some(f) = &mut self.folder {
+            f.status = FolderStatus::Lost(error);
+            f.branch = None;
+        }
+        self.fail(Failure::Workspace(error), out);
     }
 
     // ── conversations ───────────────────────────────────────────────────────────────────────
@@ -396,14 +690,19 @@ impl AppState {
         if self.closing() {
             return;
         }
-        if let Some(blank) = self.conversations.iter().find(|c| c.is_blank() && c.turn.is_none()).map(|c| c.id) {
+        let here = self.open_folder_for_new();
+        let reusable =
+            |c: &Conversation| c.is_blank() && c.turn.is_none() && (c.workspace.is_none() || c.workspace == here);
+        if let Some(blank) = self.conversations.iter().find(|c| reusable(c)).map(|c| c.id) {
             // One blank conversation is enough: ⌘N goes to it.
             self.activate(blank, out);
             return;
         }
         let id = ConvId(now_ms.max(self.next_id));
         self.next_id = id.0 + 1;
-        self.conversations.insert(0, Conversation::new(id, now_ms));
+        let mut fresh = Conversation::new(id, now_ms);
+        fresh.workspace = self.open_folder_for_new();
+        self.conversations.insert(0, fresh);
         self.activate(id, out);
     }
 
@@ -441,12 +740,19 @@ impl AppState {
         self.sort();
     }
 
-    fn loaded(&mut self, id: ConvId, messages: Option<Vec<Message>>, out: &mut Vec<Command>) {
+    fn loaded(
+        &mut self,
+        id: ConvId,
+        messages: Option<Vec<Message>>,
+        workspace: Option<Folder>,
+        out: &mut Vec<Command>,
+    ) {
         let Some(c) = self.conv_mut(id) else { return };
         if c.loaded {
             return;
         }
         c.loaded = true;
+        c.workspace = workspace.filter(Folder::is_valid);
         match messages {
             Some(messages) => {
                 c.carried = !messages.is_empty();
@@ -459,6 +765,10 @@ impl AppState {
         }
         if id == self.active {
             self.ensure_session(id, out);
+            // Resuming a saved conversation of this folder checks the folder once more (§2).
+            if self.conversation(id).is_some_and(|c| c.workspace.is_some() && self.folder_block(c).is_none()) {
+                self.refresh(out);
+            }
         }
     }
 
@@ -526,6 +836,10 @@ impl AppState {
         if !matches!(c.session, Session::None) || !c.loaded || c.unreadable {
             return;
         }
+        if self.switch.is_some() || self.folder_block(c).is_some() {
+            // Not in this folder: readable, but no session here.
+            return;
+        }
         if self.open_sessions() >= SESSION_CAP && !self.evict(id, out) {
             self.notice(id, Notice::SessionLimit);
             return;
@@ -572,9 +886,14 @@ impl AppState {
         let op = self.alloc_op();
         self.turns += 1;
         let (generation, number, active) = (self.generation, self.turns, self.active);
+        let open = self.folder.as_ref().map(|f| f.folder.clone());
         let Some(c) = self.conv_mut(active) else { return };
         let Some(session_id) = c.session_id().map(str::to_owned) else { return };
         let text = std::mem::take(&mut c.draft);
+        if c.workspace.is_none() {
+            // The first question binds it to the open folder (can_send checked it is bound).
+            c.workspace = open;
+        }
         if c.carried {
             // Said once, where it happens: this question starts without the earlier context.
             c.messages.push(Message::Notice(Notice::ContextNotCarried));
@@ -637,6 +956,8 @@ impl AppState {
         if self.closing() {
             return;
         }
+        // A folder switch ends here: nothing new starts.
+        self.switch = None;
         let ids: Vec<ConvId> = self.conversations.iter().map(|c| c.id).collect();
         for &id in &ids {
             self.refuse_pending(id, out);
@@ -692,6 +1013,8 @@ impl AppState {
                 self.live = false;
                 match self.phase {
                     EnginePhase::Closing | EnginePhase::Closed => self.phase = EnginePhase::Closed,
+                    // Asked to stop for a folder switch: the worker's report starts the next.
+                    EnginePhase::Switching => {}
                     _ => self.fail(Failure::Stopped(stop), out),
                 }
             }
@@ -704,17 +1027,33 @@ impl AppState {
         {
             match result {
                 Ok(ReplyBody::Initialized) => {
-                    self.phase = EnginePhase::Ready;
-                    let active = self.active;
-                    self.ensure_session(active, out);
+                    // Nothing but the bind before the folder matched (§5).
+                    let Some(folder) = self.folder.as_ref().map(|f| f.folder.clone()) else {
+                        self.fail(Failure::UnexpectedReply, out);
+                        return;
+                    };
+                    let op = self.alloc_op();
+                    out.push(Command::OpenWorkspace { generation: self.generation, op, folder });
+                    self.phase = EnginePhase::Binding { op };
                 }
                 Ok(_) => self.fail(Failure::UnexpectedReply, out),
                 Err(error) => self.fail(Failure::Handshake { step: HandshakeStep::Initialize, error }, out),
             }
             return;
         }
+        if let EnginePhase::Binding { op: expected } = self.phase
+            && expected == op
+        {
+            self.workspace_reply(result, out);
+            return;
+        }
         if !matches!(self.phase, EnginePhase::Ready) {
             // Late replies after a failure or while closing: nothing waits on them.
+            return;
+        }
+        if self.checking == Some(op) {
+            self.checking = None;
+            self.workspace_reply(result, out);
             return;
         }
         if self.orphans.remove(&op) {

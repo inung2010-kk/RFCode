@@ -1,3 +1,4 @@
+use crate::folder::Folder;
 use crate::ids::{ConvId, OpId};
 use crate::state::{Message, Turn};
 
@@ -39,6 +40,9 @@ pub struct Conversation {
     pub(crate) dirty: bool,
     /// Last time it was the active conversation (an ordering tick, not a clock).
     pub(crate) used: u64,
+    /// The folder it belongs to (G4-B): set when it is created with a folder open or at its first
+    /// question, then kept. Saved with it; `None` for conversations saved before folders.
+    pub(crate) workspace: Option<Folder>,
 }
 
 impl Conversation {
@@ -57,6 +61,7 @@ impl Conversation {
             carried: false,
             dirty: false,
             used: 0,
+            workspace: None,
         }
     }
 
@@ -110,6 +115,11 @@ impl Conversation {
 
     pub fn messages(&self) -> &[Message] {
         &self.messages
+    }
+
+    /// The folder it belongs to, if any.
+    pub fn workspace(&self) -> Option<&Folder> {
+        self.workspace.as_ref()
     }
 
     pub fn is_loaded(&self) -> bool {

@@ -24,10 +24,17 @@
 //! matched by operation, chunks and approvals by session id, so a conversation never receives
 //! another one's text or approval. Saving, loading and deleting files are commands for the app;
 //! the state never touches the disk or the clock (times arrive in inputs).
+//!
+//! G4-B: one open folder and one engine at a time. The engine starts only after a folder was
+//! chosen; its cwd is that folder and nothing is sent before `_rf/workspace/open` matched the app's
+//! snapshot. A conversation keeps the folder it was asked in; elsewhere it can be read, not sent.
+//! A folder switch refuses, cancels, saves, waits for the old engine to be gone, then starts the
+//! new one; inputs of the old generation are stale.
 
 mod approval;
 mod connection;
 mod conversation;
+mod folder;
 mod ids;
 mod input;
 mod state;
@@ -35,6 +42,10 @@ mod state;
 pub use approval::{ApprovalRequest, Decision, OptionKind, PermissionOption, PermissionOutcome, choose_outcome};
 pub use connection::{ConnectionState, ConnectionStatus};
 pub use conversation::{Conversation, Session, StoredMeta, TITLE_MAX_CHARS, title_of};
+pub use folder::{
+    ActiveFolder, BIRTH_NSEC_MAX, Folder, FolderIdentity, FolderRunId, FolderStatus, PATH_MAX_BYTES, SendBlock,
+    WorkspaceError, WorkspaceInfo,
+};
 pub use ids::{ConvId, Generation, OpId, RequestId};
 pub use input::{
     EngineEvent, EngineStop, Input, ReplyBody, ReplyError, SessionActivity, SessionInfo, StopReason, error_code,

@@ -3,9 +3,9 @@
 //! G4-A report.
 
 use rf_code_state::{
-    AppState, ApprovalRequest, Command, ConvId, Decision, EngineEvent, EnginePhase, EngineStop, Input, Message, Notice,
-    OpId, OptionKind, PermissionOption, PermissionOutcome, ReplyBody, ReplyError, RequestId, SESSION_CAP, Session,
-    StopReason, StoredMeta, error_code,
+    AppState, ApprovalRequest, Command, ConvId, Decision, EngineEvent, EnginePhase, EngineStop, Folder, FolderIdentity,
+    Input, Message, Notice, OpId, OptionKind, PermissionOption, PermissionOutcome, ReplyBody, ReplyError, RequestId,
+    SESSION_CAP, Session, StopReason, StoredMeta, WorkspaceInfo, error_code,
 };
 
 fn engine(state: &mut AppState, event: EngineEvent) -> Vec<Command> {
@@ -15,6 +15,34 @@ fn engine(state: &mut AppState, event: EngineEvent) -> Vec<Command> {
 
 fn reply(state: &mut AppState, op: OpId, result: Result<ReplyBody, ReplyError>) -> Vec<Command> {
     engine(state, EngineEvent::Reply { op, result })
+}
+
+fn folder() -> Folder {
+    Folder {
+        path: "/Users/example/Projects/App".into(),
+        identity: FolderIdentity { dev: "1".into(), ino: "42".into(), birth_sec: "1700000000".into(), birth_nsec: 0 },
+    }
+}
+
+/// G4-B: choose the folder; with nothing to save the engine starts at once.
+fn start(state: &mut AppState) -> Vec<Command> {
+    let mut out = state.reduce(Input::OpenFolder { folder: folder(), now_ms: 0 });
+    assert_eq!(out, vec![Command::FlushSaves]);
+    out = state.reduce(Input::SavesFlushed { ok: true });
+    out
+}
+
+/// `initialize` answered, then `_rf/workspace/open` answered with the same folder.
+fn initialized(state: &mut AppState, init: OpId) -> Vec<Command> {
+    let out = reply(state, init, Ok(ReplyBody::Initialized));
+    let open = out
+        .iter()
+        .find_map(|c| match c {
+            Command::OpenWorkspace { op, folder: f, .. } if *f == folder() => Some(*op),
+            _ => None,
+        })
+        .expect("workspace/open after initialize");
+    reply(state, open, Ok(ReplyBody::WorkspaceOpened(WorkspaceInfo { folder: folder(), branch: Some("main".into()) })))
 }
 
 fn created(state: &mut AppState, op: OpId, session: &str) -> Vec<Command> {
@@ -55,7 +83,7 @@ fn closes(commands: &[Command]) -> Vec<String> {
 /// Engine ready, the first conversation (id 0) on session "s0".
 fn ready() -> AppState {
     let mut state = AppState::new();
-    let start = state.reduce(Input::StartEngine);
+    let start = start(&mut state);
     let init = start
         .iter()
         .find_map(|c| match c {
@@ -63,7 +91,7 @@ fn ready() -> AppState {
             _ => None,
         })
         .unwrap();
-    let out = reply(&mut state, init, Ok(ReplyBody::Initialized));
+    let out = initialized(&mut state, init);
     created(&mut state, new_session_op(&out).unwrap(), "s0");
     assert_eq!(state.phase(), &EnginePhase::Ready);
     state
@@ -232,9 +260,20 @@ fn g4a_restored_conversations_load_on_select_and_say_context_is_not_carried() {
     assert!(!state.can_send());
 
     let body = vec![Message::User { turn: 0, text: "q".into() }, Message::Agent { turn: 0, text: "a".into() }];
-    let out = state.reduce(Input::Loaded { id: ConvId(100), messages: Some(body) });
+    let out = state.reduce(Input::Loaded { id: ConvId(100), messages: Some(body), workspace: Some(folder()) });
     let op = new_session_op(&out).expect("a fresh session");
     created(&mut state, op, "s9");
+    // G4-B: resuming checks the folder once; Send waits for it.
+    let check = out
+        .iter()
+        .find_map(|c| match c {
+            Command::RefreshWorkspace { op, .. } => Some(*op),
+            _ => None,
+        })
+        .expect("folder checked on resume");
+    state.reduce(Input::SetDraft("follow-up".into()));
+    assert!(!state.can_send());
+    reply(&mut state, check, Ok(ReplyBody::WorkspaceOpened(WorkspaceInfo { folder: folder(), branch: None })));
 
     state.reduce(Input::SetDraft("follow-up".into()));
     assert!(state.can_send());
@@ -250,7 +289,7 @@ fn g4a_unreadable_file_is_shown_and_not_sent_or_saved() {
     let mut state = ready();
     state.reduce(Input::Restored(vec![meta(100, "broken")]));
     state.reduce(Input::SelectConversation(ConvId(100)));
-    let out = state.reduce(Input::Loaded { id: ConvId(100), messages: None });
+    let out = state.reduce(Input::Loaded { id: ConvId(100), messages: None, workspace: None });
     assert!(out.is_empty(), "no session for an unreadable conversation");
     assert_eq!(state.messages(), &[Message::Notice(Notice::Unreadable)]);
     state.reduce(Input::SetDraft("x".into()));
@@ -486,7 +525,7 @@ fn g4a_engine_stop_ends_every_turn_and_restart_reopens_only_the_active_one() {
             _ => None,
         })
         .unwrap();
-    let out = reply(&mut state, init, Ok(ReplyBody::Initialized));
+    let out = initialized(&mut state, init);
     assert_eq!(out.iter().filter(|c| matches!(c, Command::NewSession { .. })).count(), 1, "lazy: active only");
 }
 

@@ -1,6 +1,7 @@
 use crate::approval::{ApprovalRequest, Decision};
 use crate::connection::ConnectionStatus;
 use crate::conversation::StoredMeta;
+use crate::folder::{Folder, WorkspaceError, WorkspaceInfo};
 use crate::ids::{ConvId, Generation, OpId, RequestId};
 use crate::state::Message;
 
@@ -8,9 +9,29 @@ use crate::state::Message;
 /// and are ignored when it is not the current one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Input {
-    /// Start the first engine. Ignored once one was started.
-    StartEngine,
-    /// Start a new engine run after a failure. Only from `Failed`.
+    /// ⌘O chose this folder and the app worker validated it (G4-B). Starts the engine in it, or
+    /// switches: approvals refused, turns cancelled, saves flushed, the old engine confirmed gone,
+    /// then a new engine with this folder as its cwd. The same bound folder is only checked again.
+    OpenFolder {
+        folder: Folder,
+        now_ms: u64,
+    },
+    /// The app finished every save queued before [`crate::Command::FlushSaves`]; `ok` is false
+    /// when one of them failed since the last flush. A failed flush aborts the folder switch.
+    SavesFlushed {
+        ok: bool,
+    },
+    /// The worker finished `ShutdownEngine` for this generation: its process group is gone.
+    EngineShutDown {
+        generation: Generation,
+    },
+    /// Check the open folder again (app reactivation): `_rf/workspace/refresh`.
+    RefreshFolder,
+    /// "Continue this conversation in this folder": bind the active conversation, which has no
+    /// folder yet (saved before folders), to the open one. Earlier messages stay not carried.
+    ContinueHere,
+    /// Start a new engine run after a failure, in the same folder. Only from `Failed`, and not
+    /// when the folder itself was lost (that needs a new choice).
     RestartEngine,
     /// The active conversation's draft.
     SetDraft(String),
@@ -26,10 +47,12 @@ pub enum Input {
     SelectConversation(ConvId),
     /// The saved conversations found at launch (titles and times only), any order.
     Restored(Vec<StoredMeta>),
-    /// The messages of a saved conversation; `None` when its file could not be read.
+    /// The messages of a saved conversation; `None` when its file could not be read. `workspace`
+    /// is the folder it was saved with (`None` for v1 files and conversations without one).
     Loaded {
         id: ConvId,
         messages: Option<Vec<Message>>,
+        workspace: Option<Folder>,
     },
     /// Delete one conversation (the user confirmed). Its turn stops and its session closes.
     DeleteConversation {
@@ -86,6 +109,8 @@ pub enum ReplyBody {
     SessionClosed,
     /// `_rf/session/list`.
     Sessions(Vec<SessionInfo>),
+    /// `_rf/workspace/open` or `_rf/workspace/refresh` answered (G4-B).
+    WorkspaceOpened(WorkspaceInfo),
 }
 
 /// One engine session as `_rf/session/list` reports it.
@@ -132,6 +157,8 @@ pub enum ReplyError {
     Timeout,
     /// The connection closed before the reply.
     Closed,
+    /// A workspace error the engine named in `error.data.code` (G4-B §5).
+    Workspace(WorkspaceError),
 }
 
 /// Why a connection ended (RFEngineKit `ConnectionError` closing reasons).

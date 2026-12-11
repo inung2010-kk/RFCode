@@ -3,8 +3,8 @@
 
 use rf_code_state::{
     AppState, ApprovalRequest, Command, ConnectionState, ConnectionStatus, ConvId, Decision, EngineEvent, EnginePhase,
-    EngineStop, Failure, Generation, HandshakeStep, Input, Message, Notice, OpId, OptionKind, PermissionOption,
-    PermissionOutcome, ReplyBody, ReplyError, RequestId, StopReason,
+    EngineStop, Failure, Folder, FolderIdentity, FolderRunId, Generation, HandshakeStep, Input, Message, Notice, OpId,
+    OptionKind, PermissionOption, PermissionOutcome, ReplyBody, ReplyError, RequestId, StopReason, WorkspaceInfo,
 };
 
 const SESSION: &str = "sess-1";
@@ -37,6 +37,34 @@ fn reply(state: &mut AppState, op: OpId, result: Result<ReplyBody, ReplyError>) 
     engine(state, EngineEvent::Reply { op, result })
 }
 
+fn folder() -> Folder {
+    Folder {
+        path: "/Users/example/Projects/App".into(),
+        identity: FolderIdentity { dev: "1".into(), ino: "42".into(), birth_sec: "1700000000".into(), birth_nsec: 0 },
+    }
+}
+
+/// G4-B: choose the folder; with nothing to save the engine starts at once.
+fn start(state: &mut AppState) -> Vec<Command> {
+    let mut out = state.reduce(Input::OpenFolder { folder: folder(), now_ms: 0 });
+    assert_eq!(out, vec![Command::FlushSaves]);
+    out = state.reduce(Input::SavesFlushed { ok: true });
+    out
+}
+
+/// `initialize` answered, then `_rf/workspace/open` answered with the same folder.
+fn initialized(state: &mut AppState, init: OpId) -> Vec<Command> {
+    let out = reply(state, init, Ok(ReplyBody::Initialized));
+    let open = out
+        .iter()
+        .find_map(|c| match c {
+            Command::OpenWorkspace { op, folder: f, .. } if *f == folder() => Some(*op),
+            _ => None,
+        })
+        .expect("workspace/open after initialize");
+    reply(state, open, Ok(ReplyBody::WorkspaceOpened(WorkspaceInfo { folder: folder(), branch: Some("main".into()) })))
+}
+
 fn op_of(commands: &[Command]) -> OpId {
     commands
         .iter()
@@ -49,8 +77,8 @@ fn op_of(commands: &[Command]) -> OpId {
 
 fn ready() -> AppState {
     let mut state = AppState::new();
-    let start = state.reduce(Input::StartEngine);
-    let open = reply(&mut state, op_of(&start), Ok(ReplyBody::Initialized));
+    let start = start(&mut state);
+    let open = initialized(&mut state, op_of(&start));
     reply(&mut state, op_of(&open), Ok(ReplyBody::SessionCreated { session_id: SESSION.into() }));
     assert_eq!(state.phase(), &EnginePhase::Ready);
     state
@@ -147,7 +175,7 @@ fn f2_protocol_violation_discards_pending_without_writing() {
 #[test]
 fn f2_permission_while_starting_is_refused_not_shown() {
     let mut state = AppState::new();
-    state.reduce(Input::StartEngine);
+    start(&mut state);
     let out = engine(&mut state, EngineEvent::PermissionRequested(request(RequestId::Int(1))));
     assert_eq!(out, vec![rejected(RequestId::Int(1))]);
     assert_eq!(state.pending_approval(), None);
@@ -302,7 +330,7 @@ fn f5_answered_ids_are_per_generation() {
     let restart = state.reduce(Input::RestartEngine);
     assert_eq!(state.generation(), Generation(2));
     assert!(!state.is_answered(&RequestId::Int(1)));
-    let open = reply(&mut state, op_of(&restart), Ok(ReplyBody::Initialized));
+    let open = initialized(&mut state, op_of(&restart));
     reply(&mut state, op_of(&open), Ok(ReplyBody::SessionCreated { session_id: SESSION.into() }));
     state.reduce(Input::SetDraft("again".into()));
     state.reduce(Input::Submit { now_ms: 1 });
@@ -378,8 +406,8 @@ fn stale_generation_inputs_are_ignored() {
 #[test]
 fn handshake_error_fails_and_shuts_down() {
     let mut state = AppState::new();
-    let start = state.reduce(Input::StartEngine);
-    assert_eq!(start[0], Command::SpawnEngine { generation: Generation(1) });
+    let start = start(&mut state);
+    assert_eq!(start[0], Command::SpawnEngine { generation: Generation(1), run: FolderRunId(1), cwd: folder().path });
     let out = reply(&mut state, op_of(&start), Err(ReplyError::Timeout));
     assert_eq!(out, vec![Command::ShutdownEngine { generation: Generation(1) }]);
     assert_eq!(
@@ -391,7 +419,7 @@ fn handshake_error_fails_and_shuts_down() {
 #[test]
 fn unexpected_reply_body_fails_closed() {
     let mut state = AppState::new();
-    let start = state.reduce(Input::StartEngine);
+    let start = start(&mut state);
     let out = reply(&mut state, op_of(&start), Ok(ReplyBody::SessionCreated { session_id: "x".into() }));
     assert_eq!(out, vec![Command::ShutdownEngine { generation: Generation(1) }]);
     assert_eq!(state.phase(), &EnginePhase::Failed(Failure::UnexpectedReply));
@@ -401,7 +429,9 @@ fn unexpected_reply_body_fails_closed() {
 fn restart_only_from_failed() {
     let mut state = ready();
     assert!(state.reduce(Input::RestartEngine).is_empty());
-    assert!(state.reduce(Input::StartEngine).is_empty());
+    // Choosing the bound folder again only checks it (G4-B): no new engine.
+    let again = state.reduce(Input::OpenFolder { folder: folder(), now_ms: 9 });
+    assert!(matches!(&again[..], [Command::RefreshWorkspace { generation: Generation(1), .. }]));
     assert_eq!(state.generation(), Generation(1));
 }
 
@@ -460,7 +490,7 @@ fn chunks_append_to_the_current_turn_only() {
 #[test]
 fn g2_spawn_failure_fails_without_writing_and_can_restart() {
     let mut state = AppState::new();
-    state.reduce(Input::StartEngine);
+    start(&mut state);
     let out = engine(&mut state, EngineEvent::Stopped(EngineStop::SpawnFailed));
     assert!(out.is_empty(), "a child that never started takes no writes: {out:?}");
     assert_eq!(state.phase(), &EnginePhase::Failed(Failure::Stopped(EngineStop::SpawnFailed)));
@@ -468,6 +498,6 @@ fn g2_spawn_failure_fails_without_writing_and_can_restart() {
     let restart = state.reduce(Input::RestartEngine);
     assert!(matches!(
         &restart[..],
-        [Command::SpawnEngine { generation: Generation(2) }, Command::Initialize { generation: Generation(2), .. }]
+        [Command::SpawnEngine { generation: Generation(2), .. }, Command::Initialize { generation: Generation(2), .. }]
     ));
 }
