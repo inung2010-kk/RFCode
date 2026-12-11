@@ -130,7 +130,7 @@ impl ConnectionInfo {
         match provider {
             Provider::ClaudeCode => vec![CLAUDE_NOTE],
             Provider::Codex => {
-                let mut notes = vec![CODEX_NOTE, CODEX_MANAGE, CODEX_DEFAULT_HOME];
+                let mut notes = vec![CODEX_NOTE, CODEX_MANAGE];
                 if self.capability(provider).is_some_and(|c| !c.can_chat) {
                     notes.push(CODEX_CHAT_UNSUPPORTED);
                 }
@@ -207,8 +207,6 @@ pub const CODEX_NOTE: &str = "Uses the Codex CLI installed on this Mac. The Code
 pub const CODEX_LOGIN_IN_TERMINAL: &str = "Run codex login in Terminal, then choose Check connection.";
 pub const CODEX_NO_FOLDER: &str = "Open a project folder to check the Codex CLI.";
 pub const CODEX_MANAGE: &str = "Manage this sign-in in the installed Codex CLI.";
-pub const CODEX_DEFAULT_HOME: &str =
-    "RF Code checks the default Codex CLI sign-in location. Custom CODEX_HOME locations are not supported.";
 pub const CODEX_INSTALL: &str = "RF Code supports Codex CLI installed with Homebrew or npm.";
 pub const CODEX_CHAT_UNSUPPORTED: &str = "This Codex CLI version is not supported for chat yet. Sign-in checks still \
                                           work. Update RF Code when support is available.";
@@ -240,8 +238,10 @@ pub fn code_text(code: Option<&str>) -> String {
         "codex_usage_limit" => "the ChatGPT usage limit is reached",
         "codex_consent_required" => "chat with the Codex CLI needs your consent",
         "codex_policy_overridden" => "the Codex CLI settings override RF Code's policy",
-        "codex_login_cancelled" | "claude_code_login_cancelled" => "the sign-in was cancelled",
-        "codex_login_timeout" | "claude_code_login_timeout" => "the sign-in took too long",
+        "codex_project_required" => "open a project folder to check the Codex CLI",
+        "codex_protocol_incompatible" => "this Codex CLI protocol is not supported",
+        "claude_code_login_cancelled" => "the sign-in was cancelled",
+        "claude_code_login_timeout" => "the sign-in took too long",
         "claude_code_not_installed" => "Claude Code is not installed on this Mac",
         "claude_code_signin_required" | "claude_code_not_signed_in" => "sign in to Claude Code first",
         c if c.starts_with("claude_code_") => return format!("Claude Code reported a problem ({c})"),
@@ -434,14 +434,11 @@ mod tests {
         let notes = i.notes(Provider::Codex);
         assert!(notes.contains(&"Manage this sign-in in the installed Codex CLI."));
         assert!(notes.contains(
-            &"RF Code checks the default Codex CLI sign-in location. Custom CODEX_HOME locations are not supported."
-        ));
-        assert!(notes.contains(
             &"This Codex CLI version is not supported for chat yet. Sign-in checks still work. Update RF Code when \
               support is available."
         ));
         for note in notes {
-            for gone in ["browser", "account list", "Rename", "Sign Out", "auth.openai.com"] {
+            for gone in ["browser", "account list", "Rename", "Sign Out", "auth.openai.com", "default", "CODEX_HOME"] {
                 assert!(!note.contains(gone), "{note}");
             }
         }
@@ -541,7 +538,13 @@ mod tests {
     fn g4c_unknown_and_retired_codes_are_a_general_error() {
         assert_eq!(code_text(Some("made_up")), "the connection failed");
         assert_eq!(code_text(None), "the connection failed");
-        for old in ["chatgpt_login_timeout", "chatgpt_signin_required", "chatgpt_usage_limit"] {
+        for old in [
+            "chatgpt_login_timeout",
+            "chatgpt_signin_required",
+            "chatgpt_usage_limit",
+            "codex_login_cancelled",
+            "codex_login_timeout",
+        ] {
             assert_eq!(code_text(Some(old)), "the connection failed", "{old}");
             let text = outcome_text(&ConnectionOutcome::Failed {
                 action: ConnectionAction::CheckCodex,
@@ -550,6 +553,25 @@ mod tests {
             assert_eq!(text, "Checking the Codex CLI sign-in failed: the connection failed.");
         }
         assert_eq!(code_text(Some("claude_code_not_installed")), "Claude Code is not installed on this Mac");
+        assert_eq!(code_text(Some("claude_code_login_cancelled")), "the sign-in was cancelled");
+        assert_eq!(code_text(Some("claude_code_login_timeout")), "the sign-in took too long");
+    }
+
+    #[test]
+    fn c1r1_fix2_project_and_protocol_errors_have_specific_words() {
+        for (code, why) in [
+            ("codex_project_required", "open a project folder to check the Codex CLI"),
+            ("codex_protocol_incompatible", "this Codex CLI protocol is not supported"),
+        ] {
+            assert_eq!(code_text(Some(code)), why);
+            assert_eq!(
+                outcome_text(&ConnectionOutcome::Failed {
+                    action: ConnectionAction::CheckCodex,
+                    failure: ConnectionFailure::Code(code.into()),
+                }),
+                format!("Checking the Codex CLI sign-in failed: {why}."),
+            );
+        }
     }
 
     fn locked_claude() -> ConnectionInfo {

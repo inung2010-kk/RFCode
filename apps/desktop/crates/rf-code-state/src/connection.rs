@@ -239,8 +239,7 @@ pub enum ConnectionOutcome {
     },
     /// The provider says the sign-in worked. Not a ready connection by itself.
     SignedIn(Provider),
-    /// RF stopped its attempt. For Codex this does not undo a sign-in the CLI already saved
-    /// (r3 §3.1); the view says so.
+    /// RF stopped its Claude Code attempt. Codex has no RF sign-in attempt (C1 r8).
     SignInCancelled(Provider),
     /// `_rf/codex/status` answered (the cache holds which).
     CodexChecked,
@@ -258,8 +257,8 @@ pub const COMMON_CODES: [&str; 8] = [
     "tools_not_isolated",
     "tool_execution_unavailable",
 ];
-/// r3 §3.2 RF fixed Codex codes (not CLI text). The old `chatgpt_*` codes are gone: an engine
-/// that still sends one gets a general failure.
+/// C1 r8 RF fixed Codex codes (not CLI text). Retired `chatgpt_*` and Codex login
+/// cancelled/timeout codes get a general failure; only Claude Code has RF sign-in attempts.
 pub const CODEX_CODES: [&str; 13] = [
     "codex_not_found",
     "codex_unsafe",
@@ -267,8 +266,8 @@ pub const CODEX_CODES: [&str; 13] = [
     "codex_signin_required",
     "codex_auth_method_unsupported",
     "codex_login_interaction_required",
-    "codex_login_cancelled",
-    "codex_login_timeout",
+    "codex_project_required",
+    "codex_protocol_incompatible",
     "codex_unavailable",
     "codex_auth_expired",
     "codex_usage_limit",
@@ -316,13 +315,21 @@ mod tests {
     #[test]
     fn g4c_codes_are_fixed_tokens() {
         assert!(is_known_code("connection_locked"));
-        assert!(is_known_code("codex_login_timeout"));
+        assert!(is_known_code("codex_project_required"));
+        assert!(is_known_code("codex_protocol_incompatible"));
         assert!(is_known_code("codex_not_found"));
-        for old in ["chatgpt_login_timeout", "chatgpt_signin_required", "chatgpt_usage_limit", "codex_home_unsupported"]
-        {
+        for old in [
+            "chatgpt_login_timeout",
+            "chatgpt_signin_required",
+            "chatgpt_usage_limit",
+            "codex_home_unsupported",
+            "codex_login_cancelled",
+            "codex_login_timeout",
+        ] {
             assert!(!is_known_code(old), "{old} is no longer a contract code");
         }
         assert!(is_known_code("claude_code_login_cancelled"));
+        assert!(is_known_code("claude_code_login_timeout"));
         assert!(is_known_code("claude_code_not_installed"));
         assert!(!is_known_code("ready"));
         assert!(!is_known_code("claude_code_"));

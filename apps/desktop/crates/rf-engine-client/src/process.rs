@@ -12,7 +12,10 @@ use crate::limits::EngineLimits;
 
 /// The only child environment variables the engine may inherit. POC path/trace variables and all
 /// other application secrets are absent by construction (GUARD3 F7).
-const ENV_ALLOWLIST: &[&str] = &["HOME", "PATH", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "USER", "SHELL", "SYSTEMROOT"];
+/// HOME and CODEX_HOME are opaque OS values from the same launcher (C1 r8.1 M-1): preserve
+/// missing, empty and non-UTF8 values without interpreting, logging or hashing them.
+const ENV_ALLOWLIST: &[&str] =
+    &["HOME", "CODEX_HOME", "PATH", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "USER", "SHELL", "SYSTEMROOT"];
 
 #[derive(Clone, Debug)]
 pub struct EngineConfig {

@@ -10,9 +10,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use rf_code_state::{
-    AppState, AttemptId, Capabilities, Command, ConnectTarget, ConnectionFailure, ConnectionState, ConnectionStatus,
-    EngineEvent, EngineStop, ExecutionPolicy, Folder, FolderIdentity, Generation, Input, OpId, Provider, ReplyBody,
-    ReplyError, WorkspaceInfo,
+    AppState, AttemptId, Capabilities, CodexAuth, Command, ConnectTarget, ConnectionAction, ConnectionFailure,
+    ConnectionOutcome, ConnectionState, ConnectionStatus, EngineEvent, EngineStop, ExecutionPolicy, Folder,
+    FolderIdentity, Generation, Input, KindCapability, OpId, Provider, ReplyBody, ReplyError, WorkspaceInfo,
 };
 use rf_engine_client::{EngineClient, EngineConfig, EngineLimits, EventReceiver};
 use serde_json::{Value, json};
@@ -665,6 +665,45 @@ fn wire_capabilities_method_not_found_becomes_unavailable_in_the_reducer() {
 }
 
 #[test]
+fn c1r1_fix2_codex_project_and_protocol_errors_cross_wire_and_remain_failures() {
+    let codes = ["codex_project_required", "codex_protocol_incompatible"];
+    let lines = codes.map(|code| {
+        error_line(&json!({"code":-32004,"message":"SYNTHETIC_PROVIDER_TEXT","data":{"code":code}}).to_string())
+    });
+    let mut probe = Probe::new(&lines);
+    let (mut state, caps) = ready_with_pending_caps();
+    state.reduce(Input::Engine {
+        generation: Generation(1),
+        event: EngineEvent::Reply {
+            op: caps,
+            result: Ok(ReplyBody::Capabilities(vec![KindCapability {
+                kind: "codex_app_server".into(),
+                can_login: false,
+                can_chat: false,
+                policy: ExecutionPolicy::Disabled,
+            }])),
+        },
+    });
+    for code in codes {
+        let commands = state.reduce(Input::CheckCodex);
+        let [command @ Command::CodexStatus { op, .. }] = commands.as_slice() else { panic!("one status check") };
+        let result = probe.exchange(command.clone());
+        assert_eq!(result, Err(ReplyError::Connection { code: -32004, data: Some(code.into()) }));
+        let out =
+            state.reduce(Input::Engine { generation: Generation(1), event: EngineEvent::Reply { op: *op, result } });
+        assert!(out.is_empty(), "failure never triggers another request");
+        assert_eq!(state.codex_auth(), CodexAuth::Unchecked);
+        let failure = ConnectionFailure::Code(code.into());
+        assert_eq!(failure.known_code(), Some(code));
+        assert_eq!(
+            state.connection_outcome(),
+            Some(&ConnectionOutcome::Failed { action: ConnectionAction::CheckCodex, failure }),
+        );
+        assert!(!state.can_send());
+    }
+}
+
+#[test]
 fn tools_future_or_malformed_execution_policy_never_enables_chat() {
     for policy in [json!("tools"), json!("future_policy"), json!(null), json!(true), json!(1)] {
         let (mut state, op) = ready_with_pending_caps();
@@ -792,7 +831,7 @@ fn deprecated_chatgpt_notifications_have_one_outcome_connection_features_off() {
         ("_rf/chatgpt/future", json!(null)),
         // C1 r8: the removed Codex login family is an older protocol too, never a login end.
         ("_rf/codex/login/ended", json!({"attemptId":ATTEMPT,"ok":true})),
-        ("_rf/codex/login/ended", json!({"attemptId":ATTEMPT,"ok":false,"code":"codex_login_cancelled"})),
+        ("_rf/codex/login/ended", json!({"attemptId":ATTEMPT,"ok":false,"code":"unsupported"})),
         ("_rf/codex/login/cancel", json!({"attemptId":ATTEMPT})),
         ("_rf/codex/login/future", json!([1])),
     ];
