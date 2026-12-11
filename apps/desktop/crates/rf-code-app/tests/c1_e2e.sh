@@ -10,6 +10,10 @@
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../../../../.." && pwd)
+# Structural source-checking aid only, not standalone evidence of security behavior.
+# The direct v2 protocol-incompatible/browser-zero E2E tests below remain required.
+python3 "$ROOT/tools/check_retired_codex_url.py" --self-test
+python3 "$ROOT/tools/check_retired_codex_url.py"
 # RF_ENGINE_SRC builds another engine tree (read only, e.g. a FORGE2 branch before integration).
 ENGINE=${RF_ENGINE_SRC:-"$ROOT/engine-rust"}
 : "${RF_CLIENT_CARGO_HOME:?set RF_CLIENT_CARGO_HOME to an isolated Cargo home for apps/desktop}"

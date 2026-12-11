@@ -9,6 +9,11 @@ cd "$(dirname "$0")/../engine-rust"
 fail() { echo "check-release: FAIL: $*" >&2; exit 1; }
 [ "$#" -eq 0 ] || { echo "usage: tools/check-release.sh (no options)" >&2; exit 2; }
 
+# Structural source-checking aid only, not standalone evidence of security behavior.
+# Keep the desktop v2 protocol-incompatible/browser-zero E2E checks as well.
+python3 "$PWD/../tools/check_retired_codex_url.py" --self-test || fail "retired Codex URL self test failed"
+python3 "$PWD/../tools/check_retired_codex_url.py" || fail "retired Codex URL opener reconnected"
+
 # 0. The release build must not be steered by the environment (debug_assertions can be set per profile).
 for v in CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS CARGO_BUILD_RUSTFLAGS RUSTFLAGS CARGO_ENCODED_RUSTFLAGS; do
     [ -z "${!v:-}" ] || fail "$v is set; release gate builds with a clean environment"
