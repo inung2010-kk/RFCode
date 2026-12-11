@@ -10,6 +10,7 @@ mod batch;
 mod bridge;
 #[cfg(test)]
 mod c1_e2e;
+mod codex_view;
 mod composer;
 mod composer_view;
 mod connection_view;

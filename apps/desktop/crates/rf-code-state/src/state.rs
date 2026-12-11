@@ -1,10 +1,13 @@
 use std::collections::HashSet;
 
+mod codex;
 mod connect;
 
+pub use codex::{CodexPending, CodexRefusal, CodexTurn};
 pub(crate) use connect::Conn;
 
 use crate::approval::{ApprovalRequest, Decision, PermissionOutcome, choose_outcome};
+use crate::codex::{CodexNote, CodexResponse, ConsentTuple};
 use crate::connection::{AttemptId, ConnectTarget, ConnectionStatus, Provider};
 use crate::conversation::{Conversation, Session, StoredMeta, title_of};
 use crate::folder::{ActiveFolder, Folder, FolderRunId, FolderStatus, SendBlock, WorkspaceError, WorkspaceInfo};
@@ -122,6 +125,24 @@ pub enum Command {
         op: OpId,
         provider: Provider,
     },
+    /// G4-C2: the single answer to the Codex server request with this id.
+    RespondCodex {
+        generation: Generation,
+        request_id: RequestId,
+        response: CodexResponse,
+    },
+    /// G4-C2: `_rf/codex/consent/get {}`.
+    CodexConsentGet {
+        generation: Generation,
+        op: OpId,
+    },
+    /// G4-C2: `_rf/codex/consent/set {tuple, accepted}`.
+    CodexConsentSet {
+        generation: Generation,
+        op: OpId,
+        tuple: ConsentTuple,
+        accepted: bool,
+    },
     /// App: write this conversation's file (turn end, quit) and answer with
     /// [`Input::ConversationSaved`].
     SaveConversation(ConvId),
@@ -156,7 +177,10 @@ impl Command {
             | Command::Login { generation, .. }
             | Command::CancelLogin { generation, .. }
             | Command::CodexStatus { generation, .. }
-            | Command::Disconnect { generation, .. } => Some(*generation),
+            | Command::Disconnect { generation, .. }
+            | Command::RespondCodex { generation, .. }
+            | Command::CodexConsentGet { generation, .. }
+            | Command::CodexConsentSet { generation, .. } => Some(*generation),
             Command::SaveConversation(_)
             | Command::LoadConversation(_)
             | Command::DeleteStored(_)
@@ -197,6 +221,8 @@ pub struct Turn {
     pub cancelling: bool,
     /// The approval shown to the user, if any. At most one per turn.
     pub pending: Option<ApprovalRequest>,
+    /// G4-C2: a turn of the Codex connection (its questions and silence watchdog).
+    pub codex: Option<CodexTurn>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -271,6 +297,15 @@ pub enum Notice {
     SessionFailed(ReplyError),
     /// The conversation's file could not be read.
     Unreadable,
+    /// G4-C2: a Codex item or event (not saved).
+    Codex(CodexNote),
+    /// G4-C2: RF Code answered a Codex question by itself, never with an allow (not saved).
+    CodexRefused {
+        kind: String,
+        why: CodexRefusal,
+    },
+    /// G4-C2: 20 minutes without activity stopped the turn (not saved).
+    CodexSubtaskWaiting,
 }
 
 /// The whole app state. Change it only through [`AppState::reduce`].
@@ -308,6 +343,10 @@ pub struct AppState {
     /// `SaveConversation` sent and not answered yet by [`Input::ConversationSaved`], one entry
     /// per save. A folder switch waits until it is empty (G4B-H1).
     saving: Vec<ConvId>,
+    /// G4-C2: the app's monotonic clock (ms), as last ticked.
+    clock_ms: u64,
+    /// G4-C2: each session's Codex threads in this generation.
+    threads: codex::ThreadBook,
 }
 
 impl Default for AppState {
@@ -344,6 +383,8 @@ impl AppState {
             checking: None,
             switch_aborted: false,
             saving: Vec::new(),
+            clock_ms: 0,
+            threads: codex::ThreadBook::new(),
         }
     }
 
@@ -535,6 +576,11 @@ impl AppState {
                 self.stop_turn(active, &mut out);
             }
             Input::ResolveApproval { request_id, decision } => self.resolve(&request_id, decision, &mut out),
+            Input::ResolveCodex { request_id, choice } => self.resolve_codex(&request_id, Some(choice), &mut out),
+            Input::DismissCodex { request_id } => self.resolve_codex(&request_id, None, &mut out),
+            Input::CodexUrlOpened { request_id } => self.codex_url_opened(&request_id),
+            Input::CodexConsent(accept) => self.codex_consent_input(accept, &mut out),
+            Input::Tick { mono_ms } => self.tick(mono_ms, &mut out),
             Input::WindowClosing => self.window_closing(&mut out),
             Input::CheckConnections => self.check_connections(&mut out),
             Input::SignIn(provider) => self.sign_in(provider, &mut out),
@@ -577,6 +623,7 @@ impl AppState {
         self.live = true;
         self.answered.clear();
         self.orphans.clear();
+        self.threads.clear();
         // A new engine: nothing of the old one's connection counts (Send stays off until this
         // engine's own snapshot and capabilities arrived).
         self.conn = Conn::default();
@@ -952,6 +999,12 @@ impl AppState {
         if let Some(pending) = c.turn.as_mut().and_then(|t| t.pending.take()) {
             self.refuse(pending, out);
         }
+        if let Some(codex) = c.turn.as_mut().and_then(|t| t.codex.as_mut()) {
+            for pending in std::mem::take(&mut codex.queue) {
+                let refusal = pending.request.ask.refusal();
+                self.answer_codex(pending.request.request_id, refusal, out);
+            }
+        }
         match std::mem::replace(&mut c.session, Session::None) {
             Session::Open(session_id) if self.live => {
                 // Closing the session ends its prompt (`cancelled`) in the engine.
@@ -1033,6 +1086,7 @@ impl AppState {
         self.turns += 1;
         let (generation, number, active) = (self.generation, self.turns, self.active);
         let open = self.folder.as_ref().map(|f| f.folder.clone());
+        let codex = self.new_codex_turn();
         let Some(c) = self.conv_mut(active) else { return };
         let Some(session_id) = c.session_id().map(str::to_owned) else { return };
         let text = std::mem::take(&mut c.draft);
@@ -1051,7 +1105,7 @@ impl AppState {
         c.messages.push(Message::User { turn: number, text: text.clone() });
         c.updated_ms = c.updated_ms.max(now_ms);
         c.dirty = true;
-        c.turn = Some(Turn { op, number, cancelling: false, pending: None });
+        c.turn = Some(Turn { op, number, cancelling: false, pending: None, codex });
         out.push(Command::Prompt { generation, op, session_id, text });
         self.sort();
     }
@@ -1155,6 +1209,7 @@ impl AppState {
                 self.login_ended(provider, &attempt, ok, code, out)
             }
             EngineEvent::ConnectionIncompatible => self.connection_incompatible(out),
+            EngineEvent::Codex(event) => self.codex_event(event, out),
             EngineEvent::Stopped(stop) => {
                 // Contract with `rf-engine-client` (G1-H3): the client closes stdin and finishes
                 // the child process group before delivering `Stopped`, so this generation cannot
@@ -1361,6 +1416,7 @@ impl AppState {
         if let Some(pending) = self.take_pending(id) {
             self.refuse(pending, out);
         }
+        self.refuse_codex_queue(id, out);
     }
 
     /// Refuse with the engine's `reject_once` option, else `cancelled`. Without a live connection

@@ -322,17 +322,26 @@ fn check_needs_a_codex_capability_an_unlocked_kind_and_no_other_task() {
 #[test]
 fn codex_ready_never_sends_whatever_the_capability_says() {
     // Mutants "canChat forced true" and "user_codex mapped to text_only" both land here.
-    for policy in
-        [ExecutionPolicy::Disabled, ExecutionPolicy::Fixture, ExecutionPolicy::TextOnly, ExecutionPolicy::UserCodex]
-    {
+    for policy in [
+        ExecutionPolicy::Disabled,
+        ExecutionPolicy::Fixture,
+        ExecutionPolicy::TextOnly,
+        ExecutionPolicy::CodexPassthrough,
+    ] {
         for can_chat in [false, true] {
             let mut state =
                 boot_with(status(0, Some(CODEX), ConnectionState::Ready), vec![cap(CODEX, true, can_chat, policy)]);
-            assert_eq!(state.connection_block(), Some(ConnectionBlock::Unavailable), "{policy:?}/{can_chat}");
+            // C2 (r8.3): with `canChat` and `codex_passthrough` Send still waits for the v6 consent.
+            let block = if can_chat && policy == ExecutionPolicy::CodexPassthrough {
+                ConnectionBlock::CodexConsent
+            } else {
+                ConnectionBlock::Unavailable
+            };
+            assert_eq!(state.connection_block(), Some(block), "{policy:?}/{can_chat}");
             assert_no_prompt(&mut state);
             let pending = check(&mut state);
             reply(&mut state, pending, signed_in(true));
-            assert_eq!(state.connection_block(), Some(ConnectionBlock::Unavailable));
+            assert_eq!(state.connection_block(), Some(block));
             assert_no_prompt(&mut state);
         }
     }
@@ -342,7 +351,7 @@ fn codex_ready_never_sends_whatever_the_capability_says() {
 fn user_codex_policy_is_not_a_send_reason_for_other_kinds_either() {
     let mut state = boot_with(
         status(0, Some("claude_code"), ConnectionState::Ready),
-        vec![cap("claude_code", true, true, ExecutionPolicy::UserCodex)],
+        vec![cap("claude_code", true, true, ExecutionPolicy::CodexPassthrough)],
     );
     assert_eq!(state.connection_block(), Some(ConnectionBlock::Unavailable));
     assert_no_prompt(&mut state);

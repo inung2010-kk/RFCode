@@ -390,7 +390,13 @@ fn notice_kind(notice: &Notice) -> Option<&'static str> {
         Notice::TurnStopped(_) => "stopped_other",
         Notice::TurnFailed(_) | Notice::RequestFailed => "failed",
         Notice::ContextNotCarried => "not_carried",
-        Notice::EngineFailed(_) | Notice::SessionLimit | Notice::SessionFailed(_) | Notice::Unreadable => {
+        Notice::EngineFailed(_)
+        | Notice::SessionLimit
+        | Notice::SessionFailed(_)
+        | Notice::Unreadable
+        | Notice::Codex(_)
+        | Notice::CodexRefused { .. }
+        | Notice::CodexSubtaskWaiting => {
             return None;
         }
     })

@@ -19,7 +19,9 @@
 
 use std::collections::HashMap;
 
+use super::codex::codex_chat_allowed;
 use super::{AppState, Command, EnginePhase};
+use crate::codex::CodexConsent;
 use crate::connection::{
     AttemptId, Capabilities, CodexAuth, ConnectTarget, ConnectionAction, ConnectionBlock, ConnectionFailure,
     ConnectionOutcome, ConnectionState, ConnectionStatus, ConnectionTask, ExecutionPolicy, KindCapability, KindInfo,
@@ -48,6 +50,10 @@ pub(crate) enum ConnOp {
     CancelLogin(AttemptId),
     CodexStatus(StatusBinding),
     Disconnect(Provider),
+    /// G4-C2 `_rf/codex/consent/get`.
+    ConsentGet,
+    /// G4-C2 `_rf/codex/consent/set`.
+    ConsentSet,
 }
 
 /// The one sign-in attempt of this engine.
@@ -77,7 +83,9 @@ pub(crate) struct Conn {
     /// and protocol incompatibility, so a status check started before is stale.
     epoch: u64,
     /// The engine spoke an old or unknown connection protocol: features stay off for it.
-    incompatible: bool,
+    pub(super) incompatible: bool,
+    /// G4-C2: the Codex consent this engine reported (not consented until it says so).
+    pub(super) consent: CodexConsent,
 }
 
 impl Conn {
@@ -88,6 +96,10 @@ impl Conn {
 
     fn pending(&self, wanted: impl Fn(&ConnOp) -> bool) -> bool {
         self.ops.values().any(wanted)
+    }
+
+    pub(super) fn consent_busy(&self) -> bool {
+        self.pending(|o| matches!(o, ConnOp::ConsentGet | ConnOp::ConsentSet))
     }
 }
 
@@ -100,12 +112,6 @@ fn failure_of(result: &Result<ReplyBody, ReplyError>) -> ConnectionFailure {
         Err(ReplyError::Closed) => ConnectionFailure::Closed,
         _ => ConnectionFailure::General,
     }
-}
-
-/// r3 §3.2: Codex Send needs a current Ready, `canChat`, policy `user_codex` and the C2 consent
-/// tuple accepted. This build has no C2 consent, so Codex never sends, whatever the engine says.
-fn codex_chat_allowed(_: &KindCapability) -> bool {
-    false
 }
 
 impl AppState {
@@ -191,11 +197,21 @@ impl AppState {
             ConnectionState::Error => return Some(ConnectionBlock::Unavailable),
             ConnectionState::Ready => {}
         }
-        let chat = self.active_capability().is_some_and(|c| match Provider::from_wire(&c.kind) {
-            Some(Provider::Codex) => codex_chat_allowed(c),
-            _ => c.can_chat && matches!(c.policy, ExecutionPolicy::Fixture | ExecutionPolicy::TextOnly),
-        });
-        if chat { None } else { Some(ConnectionBlock::Unavailable) }
+        let Some(capability) = self.active_capability() else { return Some(ConnectionBlock::Unavailable) };
+        match Provider::from_wire(&capability.kind) {
+            // r8.3: `canChat`, `codex_passthrough` and the current v6 consent.
+            Some(Provider::Codex) => match codex_chat_allowed(capability, &self.conn.consent) {
+                Ok(()) => None,
+                Err(true) => Some(ConnectionBlock::CodexConsent),
+                Err(false) => Some(ConnectionBlock::Unavailable),
+            },
+            _ if capability.can_chat
+                && matches!(capability.policy, ExecutionPolicy::Fixture | ExecutionPolicy::TextOnly) =>
+            {
+                None
+            }
+            _ => Some(ConnectionBlock::Unavailable),
+        }
     }
 
     // ── inputs ──────────────────────────────────────────────────────────────────────────────
@@ -360,6 +376,10 @@ impl AppState {
             return;
         }
         self.end_connection_checks();
+        if provider == Provider::Codex {
+            // C2: the Codex turns and their questions end with the connection.
+            self.stop_codex_turns(out);
+        }
         let op = self.alloc_op();
         out.push(Command::Disconnect { generation: self.generation, op, provider });
         self.conn.ops.insert(op, ConnOp::Disconnect(provider));
@@ -372,6 +392,17 @@ impl AppState {
     /// higher seq.
     pub(super) fn accept_status(&mut self, status: ConnectionStatus) {
         if self.conn.status.as_ref().is_none_or(|seen| status.seq > seen.seq) {
+            // C2 r8.1: Codex is not signed in for this environment. The Check result is no
+            // longer known (a later Check fills it again); Send is off with the error state, and
+            // RF Code never signs in by itself.
+            if status.state == ConnectionState::Error && status.code.as_deref() == Some("codex_auth_expired") {
+                self.conn.codex = CodexAuth::Unchecked;
+                for kind in &mut self.conn.kinds {
+                    if kind.kind == Provider::Codex.wire() {
+                        kind.signed_in = None;
+                    }
+                }
+            }
             self.conn.status = Some(status);
         }
     }
@@ -411,7 +442,18 @@ impl AppState {
             },
             ConnOp::Capabilities => match result {
                 _ if self.conn.incompatible => {}
-                Ok(ReplyBody::Capabilities(kinds)) => self.conn.capabilities = Capabilities::Known(kinds),
+                Ok(ReplyBody::Capabilities(kinds)) => {
+                    let passthrough = kinds.iter().any(|k| {
+                        Provider::from_wire(&k.kind) == Some(Provider::Codex)
+                            && k.policy == ExecutionPolicy::CodexPassthrough
+                    });
+                    self.conn.capabilities = Capabilities::Known(kinds);
+                    if passthrough && !self.conn.consent_busy() && self.live {
+                        let op = self.alloc_op();
+                        out.push(Command::CodexConsentGet { generation: self.generation, op });
+                        self.conn.ops.insert(op, ConnOp::ConsentGet);
+                    }
+                }
                 Ok(ReplyBody::CapabilitiesIncompatible) => self.connection_incompatible(out),
                 // `-32601` (an engine before G4-C) or any failure: nothing is allowed.
                 _ => self.conn.capabilities = Capabilities::Unavailable,
@@ -421,6 +463,31 @@ impl AppState {
             ConnOp::Disconnect(provider) => self.status_reply(ConnectionAction::Disconnect(provider), result),
             ConnOp::Login(provider) => self.login_ack(op, provider, result, out),
             ConnOp::CancelLogin(attempt) => self.cancel_reply(&attempt, result),
+            ConnOp::ConsentGet | ConnOp::ConsentSet => self.consent_reply(result),
+        }
+    }
+
+    /// The engine's consent tuple. Only the current r8.3 tuple, accepted, allows Codex Send; an
+    /// older tuple (v5, r8.2) is incompatible and never carries over.
+    fn consent_reply(&mut self, result: Result<ReplyBody, ReplyError>) {
+        if self.conn.incompatible {
+            return;
+        }
+        match result {
+            Ok(ReplyBody::CodexConsent { tuple, accepted }) => {
+                self.conn.consent = match (tuple.is_current(), accepted) {
+                    (false, _) => CodexConsent::Incompatible,
+                    (true, true) => CodexConsent::Accepted(tuple),
+                    (true, false) => CodexConsent::Required(tuple),
+                };
+            }
+            other => {
+                // Not known: Codex Send stays off. A withdrawal already turned it off.
+                if !matches!(self.conn.consent, CodexConsent::Required(_)) {
+                    self.conn.consent = CodexConsent::Failed;
+                }
+                self.failed(ConnectionAction::Consent, &other);
+            }
         }
     }
 

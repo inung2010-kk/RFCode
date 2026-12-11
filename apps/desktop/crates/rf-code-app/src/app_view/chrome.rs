@@ -279,6 +279,8 @@ impl AppView {
                                 .when(self.state.pending_approval().is_some(), |d| {
                                     d.child(self.approval_card(window, cx))
                                 })
+                                .when(self.state.codex_stalled(), |d| d.child(self.codex_stall_card(cx)))
+                                .when(self.state.codex_pending().is_some(), |d| d.child(self.codex_card(window, cx)))
                                 .child(self.composer_card(window, cx)),
                         ),
                     ),

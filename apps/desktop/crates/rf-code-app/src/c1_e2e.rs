@@ -194,7 +194,7 @@ impl Harness {
         assert!(!codex.can_chat, "C1 Codex never chats");
         assert!(!self.info().can_sign_in(Provider::Codex), "no Codex sign-in in RF Code");
         // The app-side fake says `disabled`; rf-engine-c1-test says `fixture` (FORGE2 wire
-        // appendix). Neither is a chat policy (never text_only/user_codex).
+        // appendix). Neither is a chat policy (never text_only/codex_passthrough).
         let policy = match engine() {
             Engine::AppFake => ExecutionPolicy::Disabled,
             Engine::Engine => ExecutionPolicy::Fixture,

@@ -78,9 +78,9 @@ pub enum ExecutionPolicy {
     /// A debug test build only: the screen says "Test connection".
     Fixture,
     TextOnly,
-    /// r3 C2: the user's own Codex CLI runs the turn. Send also needs the C2 consent, which this
-    /// build does not have, so Codex Send stays off (r3 §3.2).
-    UserCodex,
+    /// r8.3 C2 (`codex_passthrough`): the user's own Codex runs the turn with the user's Codex
+    /// settings. Send also needs the current v6 consent.
+    CodexPassthrough,
 }
 
 /// One row of `_rf/connection/capabilities` v2.
@@ -185,6 +185,8 @@ pub enum ConnectionBlock {
     Busy,
     /// The active connection is in error, or this build/policy does not allow chat with it.
     Unavailable,
+    /// G4-C2: Codex runs only after the v6 consent in Settings.
+    CodexConsent,
 }
 
 impl ConnectionBlock {
@@ -195,6 +197,7 @@ impl ConnectionBlock {
             ConnectionBlock::Checking => "Checking connection",
             ConnectionBlock::Busy => "Connection change in progress",
             ConnectionBlock::Unavailable => "Connection unavailable",
+            ConnectionBlock::CodexConsent => "Codex needs your consent in Settings",
         }
     }
 }
@@ -208,6 +211,8 @@ pub enum ConnectionAction {
     SignIn(Provider),
     Connect(Provider),
     Disconnect(Provider),
+    /// G4-C2 consent get/set.
+    Consent,
 }
 
 /// How one connection request failed. Codes are the engine's fixed tokens; an unknown one is a

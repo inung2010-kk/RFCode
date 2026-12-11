@@ -7,8 +7,9 @@
 //! no Codex sign-in or cancel, account list, rename, sign-out or sign-in page.
 
 use rf_code_state::{
-    AppState, Capabilities, CodexAuth, ConnectionAction, ConnectionFailure, ConnectionOutcome, ConnectionState,
-    ConnectionStatus, ConnectionTask, ExecutionPolicy, KindCapability, KindInfo, Provider, is_known_code,
+    AppState, CONSENT_TEXT, Capabilities, CodexAuth, CodexConsent, ConnectionAction, ConnectionFailure,
+    ConnectionOutcome, ConnectionState, ConnectionStatus, ConnectionTask, ConsentTuple, ExecutionPolicy,
+    KindCapability, KindInfo, Provider, is_known_code,
 };
 
 /// Everything Settings › Connection draws. Compared between changes so the Settings window is
@@ -26,6 +27,8 @@ pub struct ConnectionInfo {
     /// The last Codex CLI check of this engine generation (never a connection, never polled).
     pub codex: CodexAuth,
     pub outcome: Option<ConnectionOutcome>,
+    /// G4-C2: this engine's Codex consent (v6).
+    pub consent: CodexConsent,
 }
 
 impl ConnectionInfo {
@@ -39,6 +42,7 @@ impl ConnectionInfo {
             kinds: state.connection_kinds().to_vec(),
             codex: state.codex_auth(),
             outcome: state.connection_outcome().cloned(),
+            consent: state.codex_consent().clone(),
         }
     }
 
@@ -125,6 +129,45 @@ impl ConnectionInfo {
             && self.active.as_ref().is_some_and(|s| s.state != ConnectionState::None)
     }
 
+    /// G4-C2: the engine can run Codex chat (`canChat`, policy `codex_passthrough`), so the consent
+    /// shows. It is its own panel, apart from Check connection.
+    pub fn consent_shown(&self) -> bool {
+        self.folder
+            && !self.incompatible()
+            && self
+                .capability(Provider::Codex)
+                .is_some_and(|c| c.can_chat && c.policy == ExecutionPolicy::CodexPassthrough)
+    }
+
+    /// The consent's state in words.
+    pub fn consent_status(&self) -> &'static str {
+        match &self.consent {
+            _ if self.consent.accepted() => CONSENT_ON,
+            CodexConsent::Unknown => "Reading the Codex consent\u{2026}",
+            CodexConsent::Required(_) => CONSENT_OFF,
+            CodexConsent::Accepted(_) | CodexConsent::Incompatible => CONSENT_OTHER,
+            CodexConsent::Failed => "The Codex consent could not be read. Codex chat stays off.",
+        }
+    }
+
+    /// The exact text and its tuple: shown only for a tuple this build accepts.
+    pub fn consent_tuple(&self) -> Option<&ConsentTuple> {
+        match &self.consent {
+            CodexConsent::Required(tuple) | CodexConsent::Accepted(tuple) if tuple.is_current() => Some(tuple),
+            _ => None,
+        }
+    }
+
+    /// Continue: the current tuple waits for consent and nothing else changes the connection.
+    pub fn can_consent(&self) -> bool {
+        self.can_change && matches!(self.consent, CodexConsent::Required(_))
+    }
+
+    /// Withdraw: consent was given for the current tuple.
+    pub fn can_withdraw(&self) -> bool {
+        self.can_change && self.consent.accepted()
+    }
+
     /// Fixed notes under the provider's name (r3 §1.2, §3.2).
     pub fn notes(&self, provider: Provider) -> Vec<&'static str> {
         match provider {
@@ -167,12 +210,18 @@ impl ConnectionInfo {
             };
         };
         let test = self.capability(provider).is_some_and(|c| c.policy == ExecutionPolicy::Fixture);
-        // Codex chat needs the C2 consent this build does not have (r3 §3.2): never "Connected".
-        let chat = provider != Provider::Codex
-            && self.capability(provider).is_some_and(|c| {
+        // G4-C2: Codex chat is pass-through with the current v6 consent; nothing else sends.
+        let chat = match provider {
+            Provider::Codex => self.consent_shown() && self.consent.accepted(),
+            Provider::ClaudeCode => self.capability(provider).is_some_and(|c| {
                 c.can_chat && matches!(c.policy, ExecutionPolicy::Fixture | ExecutionPolicy::TextOnly)
-            });
+            }),
+        };
         match status.state {
+            ConnectionState::Ready if !chat && provider == Provider::Codex && self.consent_shown() => {
+                "Connected. Codex chat needs your consent below".into()
+            }
+            ConnectionState::Error if status.code.as_deref() == Some("codex_auth_expired") => CODEX_AUTH_EXPIRED.into(),
             ConnectionState::Ready if !chat => "Connected, but this build cannot send messages with it".into(),
             ConnectionState::Ready => {
                 let mut text = String::from(if test { "Test connection" } else { "Connected" });
@@ -208,8 +257,19 @@ pub const CODEX_LOGIN_IN_TERMINAL: &str = "Run codex login in Terminal, then cho
 pub const CODEX_NO_FOLDER: &str = "Open a project folder to check the Codex CLI.";
 pub const CODEX_MANAGE: &str = "Manage this sign-in in the installed Codex CLI.";
 pub const CODEX_INSTALL: &str = "RF Code supports Codex CLI installed with Homebrew or npm.";
-pub const CODEX_CHAT_UNSUPPORTED: &str = "This Codex CLI version is not supported for chat yet. Sign-in checks still \
-                                          work. Update RF Code when support is available.";
+pub const CODEX_CHAT_UNSUPPORTED: &str = "This Codex CLI version is not supported for chat yet. Connection checks \
+                                          still work. Update RF Code when support is available.";
+/// C2 r8.1: `codex_auth_expired` (never an automatic sign-in).
+pub const CODEX_AUTH_EXPIRED: &str = "Codex is not signed in for this environment. Run codex login in Terminal.";
+/// G4-C2 consent panel.
+pub const CONSENT_TITLE: &str = "Codex chat consent";
+pub const CONSENT_ON: &str = "You consented. Codex chat is on.";
+pub const CONSENT_OFF: &str = "Not consented. Codex chat is off until you choose Continue.";
+pub const CONSENT_OTHER: &str =
+    "This engine asks for a consent this version of RF Code does not have. Codex chat stays off.";
+pub const CONSENT_SCHEMA_UNVERIFIED: &str = "unverified";
+/// The consent text, byte for byte.
+pub const CONSENT_BODY: &str = CONSENT_TEXT;
 pub const INCOMPATIBLE: &str = "This engine uses a connection protocol this version of RF Code does not support. \
                                 Connection features are off.";
 pub const NO_FOLDER: &str = "Open a folder to connect a provider";
@@ -234,7 +294,7 @@ pub fn code_text(code: Option<&str>) -> String {
         "codex_auth_method_unsupported" => "the Codex CLI is signed in without ChatGPT",
         "codex_login_interaction_required" => "the Codex CLI needs you to sign in there",
         "codex_unavailable" => "the Codex CLI could not be checked",
-        "codex_auth_expired" => "the Codex CLI sign-in expired",
+        "codex_auth_expired" => "Codex is not signed in for this environment",
         "codex_usage_limit" => "the ChatGPT usage limit is reached",
         "codex_consent_required" => "chat with the Codex CLI needs your consent",
         "codex_policy_overridden" => "the Codex CLI settings override RF Code's policy",
@@ -255,6 +315,7 @@ pub fn code_guidance(code: &str) -> Option<&'static str> {
     match code {
         "codex_not_found" => Some(CODEX_INSTALL),
         "codex_login_interaction_required" | "codex_signin_required" => Some(CODEX_LOGIN_IN_TERMINAL),
+        "codex_auth_expired" => Some("Run codex login in Terminal."),
         "codex_auth_method_unsupported" => Some(CODEX_MANAGE),
         _ => None,
     }
@@ -268,6 +329,7 @@ fn action_text(action: ConnectionAction) -> &'static str {
         ConnectionAction::SignIn(_) => "Signing in to Claude Code failed",
         ConnectionAction::Connect(_) => "Connecting failed",
         ConnectionAction::Disconnect(_) => "Disconnecting failed",
+        ConnectionAction::Consent => "Saving the Codex chat consent failed",
     }
 }
 
@@ -374,6 +436,7 @@ mod tests {
             kinds: vec![],
             codex: CodexAuth::Unchecked,
             outcome: None,
+            consent: CodexConsent::Unknown,
         }
     }
 
@@ -434,7 +497,7 @@ mod tests {
         let notes = i.notes(Provider::Codex);
         assert!(notes.contains(&"Manage this sign-in in the installed Codex CLI."));
         assert!(notes.contains(
-            &"This Codex CLI version is not supported for chat yet. Sign-in checks still work. Update RF Code when \
+            &"This Codex CLI version is not supported for chat yet. Connection checks still work. Update RF Code when \
               support is available."
         ));
         for note in notes {
@@ -453,16 +516,20 @@ mod tests {
         assert!(!i.can_disconnect(Provider::Codex), "a check is not an RF connection");
         i.codex = CodexAuth::SignedOut;
         assert_eq!(i.status_text(Provider::Codex), "Not signed in to the Codex CLI");
-        // Even a (C1-impossible) ready Codex status never says Connected: chat needs C2.
+        // A ready Codex status says Connected only with pass-through and the v6 consent (C2).
         i.active = Some(status(Some("codex_app_server"), ConnectionState::Ready));
-        for (can_chat, policy) in [(true, ExecutionPolicy::UserCodex), (true, ExecutionPolicy::TextOnly)] {
+        for (can_chat, policy, text) in [
+            (true, ExecutionPolicy::CodexPassthrough, "Connected. Codex chat needs your consent below"),
+            (true, ExecutionPolicy::TextOnly, "Connected, but this build cannot send messages with it"),
+            (false, ExecutionPolicy::CodexPassthrough, "Connected, but this build cannot send messages with it"),
+        ] {
             i.capabilities = Capabilities::Known(vec![KindCapability {
                 kind: "codex_app_server".into(),
                 can_login: true,
                 can_chat,
                 policy,
             }]);
-            assert_eq!(i.status_text(Provider::Codex), "Connected, but this build cannot send messages with it");
+            assert_eq!(i.status_text(Provider::Codex), text, "{policy:?}");
         }
         assert!(i.can_disconnect(Provider::Codex), "Disconnect only ends RF's connection");
         i.active = Some(status(Some("codex_app_server"), ConnectionState::None));
@@ -613,6 +680,79 @@ mod tests {
         assert_eq!(i.outcome_line().unwrap(), "Checked the Codex CLI sign-in.");
         i.outcome = None;
         assert_eq!(i.outcome_line(), None);
+    }
+
+    fn passthrough() -> ConnectionInfo {
+        let mut i = info();
+        i.capabilities = Capabilities::Known(vec![KindCapability {
+            kind: "codex_app_server".into(),
+            can_login: true,
+            can_chat: true,
+            policy: ExecutionPolicy::CodexPassthrough,
+        }]);
+        i
+    }
+
+    fn current() -> ConsentTuple {
+        ConsentTuple {
+            consent_version: rf_code_state::CONSENT_VERSION.into(),
+            consent_sha256: rf_code_state::CONSENT_SHA256.into(),
+            exact_cli_version: rf_code_state::EXACT_CLI_VERSION.into(),
+            schema_sha256: "0".repeat(64),
+            contract_sha256: rf_code_state::CONTRACT_SHA256.into(),
+        }
+    }
+
+    #[test]
+    fn c2_consent_panel_shows_only_for_passthrough_and_defaults_to_off() {
+        assert!(!info().consent_shown(), "no pass-through: no consent");
+        let mut i = passthrough();
+        assert!(i.consent_shown());
+        assert!(!i.can_consent() && !i.can_withdraw(), "nothing to accept before the engine answers");
+        i.consent = CodexConsent::Required(current());
+        assert_eq!(i.consent_status(), CONSENT_OFF);
+        assert!(i.can_consent() && !i.can_withdraw());
+        assert_eq!(i.consent_tuple(), Some(&current()));
+        i.consent = CodexConsent::Accepted(current());
+        assert_eq!(i.consent_status(), CONSENT_ON);
+        assert!(!i.can_consent() && i.can_withdraw());
+        i.can_change = false;
+        assert!(!i.can_withdraw());
+        i.consent = CodexConsent::Incompatible;
+        assert_eq!(i.consent_status(), CONSENT_OTHER);
+        assert_eq!(i.consent_tuple(), None, "an old tuple's text is never shown as current");
+        i.capabilities = Capabilities::Incompatible;
+        assert!(!i.consent_shown());
+    }
+
+    #[test]
+    fn c2_consent_text_is_the_pinned_bytes() {
+        assert_eq!(
+            CONSENT_BODY.as_bytes(),
+            include_bytes!("../../rf-code-state/src/consent-codex-user-settings-passthrough-v6.txt")
+        );
+    }
+
+    #[test]
+    fn c2_chat_unsupported_and_auth_expired_texts() {
+        assert_eq!(
+            CODEX_CHAT_UNSUPPORTED,
+            "This Codex CLI version is not supported for chat yet. Connection checks still work. Update RF Code when \
+             support is available."
+        );
+        let mut i = passthrough();
+        i.active = Some(status(Some("codex_app_server"), ConnectionState::Error));
+        i.active.as_mut().unwrap().code = Some("codex_auth_expired".into());
+        assert_eq!(
+            i.status_text(Provider::Codex),
+            "Codex is not signed in for this environment. Run codex login in Terminal."
+        );
+        assert!(!i.can_sign_in(Provider::Codex), "never an automatic or RF sign-in");
+        let text = outcome_text(&ConnectionOutcome::Failed {
+            action: ConnectionAction::CheckCodex,
+            failure: ConnectionFailure::Code("codex_auth_expired".into()),
+        });
+        assert!(text.ends_with("Codex is not signed in for this environment. Run codex login in Terminal."), "{text}");
     }
 
     #[test]

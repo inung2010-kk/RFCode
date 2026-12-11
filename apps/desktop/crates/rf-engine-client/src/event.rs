@@ -310,6 +310,14 @@ pub fn input_bytes(input: &Input) -> usize {
             kinds.iter().map(|k| k.kind.len().saturating_add(32)).fold(0usize, usize::saturating_add)
         }
         EngineEvent::Reply { result: Err(ReplyError::Connection { data, .. }), .. } => opt(data),
+        EngineEvent::Codex(event) => crate::codex::event_bytes(event),
+        EngineEvent::Reply { result: Ok(ReplyBody::CodexConsent { tuple, .. }), .. } => {
+            tuple.consent_version.len()
+                + tuple.consent_sha256.len()
+                + tuple.exact_cli_version.len()
+                + tuple.schema_sha256.len()
+                + tuple.contract_sha256.len()
+        }
         _ => 0,
     }
 }

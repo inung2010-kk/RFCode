@@ -10,6 +10,7 @@ use rf_code_state::{
 };
 use serde_json::json;
 
+use crate::codex;
 use crate::connection::{self, ConnReply};
 use crate::error::ClientError;
 use crate::event::{Activity, EventQueue, EventReceiver, EventSink, SendResult, StopState};
@@ -224,6 +225,15 @@ impl EngineClient {
             }
             Command::CodexStatus { op, .. } => {
                 self.control(connection::CODEX_STATUS, json!({}), op, ConnReply::CodexStatus)
+            }
+            Command::CodexConsentGet { op, .. } => self.control(codex::CONSENT_GET, json!({}), op, ConnReply::Consent),
+            Command::CodexConsentSet { op, tuple, accepted, .. } => {
+                self.control(codex::CONSENT_SET, codex::consent_set_params(&tuple, accepted), op, ConnReply::Consent)
+            }
+            Command::RespondCodex { request_id, response, .. } => {
+                let line = codex::response_line(&request_id, &response)
+                    .map_err(|error| ClientError::Encode(error.to_string()))?;
+                self.enqueue_write(line)
             }
             Command::Disconnect { op, provider, .. } => {
                 self.control("_rf/disconnect", json!({"kind": provider.wire()}), op, ConnReply::Status)
@@ -510,6 +520,17 @@ fn spawn_parser(
                         {
                             return;
                         }
+                        if method == codex::NOTIFICATION {
+                            // A malformed envelope fails closed; bad Codex params are shown.
+                            let Some(event) = codex::notification(params.as_deref()) else {
+                                sink.stop(EngineStop::ProtocolViolation);
+                                lines.close();
+                                return;
+                            };
+                            if !deliver(&sink, &lines, EngineEvent::Codex(event)) {
+                                return;
+                            }
+                        }
                         if let Some(event) = connection_event(&method, params.as_deref()) {
                             // A malformed connection notification fails closed: the app must not
                             // guess a status or a login result.
@@ -529,6 +550,16 @@ fn spawn_parser(
                             params.unwrap_or_else(|| "{}".to_owned()),
                         );
                         if !deliver(&sink, &lines, EngineEvent::PermissionRequested(approval)) {
+                            return;
+                        }
+                    }
+                    Incoming::Request { id, method, params } if method == codex::SERVER_REQUEST => {
+                        let Some(event) = codex::server_request(id.to_request_id(), params.as_deref()) else {
+                            sink.stop(EngineStop::ProtocolViolation);
+                            lines.close();
+                            return;
+                        };
+                        if !deliver(&sink, &lines, EngineEvent::Codex(event)) {
                             return;
                         }
                     }

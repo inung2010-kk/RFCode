@@ -16,7 +16,9 @@ use rf_code_state::{ConnectTarget, Input, Provider};
 
 use crate::a11y::DisabledButton;
 use crate::app_view::{AppView, CloseWindow, Escape, NewLine, Quit, Submit};
-use crate::connection_view::{CODEX_NO_FOLDER, ConnectionInfo, NO_FOLDER, provider_name};
+use crate::connection_view::{
+    CODEX_NO_FOLDER, CONSENT_BODY, CONSENT_SCHEMA_UNVERIFIED, CONSENT_TITLE, ConnectionInfo, NO_FOLDER, provider_name,
+};
 use crate::icons::Icon;
 use crate::store::{self, Usage};
 use crate::theme;
@@ -44,6 +46,8 @@ pub struct SettingsView {
     translucent_focus: FocusHandle,
     delete_focus: FocusHandle,
     prompting: bool,
+    /// G4-C2: "Keep disabled" folded the consent text away (nothing is sent; chat stays off).
+    consent_folded: bool,
     /// Connection buttons by id, so each keeps its focus between redraws.
     buttons: HashMap<SharedString, FocusHandle>,
     _closed: Subscription,
@@ -70,6 +74,7 @@ impl SettingsView {
             translucent_focus,
             delete_focus: cx.focus_handle().tab_index(1).tab_stop(true),
             prompting: false,
+            consent_folded: false,
             buttons: HashMap::new(),
             _closed: closed,
         }
@@ -270,6 +275,9 @@ impl SettingsView {
         let claude = self.claude(info, window, cx);
         let codex = self.codex(info, window, cx);
         let mut body = body.child(claude).child(codex);
+        if info.consent_shown() {
+            body = body.child(self.consent(info, window, cx));
+        }
         if let Some(text) = info.outcome_line() {
             body = body.child(
                 theme::META
@@ -362,6 +370,62 @@ impl SettingsView {
             .child(provider_row(provider_name(p), &info.status_text(p)))
             .children(info.notes(p).into_iter().map(note))
             .child(buttons)
+    }
+
+    /// G4-C2 consent v6, apart from Check connection. The default is off: Keep disabled, closing
+    /// Settings or Escape sends nothing. Continue sends the exact tuple shown; Withdraw turns it
+    /// off again. The schema digest is not pinned by the design yet, so it is called unverified.
+    fn consent(&mut self, info: &ConnectionInfo, window: &Window, cx: &mut Context<Self>) -> Div {
+        let mut panel = div()
+            .flex()
+            .flex_col()
+            .gap(theme::SP2)
+            .pt(theme::SP3)
+            .child(provider_row(CONSENT_TITLE, info.consent_status()));
+        let Some(tuple) = info.consent_tuple().cloned() else { return panel };
+        let can_consent = info.can_consent();
+        if can_consent && self.consent_folded {
+            return panel.child(self.act("consent-review", "Review consent", true, window, cx, |this, _, cx| {
+                this.consent_folded = false;
+                cx.notify();
+            }));
+        }
+        panel = panel
+            .child(
+                theme::BODY
+                    .on(div().id("consent-text"))
+                    .role(Role::Document)
+                    .aria_label(CONSENT_BODY)
+                    .text_color(theme::text_primary())
+                    .whitespace_normal()
+                    .child(CONSENT_BODY),
+            )
+            .child(note(&format!("Consent version: {}", tuple.consent_version)))
+            .child(note(&format!("Consent SHA-256: {}", tuple.consent_sha256)))
+            .child(note(&format!("Codex CLI version: {}", tuple.exact_cli_version)))
+            .child(note(&format!("Connection contract SHA-256: {}", tuple.contract_sha256)))
+            .child(note(&format!("Schema SHA-256 ({CONSENT_SCHEMA_UNVERIFIED}): {}", tuple.schema_sha256)));
+        let mut buttons = div().flex().flex_wrap().gap(theme::SP2);
+        if can_consent {
+            buttons = buttons
+                .child(self.act("consent-keep-off", "Keep disabled", true, window, cx, |this, _, cx| {
+                    this.consent_folded = true;
+                    cx.notify();
+                }))
+                .child(self.act("consent-continue", "Continue", true, window, cx, |this, _, cx| {
+                    this.send(Input::CodexConsent(true), cx)
+                }));
+        } else if info.consent.accepted() {
+            buttons = buttons.child(self.act(
+                "consent-withdraw",
+                "Withdraw consent",
+                info.can_withdraw(),
+                window,
+                cx,
+                |this, _, cx| this.send(Input::CodexConsent(false), cx),
+            ));
+        }
+        panel.child(buttons)
     }
 
     fn about(&self) -> Div {

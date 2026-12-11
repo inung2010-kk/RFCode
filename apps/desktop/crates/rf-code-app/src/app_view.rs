@@ -11,6 +11,7 @@
 //! and [`conversation`] (message rows); every color and size comes from [`crate::theme`].
 
 mod chrome;
+mod codex_card;
 mod conversation;
 mod folder;
 mod folder_prompt;
@@ -32,6 +33,7 @@ use rf_code_state::{
 
 use crate::batch;
 use crate::bridge::{Bridge, SpawnReply};
+use crate::codex_view;
 use crate::composer_view::{ComposerInput, Edited};
 use crate::connection_view::{self, ConnectionInfo};
 use crate::keys::{self, ButtonKey, EscapeAction, ReturnAction};
@@ -222,6 +224,13 @@ pub struct AppView {
     /// The 1 s clock for the shown conversation's turn; dropped (cancelled) when it ends or another
     /// conversation is shown.
     ticker: Option<(u64, Task<()>)>,
+    /// G4-C2: when the app started; the reducer's clock (`Input::Tick`) counts from here.
+    epoch: Instant,
+    /// G4-C2: ticks the reducer once a second while a Codex turn runs (60 s answers, stall
+    /// watchdog). Dropped when none runs.
+    codex_clock: Option<Task<()>>,
+    /// G4-C2: one focus per Codex card choice, so each is a tab stop.
+    codex_focus: Vec<FocusHandle>,
     /// The code card (message, fence row start) that says "Copied", and the reset it waits for.
     copied: Option<(usize, usize)>,
     copy_epoch: u64,
@@ -379,6 +388,9 @@ impl AppView {
             clocks: HashMap::new(),
             worked: Vec::new(),
             ticker: None,
+            epoch: Instant::now(),
+            codex_clock: None,
+            codex_focus: (0..8).map(|i| cx.focus_handle().tab_index(1 + i).tab_stop(true)).collect(),
             copied: None,
             copy_epoch: 0,
             hidden_notice: None,
@@ -470,6 +482,10 @@ impl AppView {
     }
 
     fn apply_batch(&mut self, inputs: Vec<Input>, window: &mut Window, cx: &mut Context<Self>) {
+        // G4-C2: the clock first, so deadlines are judged at the time the batch is handled. A
+        // tick is not activity.
+        let tick = self.state.reduce(Input::Tick { mono_ms: self.mono_ms() });
+        self.run(tick, window, cx);
         for input in inputs {
             let commands = self.state.reduce(input);
             self.run(commands, window, cx);
@@ -741,6 +757,7 @@ impl AppView {
             self.list.set_follow_mode(gpui::FollowMode::Tail);
         }
         self.track_turns(cx);
+        self.track_codex_clock(window, cx);
 
         // A GPUI modal owns focus until it answers. Background engine updates must not move
         // focus to an approval or an input behind the folder-switch confirmation.
@@ -776,6 +793,37 @@ impl AppView {
             self.focus_content(window, cx);
         }
         cx.notify();
+    }
+
+    /// Milliseconds since the app started (monotonic).
+    fn mono_ms(&self) -> u64 {
+        u64::try_from(self.epoch.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
+
+    /// G4-C2: tick the reducer once a second while a Codex turn runs; nothing ticks otherwise.
+    fn track_codex_clock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let running = self.state.codex_running();
+        if !running {
+            self.codex_clock = None;
+            return;
+        }
+        if self.codex_clock.is_some() {
+            return;
+        }
+        let background = cx.background_executor().clone();
+        self.codex_clock = Some(cx.spawn_in(window, async move |this, cx| {
+            loop {
+                background.timer(WORKING_TICK).await;
+                let more = this.update_in(cx, |this, window, cx| {
+                    let tick = Input::Tick { mono_ms: this.mono_ms() };
+                    this.apply(tick, window, cx);
+                    this.state.codex_running()
+                });
+                if !matches!(more, Ok(true)) {
+                    return;
+                }
+            }
+        }));
     }
 
     /// Start and stop the turn clocks of every conversation, and tick the shown one's header once
@@ -1176,8 +1224,15 @@ impl AppView {
     }
 
     fn on_escape(&mut self, _: &Escape, window: &mut Window, cx: &mut Context<Self>) {
-        let pending = self.state.pending_approval().is_some();
+        // G4-C2: Escape on a Codex question declines it (never an allow).
+        let codex = self.state.codex_pending().map(|p| p.request.request_id.clone());
+        let pending = self.state.pending_approval().is_some() || codex.is_some();
         match keys::escape(self.key_ime(window, cx), pending, self.turn_stoppable()) {
+            EscapeAction::Deny if codex.is_some() => {
+                if let Some(request_id) = codex {
+                    self.apply(Input::DismissCodex { request_id }, window, cx);
+                }
+            }
             EscapeAction::Deny => self.resolve(Decision::Deny, window, cx),
             EscapeAction::Stop => self.stop(window, cx),
             EscapeAction::Ignore => {}
@@ -1247,6 +1302,8 @@ impl AppView {
             EnginePhase::Ready => match (self.state.turn(), connection) {
                 (Some(turn), _) if turn.cancelling => busy("Stopping…"),
                 (Some(turn), _) if turn.pending.is_some() => busy("Waiting for your approval"),
+                (Some(_), _) if self.state.codex_pending().is_some() => busy("Waiting for your answer"),
+                (Some(_), _) if self.state.codex_stalled() => plain("No activity from Codex".into(), Tone::Danger),
                 (Some(_), _) => busy("Responding…"),
                 (None, _) if self.state.send_block() == Some(rf_code_state::SendBlock::Checking) => {
                     plain("Checking folder…".into(), Tone::Busy)
@@ -1491,6 +1548,9 @@ fn notice_text(n: &Notice) -> String {
         }
         Notice::SessionFailed(e) => format!("This conversation could not start: {}.", reply_error_text(e)),
         Notice::Unreadable => "This conversation's file could not be read. It was left as it is.".into(),
+        Notice::Codex(note) => codex_view::note_text(note),
+        Notice::CodexRefused { kind, why } => codex_view::refused_text(kind, why),
+        Notice::CodexSubtaskWaiting => codex_view::SUBTASK_WAITING.into(),
     }
 }
 

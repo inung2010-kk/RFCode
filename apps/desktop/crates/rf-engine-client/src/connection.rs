@@ -291,7 +291,7 @@ fn capabilities(result: &str) -> Option<ReplyBody> {
             "disabled" => ExecutionPolicy::Disabled,
             "fixture" => ExecutionPolicy::Fixture,
             "text_only" => ExecutionPolicy::TextOnly,
-            "user_codex" => ExecutionPolicy::UserCodex,
+            "codex_passthrough" => ExecutionPolicy::CodexPassthrough,
             _ => return None,
         };
         if !is_code_token(&cap.kind) || kinds.iter().any(|k| k.kind == cap.kind) {
@@ -322,6 +322,8 @@ pub(crate) enum ConnReply {
     LoginAck,
     LoginCancelled,
     CodexStatus,
+    /// G4-C2 `_rf/codex/consent/get` and `/set`.
+    Consent,
 }
 
 /// A connection result, read strictly from its raw text. A malformed one is a general error for
@@ -336,6 +338,7 @@ pub(crate) fn reply(kind: ConnReply, result: &str) -> Result<ReplyBody, ReplyErr
             .map(|attempt| ReplyBody::LoginStarted { attempt }),
         ConnReply::LoginCancelled => strict::<WireEmpty>(result).map(|_| ReplyBody::LoginCancelled),
         ConnReply::CodexStatus => codex_status(result),
+        ConnReply::Consent => crate::codex::consent_reply(result),
     };
     body.ok_or(ReplyError::Remote { code: -32603, message: "invalid connection result".into() })
 }
@@ -469,11 +472,11 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
-        let caps = r#"{"version":2,"kinds":[{"kind":"claude_code","canLogin":true,"canChat":false,"executionPolicy":"disabled"},{"kind":"codex_app_server","canLogin":true,"canChat":false,"executionPolicy":"user_codex"}]}"#;
+        let caps = r#"{"version":2,"kinds":[{"kind":"claude_code","canLogin":true,"canChat":false,"executionPolicy":"disabled"},{"kind":"codex_app_server","canLogin":true,"canChat":false,"executionPolicy":"codex_passthrough"}]}"#;
         match reply(ConnReply::Capabilities, caps).unwrap() {
             ReplyBody::Capabilities(kinds) => {
                 assert!(kinds[0].can_login && !kinds[0].can_chat);
-                assert_eq!(kinds[1].policy, ExecutionPolicy::UserCodex);
+                assert_eq!(kinds[1].policy, ExecutionPolicy::CodexPassthrough);
             }
             other => panic!("{other:?}"),
         }

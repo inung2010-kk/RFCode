@@ -1,4 +1,5 @@
 use crate::approval::{ApprovalRequest, Decision};
+use crate::codex::{CodexEvent, ConsentTuple};
 use crate::connection::{AttemptId, ConnectTarget, ConnectionStatus, KindCapability, KindInfo, Provider};
 use crate::conversation::StoredMeta;
 use crate::folder::{Folder, WorkspaceError, WorkspaceInfo};
@@ -78,6 +79,26 @@ pub enum Input {
         request_id: RequestId,
         decision: Decision,
     },
+    /// G4-C2: the user chose `choice` (an index into the question's choices) on the Codex card.
+    ResolveCodex {
+        request_id: RequestId,
+        choice: usize,
+    },
+    /// G4-C2: the Codex card was closed without a choice (close button, Escape): declined.
+    DismissCodex {
+        request_id: RequestId,
+    },
+    /// G4-C2: "Open link" was clicked and the app opened the page of this URL question.
+    CodexUrlOpened {
+        request_id: RequestId,
+    },
+    /// G4-C2: Continue (`true`) or Withdraw (`false`) on the Codex consent screen.
+    CodexConsent(bool),
+    /// G4-C2: the app's monotonic clock (ms since the app started). Deadlines and the stall
+    /// watchdog run on it; it is not activity.
+    Tick {
+        mono_ms: u64,
+    },
     /// Any window close path (close button, Cmd+W, Quit). Refuses, cancels, shuts down; final.
     WindowClosing,
     /// Settings opened (G4-C): ask the engine for its connections and capabilities once. No
@@ -117,6 +138,8 @@ pub enum EngineEvent {
     /// r3 §3.1/§5.3-9: the engine sent a deprecated `_rf/chatgpt/*` notification. The one
     /// expected handling: connection features off for this engine (protocol incompatible).
     ConnectionIncompatible,
+    /// G4-C2: a Codex server request or notification the engine passed on.
+    Codex(CodexEvent),
     /// The connection ended (child exit, framing failure, full backlog, write error). No further
     /// writes are possible on this generation.
     Stopped(EngineStop),
@@ -160,6 +183,11 @@ pub enum ReplyBody {
     },
     /// `_rf/codex/login/cancel` or `_rf/claude/login/cancel` answered `{}`.
     LoginCancelled,
+    /// G4-C2: `_rf/codex/consent/get` or `/set`: the engine's tuple and whether it is accepted.
+    CodexConsent {
+        tuple: ConsentTuple,
+        accepted: bool,
+    },
 }
 
 /// One engine session as `_rf/session/list` reports it.

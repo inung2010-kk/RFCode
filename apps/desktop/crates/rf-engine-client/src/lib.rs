@@ -6,6 +6,7 @@
 //! here (ADR 0007 §3.3).
 
 mod client;
+mod codex;
 mod connection;
 mod error;
 mod event;
