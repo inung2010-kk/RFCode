@@ -476,6 +476,31 @@ describe("gestures and renderer lifetime", () => {
     expect(timeout).toHaveBeenCalledTimes(0); expect(interval).toHaveBeenCalledTimes(0);
     expect(frame).toHaveBeenCalledTimes(0);
   });
+  it("reduced motion independently stops an otherwise visible focused live renderer", () => {
+    const { container, rerender, unmount } = render(<ThinkingIndicator active visible reducedMotion />);
+    expect(container.querySelector('[data-motion="running"]')).toBeNull();
+    rerender(<ThinkingIndicator active visible reducedMotion={false} />);
+    expect(container.querySelector('[data-motion="running"]')).not.toBeNull();
+    rerender(<StreamingCaret active visible reducedMotion />);
+    expect(container.querySelector('[data-motion="running"]')).toBeNull();
+    unmount();
+  });
+  it("system reduced-motion changes use events and release their listener", () => {
+    let reduced = true;
+    const listeners = new Set<() => void>();
+    vi.stubGlobal("matchMedia", vi.fn(() => ({
+      get matches() { return reduced; },
+      addEventListener: (_event: string, callback: () => void) => { listeners.add(callback); },
+      removeEventListener: (_event: string, callback: () => void) => { listeners.delete(callback); },
+    })));
+    const { container, unmount } = render(<ThinkingIndicator active visible />);
+    expect(container.querySelector('[data-motion="running"]')).toBeNull();
+    reduced = false;
+    act(() => { listeners.forEach(callback => callback()); });
+    expect(container.querySelector('[data-motion="running"]')).not.toBeNull();
+    unmount();
+    expect(listeners.size).toBe(0);
+  });
   it("display primitives and empty screen use explicit labels and gestures only", () => {
     const jump = vi.fn(), open = vi.fn();
     const { container, rerender, getByRole } = render(<Message role="assistant"><MessageContent>Actual message</MessageContent><MessageAvatar label="Codex" /></Message>);
