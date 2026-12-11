@@ -56,7 +56,7 @@ impl<T: Transport> Driver<T> {
     /// The caller schedules next_deadline, with no idle status polling.
     pub fn step_with_clock(&mut self, mut clock: impl FnMut() -> u64, wait: Duration) -> Result<Vec<UiEvent>, Error> {
         let now = clock();
-        self.engine.tick(now)?;
+        self.advance(now)?;
         let mut ui = Vec::new();
         self.flush(now, &mut ui)?;
         if matches!(self.engine.phase(), Phase::Discarded | Phase::Failed) {
@@ -72,7 +72,7 @@ impl<T: Transport> Driver<T> {
         ));
         let frame = self.transport.receive(wait);
         let now = clock();
-        self.engine.tick(now)?;
+        self.advance(now)?;
         match frame {
             Ok(Some(Frame::Line(line))) => {
                 let generation = self.engine.generation();
@@ -104,6 +104,14 @@ impl<T: Transport> Driver<T> {
         }
         self.flush(now, &mut ui)?;
         Ok(ui)
+    }
+    // Automatic deadline failures have no user retry path. Preserve the fixed cause and
+    // drain bounded cleanup actions instead of returning before flush on every wake.
+    fn advance(&mut self, now: u64) -> Result<(), Error> {
+        if let Err(error) = self.engine.tick(now) {
+            self.engine.report_and_stop(error, now)?;
+        }
+        Ok(())
     }
     /// Convenience only for instantaneous unit-test steps. Live callers must supply a clock.
     #[cfg(test)]

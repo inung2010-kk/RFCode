@@ -305,6 +305,10 @@ impl OwnedProcess {
         signal_targets(sig, &targets)
     }
     #[cfg(test)]
+    pub(super) fn leader_exited(&mut self) -> Result<bool, Error> {
+        self.child.try_wait().map(|status| status.is_some()).map_err(|_| Error::Cleanup)
+    }
+    #[cfg(test)]
     pub(super) fn fake(command: Command) -> Result<Self, Error> {
         Self::launch(command)
     }

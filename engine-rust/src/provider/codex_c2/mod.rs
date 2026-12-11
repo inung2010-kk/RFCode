@@ -74,8 +74,7 @@ impl Error {
             Self::Limit => "codex_resource_limit",
             Self::Clock => "codex_clock_error",
             Self::Transport => "codex_transport_error",
-            Self::Cleanup => "codex_cleanup_incomplete",
-            Self::CleanupUnverified => "codex_cleanup_unverified",
+            Self::Cleanup | Self::CleanupUnverified => "codex_cleanup_incomplete",
             Self::Busy => "connection_busy",
         }
     }
@@ -1036,7 +1035,9 @@ impl Engine {
             .map(|(id, _)| id.clone())
             .collect();
         for id in ids {
-            self.reject(&id, CloseReason::Timeout, false)?;
+            if let Err(error) = self.reject(&id, CloseReason::Timeout, false) {
+                return self.fail(error);
+            }
         }
         match self.phase {
             Phase::Ready => {
@@ -1107,7 +1108,9 @@ impl Engine {
             .map(|(id, _)| id.clone())
             .collect();
         for id in ids {
-            self.reject(&id, CloseReason::Stopped, false)?;
+            if let Err(error) = self.reject(&id, CloseReason::Stopped, false) {
+                return self.fail(error);
+            }
         }
         self.phase = Phase::Interrupting;
         self.cleanup_deadline = now.saturating_add(INTERRUPT_MS);

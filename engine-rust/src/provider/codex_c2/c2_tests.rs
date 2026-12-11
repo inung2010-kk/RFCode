@@ -638,6 +638,7 @@ struct Fake {
     writes: Vec<Value>,
     steps: Vec<&'static str>,
     join_ok: bool,
+    kill_count: Option<std::rc::Rc<std::cell::Cell<usize>>>,
     join_unverified: bool,
     receive_error: Option<Error>,
     fail_send: bool,
@@ -668,6 +669,9 @@ impl driver::Transport for Fake {
     }
     fn kill(&mut self) -> Result<(), Error> {
         self.steps.push("KILL");
+        if let Some(count) = &self.kill_count {
+            count.set(count.get() + 1);
+        }
         Ok(())
     }
     fn join(&mut self, _: Duration) -> Result<(), Error> {
@@ -1196,40 +1200,59 @@ fn t20_driver_refreshes_monotonic_clock_after_wait_for_receipt_and_timeout() {
 // GUARD3 fix1 regressions. All payloads and processes are synthetic.
 #[test]
 fn fix1_m1_unobserved_detach_is_unverified_not_clean() {
-    let dir = std::env::temp_dir().join(format!("forge-fix1-detach-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let pidfile = dir.join("pid");
-    let code = format!("import subprocess,sys\nprint('READY',flush=True)\nsys.stdin.readline()\np=subprocess.Popen(['/bin/sleep','3'],start_new_session=True,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)\nopen({:?},'w').write(str(p.pid))\n", pidfile.to_str().unwrap());
+    // READY -> GO -> SPAWNED -> EXIT handshake deliberately keeps the leader alive
+    // until the fixture identity is checked. No elapsed sleep stands in for reparenting.
+    let code = "import os,subprocess,sys\nprint('READY',flush=True)\nsys.stdin.readline()\np=subprocess.Popen(['/bin/sleep','30'],start_new_session=True,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)\nprint('SPAWNED',p.pid,os.getpid(),flush=True)\nsys.stdin.readline()\n";
     let mut command = std::process::Command::new("/usr/bin/python3");
-    command.args(["-u", "-c", &code]).env_clear();
+    command.args(["-u", "-c", code]).env_clear();
     let mut p = process::OwnedProcess::fake(command).unwrap();
-    assert!(matches!(p.receive(Duration::from_secs(2)).unwrap(), Some(process::Frame::Line(_))));
+    assert!(matches!(p.receive(Duration::from_secs(5)).unwrap(), Some(process::Frame::Line(line)) if line == b"READY"));
     p.send(0, b"GO".to_vec()).unwrap();
-    for _ in 0..200 {
-        if pidfile.exists() {
-            break;
+    let limit = std::time::Instant::now() + Duration::from_secs(5);
+    let line = loop {
+        assert!(std::time::Instant::now() < limit, "SPAWNED handshake timed out");
+        if let Some(process::Frame::Line(line)) = p.receive(Duration::from_millis(20)).unwrap() {
+            break String::from_utf8(line).unwrap();
         }
+    };
+    let fields: Vec<_> = line.split_whitespace().collect();
+    assert_eq!(fields.len(), 3);
+    assert_eq!(fields[0], "SPAWNED");
+    let pid = fields[1].parse::<u32>().unwrap();
+    let leader = fields[2].parse::<u32>().unwrap();
+    assert!(pid > 1 && leader > 1 && pid != leader && pid != std::process::id());
+    struct OwnChild(u32);
+    impl Drop for OwnChild {
+        fn drop(&mut self) {
+            let _ = std::process::Command::new("/bin/kill")
+                .args(["-KILL", &self.0.to_string()])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+        }
+    }
+    let _own_child = OwnChild(pid);
+    assert!(!p.leader_exited().unwrap(), "leader must await EXIT handshake");
+    p.send(1, b"EXIT".to_vec()).unwrap();
+    let limit = std::time::Instant::now() + Duration::from_secs(5);
+    while !p.leader_exited().unwrap() {
+        assert!(std::time::Instant::now() < limit, "leader did not exit");
         std::thread::sleep(Duration::from_millis(5));
     }
-    let pid = std::fs::read_to_string(&pidfile).unwrap();
-    std::thread::sleep(Duration::from_millis(100));
+    let parent = std::process::Command::new("/bin/ps").args(["-o", "ppid=", "-p", &pid.to_string()]).output().unwrap();
+    assert!(parent.status.success());
+    let parent = String::from_utf8(parent.stdout).unwrap().trim().parse::<u32>().unwrap();
+    assert!(parent > 0 && parent != leader, "owned fixture child must have reparented");
     let _ = p.terminate();
     let _ = p.kill();
     let outcome = p.join(Duration::from_secs(2));
     let alive = std::process::Command::new("/bin/kill")
-        .args(["-0", pid.trim()])
+        .args(["-0", &pid.to_string()])
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .status()
         .unwrap()
         .success();
-    // Exact PID of this synthetic child only; bounded sleep also self-exits if an assertion panics.
-    let _ = std::process::Command::new("/bin/kill")
-        .args(["-KILL", pid.trim()])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status();
-    std::fs::remove_dir_all(dir).unwrap();
     assert!(alive);
     assert_eq!(outcome, Err(Error::CleanupUnverified));
     assert!(p.known_resources_reaped());
@@ -1247,7 +1270,7 @@ fn fix1_m1_driver_blocks_discard_after_unverified_join() {
     assert_eq!(d.engine.phase(), Phase::Failed);
     assert!(!d.engine.can_send());
     assert_eq!(d.engine.cleaned(true, true, 14_001), Err(Error::CleanupUnverified));
-    assert!(events.iter().any(|u| matches!(u, UiEvent::Error{code,..} if code=="codex_cleanup_unverified")));
+    assert!(events.iter().any(|u| matches!(u, UiEvent::Error{code,..} if code=="codex_cleanup_incomplete")));
     assert!(!events.iter().any(|u| matches!(u, UiEvent::Discarded { .. })));
 }
 fn fix1_input_request() -> Value {
@@ -1439,4 +1462,190 @@ fn fix1_m3_repeated_overflow_cannot_extend_cleanup_deadline() {
     assert_eq!(e.phase(), Phase::Joining);
     assert_eq!(e.cleanup_deadline, join_deadline);
     assert!(drain(&mut e).iter().any(|a| matches!(a, Action::Join)));
+}
+
+fn fix2_saturated_notifications() -> Engine {
+    let mut e = ready();
+    send(&mut e, req(json!("r".repeat(256)), COMMAND, params("root")), 0);
+    drain(&mut e);
+    let limit = QUEUE_SHARE_MAX - 65536 - 200;
+    while e.buffered_bytes() < limit {
+        let mut v = delta("root");
+        v["params"]["delta"] = json!("");
+        let overhead = serde_json::to_vec(&Action::Ui {
+            event: UiEvent::Activity {
+                origin: ActivityOrigin::Notification,
+                generation: 41,
+                method: "item/agentMessage/delta".into(),
+                params: v["params"].clone(),
+            },
+        })
+        .unwrap()
+        .len();
+        let left = limit - e.buffered_bytes();
+        assert!(left >= overhead);
+        v["params"]["delta"] = json!("x".repeat((left - overhead).min(600_000)));
+        let bytes = serde_json::to_vec(&v).unwrap();
+        assert!(bytes.len() <= LINE_MAX);
+        assert!(Document::Notifications.validate(&v));
+        e.receive(41, &bytes, 1).unwrap();
+    }
+    e
+}
+#[test]
+fn fix2_m1_automatic_deadline_and_stop_reservation_failure_aborts_bounded() {
+    for timeout in [true, false] {
+        let mut e = fix2_saturated_notifications();
+        let result = if timeout { e.tick(60_000) } else { e.stop(1) };
+        assert_eq!(result, Err(Error::Limit));
+        assert_eq!(e.phase(), Phase::Killing);
+        assert_eq!(e.pending_count(), 0);
+        assert!(!e.can_send());
+        assert!(e.buffered_bytes() <= QUEUE_SHARE_MAX);
+        assert!(e.ledger.values().all(|p| p.delivery == Delivery::Undelivered));
+        let actions = drain(&mut e);
+        assert!(actions.iter().any(|a| matches!(a, Action::Kill)));
+        assert!(wires(&actions).is_empty()); // no false terminal answer
+    }
+}
+#[test]
+fn fix2_m1_driver_drains_timeout_fault_and_eof_without_wedging() {
+    for frame in [None, Some(process::Frame::Eof), Some(process::Frame::Fault(Error::Transport))] {
+        let kills = std::rc::Rc::new(std::cell::Cell::new(0));
+        let mut fake = Fake { kill_count: Some(kills.clone()), ..Fake::default() };
+        fake.incoming.extend(frame);
+        let mut d = driver::Driver::new(fix2_saturated_notifications(), fake);
+        let ui = d.step(60_000, Duration::ZERO).unwrap();
+        assert!(ui.iter().any(|u| matches!(u, UiEvent::Error { code, .. } if code == "codex_resource_limit")));
+        assert_eq!(d.engine.phase(), Phase::Killing);
+        assert_eq!(d.engine.pending_count(), 0);
+        assert_eq!(d.engine.buffered_bytes(), 0);
+        assert!(kills.get() > 0);
+        let deadline = d.engine.next_deadline();
+        d.step(60_001, Duration::ZERO).unwrap();
+        assert_eq!(d.engine.next_deadline(), deadline);
+        d.step(62_000, Duration::ZERO).unwrap();
+        assert_eq!(d.engine.phase(), Phase::Joining);
+        d.step(64_000, Duration::ZERO).unwrap();
+        assert_eq!(d.engine.phase(), Phase::Failed);
+        assert!(d.engine.next_deadline().is_none());
+    }
+}
+#[test]
+fn fix2_m1_small_retry_at_original_deadline_remains_stale() {
+    let mut e = ready();
+    send(&mut e, req(json!(123), INPUT, fix1_input_request()), 0);
+    drain(&mut e);
+    assert_eq!(
+        e.answer(&key(json!(123)), 0, Some(json!({"q1":{"answers":["x".repeat(LINE_MAX)]}})), 59_999),
+        Err(Error::Limit)
+    );
+    assert_eq!(e.pending_count(), 1);
+    assert_eq!(e.answer(&key(json!(123)), 0, Some(json!({"q1":{"answers":["small"]}})), 60_000), Err(Error::Stale));
+    assert_eq!(wires(&drain(&mut e)), vec![json!({"id":123,"result":{"answers":{}}})]);
+}
+#[test]
+fn fix2_m2_internal_errors_stay_in_closed_wire_code_set() {
+    let allowed = [
+        "codex_protocol_incompatible",
+        "codex_request_unsupported",
+        "codex_invalid_choice",
+        "codex_resource_limit",
+        "codex_clock_error",
+        "codex_transport_error",
+        "codex_cleanup_incomplete",
+        "codex_stale",
+        "codex_version_unsupported",
+        "codex_consent_required",
+        "connection_busy",
+    ];
+    for error in [
+        Error::Disabled,
+        Error::VersionUnsupported,
+        Error::ConsentRequired,
+        Error::Stale,
+        Error::Protocol,
+        Error::Unsupported,
+        Error::InvalidChoice,
+        Error::Limit,
+        Error::Clock,
+        Error::Transport,
+        Error::Cleanup,
+        Error::CleanupUnverified,
+        Error::Busy,
+    ] {
+        assert!(allowed.contains(&error.code()));
+    }
+    assert_eq!(Error::CleanupUnverified.code(), Error::Cleanup.code());
+    fix1_m1_driver_blocks_discard_after_unverified_join();
+}
+#[test]
+fn fix2_consent_handler_durable_only_and_uncertain_blocks() {
+    use crate::io::HandlerError;
+    use std::os::unix::fs::PermissionsExt;
+    let path = std::env::temp_dir().join(format!("forge-fix2-consent-{}", std::process::id()));
+    std::fs::create_dir_all(&path).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let store = consent::ConsentStore::new(&path).unwrap();
+    let tuple = ConsentTuple::expected("synthetic");
+    let params = json!({"tuple":tuple,"accepted":true});
+    assert_eq!(store.handle_set(params.clone(), None, 0), Err(HandlerError::Connection("codex_version_unsupported")));
+    assert!(!path.join("codex-c2-consent.json").exists());
+    let mut invalid = params.clone();
+    invalid["extra"] = json!(true);
+    assert_eq!(
+        store.handle_set_synthetic(invalid, &tuple, None, 0),
+        Err(HandlerError::InvalidParamsCode("codex_protocol_incompatible"))
+    );
+    let other = ConsentTuple::expected("wrong");
+    assert_eq!(
+        store.handle_set_synthetic(params.clone(), &other, None, 0),
+        Err(HandlerError::Connection("codex_consent_required"))
+    );
+    assert_eq!(store.handle_set_synthetic(params.clone(), &tuple, None, 0), Ok(params.clone()));
+    assert!(store.accepted(&tuple));
+    store.inject_directory_sync_failure(true);
+    let mut e = ready();
+    assert!(e.can_send());
+    let error = store.handle_set_synthetic(params.clone(), &tuple, Some(&mut e), 0).unwrap_err();
+    assert_eq!(error.code(), -32004);
+    assert_eq!(error.data(), Some("codex_consent_required"));
+    assert!(!e.can_send());
+    assert!(!store.accepted(&tuple));
+    store.inject_directory_sync_failure(false);
+    assert!(!store.accepted(&tuple));
+    assert_eq!(store.handle_set_synthetic(params.clone(), &tuple, None, 0), Ok(params));
+    assert!(store.accepted(&tuple));
+    for uncertain in [false, true] {
+        let mut e = ready();
+        store.inject_directory_sync_failure(uncertain);
+        let params = json!({"tuple":tuple,"accepted":false});
+        let result = store.handle_set_synthetic(params.clone(), &tuple, Some(&mut e), 0);
+        assert_eq!(
+            result,
+            if uncertain { Err(HandlerError::Connection("codex_consent_required")) } else { Ok(params) }
+        );
+        assert!(!e.can_send());
+        assert!(!e.auth_valid);
+        assert!(!store.accepted(&tuple));
+    }
+    std::fs::remove_dir_all(path).unwrap();
+}
+#[test]
+fn fix2_consent_handler_prepublication_failure_also_blocks() {
+    use std::os::unix::fs::PermissionsExt;
+    let path = std::env::temp_dir().join(format!("forge-fix2-prepublish-{}", std::process::id()));
+    std::fs::create_dir_all(&path).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let store = consent::ConsentStore::new(&path).unwrap();
+    std::fs::remove_dir(&path).unwrap();
+    let tuple = ConsentTuple::expected("synthetic");
+    let mut e = ready();
+    assert!(e.can_send());
+    let error =
+        store.handle_set_synthetic(json!({"tuple":tuple,"accepted":true}), &tuple, Some(&mut e), 0).unwrap_err();
+    assert_eq!(error.code(), -32004);
+    assert_eq!(error.data(), Some("codex_consent_required"));
+    assert!(!e.can_send());
+    assert!(!store.accepted(&tuple));
 }

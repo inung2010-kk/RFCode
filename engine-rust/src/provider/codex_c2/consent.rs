@@ -1,6 +1,8 @@
 //! RF-owned consent storage only. The caller supplies RF's private state directory, never CODEX_HOME.
-use super::{wire::parse_strict_value, ConsentTuple, Error};
+use super::{supported_tuple, wire::parse_strict_value, ConsentTuple, Engine, Error};
+use crate::io::HandlerError;
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::{
     fs::{self, File, OpenOptions},
@@ -100,6 +102,47 @@ impl ConsentStore {
         }
         result
     }
+    /// Unregistered consent/set handler. The live dispatcher remains untouched and the
+    /// production path stays closed until supported_tuple() contains the canonical digest.
+    pub fn handle_set(&self, params: Value, active: Option<&mut Engine>, now: u64) -> Result<Value, HandlerError> {
+        self.handle_set_expected(params, supported_tuple().as_ref(), active, now)
+    }
+    fn handle_set_expected(
+        &self,
+        params: Value,
+        expected: Option<&ConsentTuple>,
+        mut active: Option<&mut Engine>,
+        now: u64,
+    ) -> Result<Value, HandlerError> {
+        let request: Record = serde_json::from_value(params)
+            .map_err(|_| HandlerError::InvalidParamsCode("codex_protocol_incompatible"))?;
+        let Some(expected) = expected else {
+            return Err(HandlerError::Connection("codex_version_unsupported"));
+        };
+        if request.tuple != *expected {
+            return Err(HandlerError::Connection("codex_consent_required"));
+        }
+        if !request.accepted {
+            block_active(active.as_deref_mut(), now);
+        }
+        match self.set(&request.tuple, request.accepted) {
+            Ok(CommitOutcome::Durable) => Ok(json!({"tuple":request.tuple,"accepted":request.accepted})),
+            Ok(CommitOutcome::PublishedUncertain) | Err(_) => {
+                block_active(active, now);
+                Err(HandlerError::Connection("codex_consent_required"))
+            }
+        }
+    }
+    #[cfg(test)]
+    pub(super) fn handle_set_synthetic(
+        &self,
+        params: Value,
+        expected: &ConsentTuple,
+        active: Option<&mut Engine>,
+        now: u64,
+    ) -> Result<Value, HandlerError> {
+        self.handle_set_expected(params, Some(expected), active, now)
+    }
     fn sync_directory(&self) -> Result<(), Error> {
         #[cfg(test)]
         if self.sync_failure.get() {
@@ -110,5 +153,16 @@ impl ConsentStore {
     #[cfg(test)]
     pub(super) fn inject_directory_sync_failure(&self, fail: bool) {
         self.sync_failure.set(fail);
+    }
+}
+
+// Block Send even when the clock/cleanup path itself fails. Revocation and uncertain
+// persistence cannot be promoted into a fresh admission by this connection generation.
+fn block_active(active: Option<&mut Engine>, now: u64) {
+    if let Some(engine) = active {
+        engine.auth_valid = false;
+        if let Err(error) = engine.stop(now) {
+            let _ = engine.report_and_stop(error, now);
+        }
     }
 }
