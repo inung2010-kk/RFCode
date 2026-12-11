@@ -3,6 +3,8 @@
 pub mod auth;
 pub mod cli;
 pub mod connection;
+#[cfg(feature = "test-provider")]
+pub mod connection_fixture;
 mod connection_url;
 pub mod io;
 pub mod jsonrpc;

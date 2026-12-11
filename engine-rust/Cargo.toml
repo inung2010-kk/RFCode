@@ -31,6 +31,11 @@ name = "rf-engine-g2-test"
 path = "src/bin/rf-engine-g2-test.rs"
 required-features = ["test-provider"]
 
+[[bin]]
+name = "rf-engine-c1-test"
+path = "src/bin/rf-engine-c1-test.rs"
+required-features = ["test-provider"]
+
 [dev-dependencies]
 rf-engine = { path = ".", features = ["test-support"] }
 
