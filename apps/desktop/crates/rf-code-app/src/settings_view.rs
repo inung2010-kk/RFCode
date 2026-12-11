@@ -555,11 +555,10 @@ fn provider_row(name: &str, state: &str) -> Div {
 
 fn button(id: impl Into<SharedString>, label: impl Into<SharedString>) -> Stateful<Div> {
     let (id, label): (SharedString, SharedString) = (id.into(), label.into());
-    theme::LABEL
+    let face = theme::LABEL
         .on(div().id(id.clone()))
         .role(Role::Button)
         .accessibility_id(id)
-        .aria_label(label.clone())
         .h(theme::CONTROL_H)
         .px(theme::SP3)
         .flex()
@@ -569,8 +568,13 @@ fn button(id: impl Into<SharedString>, label: impl Into<SharedString>) -> Statef
         .border_1()
         .border_color(theme::border_control())
         .text_color(theme::text_primary())
-        .cursor_pointer()
-        .child(label)
+        .cursor_pointer();
+    with_button_label(face, label)
+}
+
+/// A button needs both its spoken name and a painted text child. Keep them paired.
+fn with_button_label<B: StatefulInteractiveElement + ParentElement>(face: B, label: SharedString) -> B {
+    face.aria_label(label.clone()).child(label)
 }
 
 fn disabled(id: impl Into<SharedString>, label: impl Into<SharedString>) -> DisabledButton {
@@ -647,6 +651,34 @@ impl Focusable for SettingsView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn g4ab_delete_all_button_has_a_painted_label_as_well_as_an_accessible_name() {
+        // Record the actual children supplied to GPUI, without opening a native window or
+        // enabling GPUI test-support (which would add external dependencies).
+        struct Face {
+            visual: Div,
+            children: Vec<AnyElement>,
+        }
+        impl InteractiveElement for Face {
+            fn interactivity(&mut self) -> &mut gpui::Interactivity {
+                self.visual.interactivity()
+            }
+        }
+        impl StatefulInteractiveElement for Face {}
+        impl ParentElement for Face {
+            fn extend(&mut self, children: impl IntoIterator<Item = AnyElement>) {
+                self.children.extend(children);
+            }
+        }
+        let label = "Delete All Conversations\u{2026}";
+        let mut face = with_button_label(Face { visual: div(), children: vec![] }, label.into());
+        let mut node = gpui::accesskit::Node::new(Role::Button);
+        gpui::Element::write_a11y_info(&face.visual, &mut node);
+        assert_eq!(node.label(), Some(label));
+        assert_eq!(face.children.len(), 1, "aria_label alone does not paint button text");
+        assert_eq!(face.children[0].downcast_mut::<SharedString>().unwrap().as_ref(), label);
+    }
 
     #[test]
     fn g4a_size_text() {
