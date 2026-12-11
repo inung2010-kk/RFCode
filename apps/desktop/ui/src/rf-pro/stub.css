@@ -1,0 +1,5 @@
+/* RF-authored plain-message fallback. Static CSS preserves the supplied text. */
+.rf-message-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
