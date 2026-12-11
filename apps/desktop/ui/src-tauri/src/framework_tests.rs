@@ -153,3 +153,16 @@ fn unfetched_real_framework_bodies_cannot_recycle_credit_with_forged_seq() {
     assert!(!credit.required_snapshot(262144));
     assert_eq!(credit.state(), ChannelState::ReplaceRequired);
 }
+
+#[test]
+fn native_recovery_menu_names_match_the_approved_pixel_hint() {
+    let expected = "Choose Recover Display from the View menu. Your conversations are not affected.";
+    assert_eq!(
+        format!(
+            "Choose {} from the {} menu. Your conversations are not affected.",
+            super::RECOVERY_ITEM_TITLE,
+            super::RECOVERY_MENU_TITLE
+        ),
+        expected
+    );
+}

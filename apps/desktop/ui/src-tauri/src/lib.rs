@@ -15,6 +15,8 @@ use std::sync::Arc;
 use tauri::ipc::{JavaScriptChannelId, Request};
 use tauri::{Manager, State, Webview};
 pub const UI_COMMANDS: &[&str] = COMMANDS;
+const RECOVERY_MENU_TITLE: &str = "View";
+const RECOVERY_ITEM_TITLE: &str = "Recover Display";
 struct App {
     runtime: Arc<Runtime>,
     host: Arc<Host>,
@@ -164,11 +166,11 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
             window.show()?;
             let stop = tauri::menu::MenuItem::with_id(app, "rf-stop", "Stop", true, Some("CmdOrCtrl+."))?;
             let disconnect = tauri::menu::MenuItem::with_id(app, "rf-disconnect", "Disconnect", true, None::<&str>)?;
-            let recover = tauri::menu::MenuItem::with_id(app, "rf-recover", "Recover display", true, None::<&str>)?;
+            let recover = tauri::menu::MenuItem::with_id(app, "rf-recover", RECOVERY_ITEM_TITLE, true, None::<&str>)?;
             let quit = tauri::menu::MenuItem::with_id(app, "rf-quit", "Quit RF Code", true, Some("CmdOrCtrl+Q"))?;
-            let actions =
-                tauri::menu::Submenu::with_items(app, "RF Code", true, &[&stop, &disconnect, &recover, &quit])?;
-            app.set_menu(tauri::menu::Menu::with_items(app, &[&actions])?)?;
+            let actions = tauri::menu::Submenu::with_items(app, "RF Code", true, &[&stop, &disconnect, &quit])?;
+            let view = tauri::menu::Submenu::with_items(app, RECOVERY_MENU_TITLE, true, &[&recover])?;
+            app.set_menu(tauri::menu::Menu::with_items(app, &[&actions, &view])?)?;
             Ok(())
         })
         .on_menu_event(|app, event| {
