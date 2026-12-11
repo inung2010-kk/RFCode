@@ -199,6 +199,7 @@ fn command_ask() -> CodexAsk {
 
 fn request_of(key: CodexKey, ask: CodexAsk, choices: Vec<CodexChoice>, form: bool) -> CodexRequest {
     CodexRequest {
+        native_params: Default::default(),
         key,
         session_id: SESSION.into(),
         root_thread_id: Some(ROOT.into()),
@@ -499,7 +500,13 @@ fn opening_a_link_of_a_non_url_card_does_nothing() {
 #[test]
 fn a_form_accept_needs_its_content() {
     let mut state = running();
-    let field = CodexField { name: "name".into(), title: None, kind: "string".into(), required: true };
+    let field = CodexField {
+        name: "name".into(),
+        title: None,
+        kind: "string".into(),
+        required: true,
+        constraints: Default::default(),
+    };
     let ask = CodexAsk::Mcp(McpAsk {
         server: "docs".into(),
         message: "Fill in".into(),
@@ -536,6 +543,8 @@ fn user_input_submits_index_zero_with_answers_only() {
         header: "Pick".into(),
         question: "Which one?".into(),
         options: vec!["A".into(), "B".into()],
+        option_descriptions: vec![],
+        other: false,
         secret: false,
     };
     let mut request = request_of(int(1), CodexAsk::UserInput(vec![question]), vec![], true);

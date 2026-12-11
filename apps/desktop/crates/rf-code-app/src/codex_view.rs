@@ -239,6 +239,7 @@ mod tests {
     fn pending(thread: &str, ask: CodexAsk, choices: Vec<CodexChoice>, form: bool) -> CodexPending {
         CodexPending {
             request: CodexRequest {
+                native_params: Default::default(),
                 key: CodexKey { generation: 1, id: RequestId::Int(1) },
                 session_id: "s".into(),
                 root_thread_id: Some("r".into()),

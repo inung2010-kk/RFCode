@@ -194,6 +194,8 @@ pub struct CodexChoice {
 /// One Codex question the engine passed on.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CodexRequest {
+    /// Original request envelope, including unabridged params and choices, for native review only.
+    pub native_params: NativeText,
     pub key: CodexKey,
     /// The RF conversation the engine's generation belongs to.
     pub session_id: String,
@@ -293,6 +295,39 @@ pub struct CodexField {
     /// The schema `type` (`string`, `number`, `integer`, `boolean`).
     pub kind: String,
     pub required: bool,
+    /// Native-only constraints from the actual pinned requestedSchema, never a web DTO.
+    pub constraints: FieldConstraints,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FieldConstraints {
+    pub description: Option<String>,
+    pub format: Option<String>,
+    pub pattern: Option<String>,
+    pub minimum: Option<FiniteNumber>,
+    pub maximum: Option<FiniteNumber>,
+    pub min_length: Option<u64>,
+    pub max_length: Option<u64>,
+    pub min_items: Option<u64>,
+    pub max_items: Option<u64>,
+    /// Values and optional original titles, for single- or multi-select enum.
+    pub options: Vec<(String, Option<String>)>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct FiniteNumber(u64);
+impl FiniteNumber {
+    pub fn new(value: f64) -> Option<Self> {
+        value.is_finite().then_some(Self(value.to_bits()))
+    }
+    pub fn value(self) -> f64 {
+        f64::from_bits(self.0)
+    }
+}
+impl std::fmt::Debug for FiniteNumber {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("<number>")
+    }
 }
 
 /// One `requestUserInput` question.
@@ -302,8 +337,26 @@ pub struct CodexQuestion {
     pub header: String,
     pub question: String,
     pub options: Vec<String>,
+    pub option_descriptions: Vec<Option<String>>,
+    pub other: bool,
     /// The answer is a secret: never logged, never shown back.
     pub secret: bool,
+}
+
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct NativeText(String);
+impl NativeText {
+    pub fn new(text: String) -> Self {
+        Self(text)
+    }
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+impl std::fmt::Debug for NativeText {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("<protected>")
+    }
 }
 
 /// A value the user typed into an MCP form.
@@ -312,6 +365,9 @@ pub enum CodexValue {
     Text(String),
     Int(i64),
     Bool(bool),
+    Number(FiniteNumber),
+    Unsigned(u64),
+    Strings(Vec<String>),
 }
 
 /// The fields of a form answer. `Debug` shows names only: user input never reaches a log.
@@ -395,6 +451,15 @@ pub enum CodexItemKind {
     UserMessage,
     /// Shown as a note.
     Shown,
+    /// Actual provider interpretation only, never inferred from command text.
+    CommandReads(Vec<CommandRead>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommandRead {
+    pub command: String,
+    pub name: String,
+    pub path: Option<String>,
 }
 
 /// What one `_rf/codex/event` carried, for one C2 generation.

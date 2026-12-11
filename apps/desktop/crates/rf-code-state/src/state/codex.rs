@@ -96,6 +96,15 @@ fn held_bytes(kind: &CodexEventKind) -> usize {
         CodexEventKind::Item { thread_id, item } => {
             let text = match &item.kind {
                 CodexItemKind::AgentMessage(text) => text.len(),
+                CodexItemKind::CommandReads(reads) => reads
+                    .iter()
+                    .map(|r| {
+                        std::mem::size_of::<crate::CommandRead>()
+                            + r.command.len()
+                            + r.name.len()
+                            + r.path.as_ref().map_or(0, String::len)
+                    })
+                    .sum(),
                 _ => 0,
             };
             thread_id.len() + item.id.len() + item.title.len() + item.body.len() + text
@@ -659,7 +668,7 @@ impl AppState {
                     self.codex_note(id, note);
                 }
             }
-            CodexItemKind::Shown => {
+            CodexItemKind::Shown | CodexItemKind::CommandReads(_) => {
                 let note = CodexNote {
                     subtask,
                     item_id: Some(item.id),
@@ -690,5 +699,26 @@ impl AppState {
             return;
         }
         c.messages.push(Message::Notice(Notice::Codex(note)));
+    }
+}
+
+#[cfg(test)]
+mod g5_read_budget_tests {
+    use super::*;
+    #[test]
+    fn structured_read_payload_counts_toward_unbound_hold_ceiling() {
+        let item = crate::CodexItem {
+            id: "i".into(),
+            kind: CodexItemKind::CommandReads(vec![crate::CommandRead {
+                command: "x".repeat(HELD_BYTES),
+                name: "n".into(),
+                path: Some("/synthetic".into()),
+            }]),
+            title: "t".into(),
+            body: String::new(),
+            error: false,
+        };
+        let kind = CodexEventKind::Item { thread_id: "t".into(), item };
+        assert!(held_bytes(&kind) > HELD_BYTES);
     }
 }

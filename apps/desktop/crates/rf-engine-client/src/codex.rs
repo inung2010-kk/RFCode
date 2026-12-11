@@ -304,6 +304,7 @@ fn request_event(value: &Value) -> Option<CodexEvent> {
     let p = params.as_object();
     let text = |key: &str| p.and_then(|p| p.get(key)).and_then(Value::as_str).map(str::to_owned);
     let request = CodexRequest {
+        native_params: rf_code_state::NativeText::new(serde_json::to_string(value).ok()?),
         key,
         session_id,
         root_thread_id,
@@ -442,7 +443,7 @@ fn mcp_ask(params: &Value, form: bool) -> Option<McpAsk> {
         return None;
     }
     let server = req_str(map, "serverName")?;
-    let message = clip(&req_str(map, "message")?);
+    let message = req_str(map, "message")?;
     let mode = match (req_str(map, "mode")?.as_str(), form) {
         ("url", false) => {
             let url = req_str(map, "url").filter(|u| !u.chars().any(char::is_control))?;
@@ -473,9 +474,61 @@ fn form_fields(schema: &Value) -> Option<Vec<CodexField>> {
                 title: opt_str(field, "title").ok()?,
                 kind: req_str(field, "type")?,
                 required: required.contains(name),
+                constraints: field_constraints(field)?,
             })
         })
         .collect()
+}
+
+fn field_constraints(field: &Map<String, Value>) -> Option<rf_code_state::FieldConstraints> {
+    use rf_code_state::{FieldConstraints, FiniteNumber};
+    let number = |name: &str| -> Option<Option<FiniteNumber>> {
+        match field.get(name) {
+            None | Some(Value::Null) => Some(None),
+            Some(v) => Some(Some(FiniteNumber::new(v.as_f64()?)?)),
+        }
+    };
+    let count = |name: &str| -> Option<Option<u64>> {
+        match field.get(name) {
+            None | Some(Value::Null) => Some(None),
+            Some(v) => Some(Some(v.as_u64()?)),
+        }
+    };
+    let option_source = if field.get("type")?.as_str()? == "array" { obj(field.get("items")?)? } else { field };
+    let mut options = Vec::new();
+    if let Some(values) = option_source.get("enum") {
+        for (index, value) in values.as_array()?.iter().enumerate() {
+            let title = option_source
+                .get("enumNames")
+                .and_then(Value::as_array)
+                .and_then(|names| names.get(index))
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            options.push((value.as_str()?.to_owned(), title));
+        }
+    } else if let Some(values) = option_source.get("oneOf").or_else(|| option_source.get("anyOf")) {
+        for value in values.as_array()? {
+            options.push((
+                value.get("const")?.as_str()?.to_owned(),
+                value.get("title").and_then(Value::as_str).map(str::to_owned),
+            ));
+        }
+    }
+    if options.len() > 32 {
+        return None;
+    }
+    Some(FieldConstraints {
+        description: opt_str(field, "description").ok()?,
+        format: opt_str(field, "format").ok()?,
+        pattern: opt_str(field, "pattern").ok()?,
+        minimum: number("minimum")?,
+        maximum: number("maximum")?,
+        min_length: count("minLength")?,
+        max_length: count("maxLength")?,
+        min_items: count("minItems")?,
+        max_items: count("maxItems")?,
+        options,
+    })
 }
 
 /// `item/tool/requestUserInput {questions: [{id, header, question, isSecret?, options?}]}`.
@@ -506,8 +559,19 @@ fn user_input(params: &Value) -> Option<Vec<CodexQuestion>> {
             };
             Some(CodexQuestion {
                 id: req_str(q, "id")?,
-                header: clip(&req_str(q, "header")?),
-                question: clip(&req_str(q, "question")?),
+                header: req_str(q, "header")?,
+                question: req_str(q, "question")?,
+                option_descriptions: q
+                    .get("options")
+                    .and_then(Value::as_array)
+                    .map(|list| {
+                        list.iter().map(|v| v.get("description").and_then(Value::as_str).map(str::to_owned)).collect()
+                    })
+                    .unwrap_or_default(),
+                other: match q.get("isOther") {
+                    None | Some(Value::Null) => false,
+                    Some(v) => v.as_bool()?,
+                },
                 options,
                 secret,
             })
@@ -593,6 +657,9 @@ fn fields_value(fields: &CodexFields) -> Value {
                     CodexValue::Text(text) => json!(text),
                     CodexValue::Int(number) => json!(number),
                     CodexValue::Bool(flag) => json!(flag),
+                    CodexValue::Number(number) => json!(number.value()),
+                    CodexValue::Unsigned(number) => json!(number),
+                    CodexValue::Strings(values) => json!(values),
                 };
                 map.insert(name.clone(), value);
             }
@@ -708,7 +775,25 @@ fn item_of(value: &Value) -> Option<CodexItem> {
             if let Some(code) = exit {
                 body.push_str(&format!("\nExit code {code}"));
             }
-            shown(id, format!("Command ({word}): {command}"), body, failed || exit.is_some_and(|c| c != 0))
+            let mut item =
+                shown(id, format!("Command ({word}): {command}"), body, failed || exit.is_some_and(|c| c != 0));
+            if let Some(Value::Array(actions)) = map.get("commandActions") {
+                let mut reads = Vec::new();
+                for action in actions {
+                    if action.get("type").and_then(Value::as_str) == Some("read") {
+                        let action = obj(action)?;
+                        reads.push(rf_code_state::CommandRead {
+                            command: req_str(action, "command")?,
+                            name: req_str(action, "name")?,
+                            path: opt_str(action, "path").ok()?,
+                        });
+                    }
+                }
+                if !reads.is_empty() {
+                    item.kind = CodexItemKind::CommandReads(reads);
+                }
+            }
+            item
         }
         "fileChange" => {
             let (word, failed) = status_word(&req_str(map, "status")?);
@@ -831,6 +916,12 @@ pub(crate) fn event_bytes(event: &CodexEvent) -> usize {
     let item = |item: &CodexItem| {
         let text = match &item.kind {
             CodexItemKind::AgentMessage(text) => text.len(),
+            CodexItemKind::CommandReads(reads) => reads
+                .iter()
+                .map(|r| {
+                    std::mem::size_of::<rf_code_state::CommandRead>() + r.command.len() + r.name.len() + opt(&r.path)
+                })
+                .sum(),
             _ => 0,
         };
         item.id.len() + item.title.len() + item.body.len() + text
@@ -838,6 +929,7 @@ pub(crate) fn event_bytes(event: &CodexEvent) -> usize {
     match &event.kind {
         CodexEventKind::Request(request) => {
             std::mem::size_of::<CodexRequest>()
+                + request.native_params.as_str().len()
                 + id(&request.key)
                 + request.session_id.len()
                 + opt(&request.root_thread_id)
@@ -880,15 +972,30 @@ fn ask_bytes(ask: &CodexAsk) -> usize {
                 + match &m.mode {
                     McpMode::Url { url, host } => url.len() + host.len(),
                     McpMode::Approval => 0,
-                    McpMode::Form { fields } => {
-                        fields.iter().map(|f| f.name.len() + opt(&f.title) + f.kind.len() + 64).sum()
-                    }
+                    McpMode::Form { fields } => fields
+                        .iter()
+                        .map(|f| {
+                            let c = &f.constraints;
+                            f.name.len()
+                                + opt(&f.title)
+                                + f.kind.len()
+                                + std::mem::size_of::<rf_code_state::CodexField>()
+                                + opt(&c.description)
+                                + opt(&c.format)
+                                + opt(&c.pattern)
+                                + c.options.iter().map(|(v, t)| v.len() + opt(t) + 64).sum::<usize>()
+                        })
+                        .sum(),
                 }
         }
         CodexAsk::UserInput(questions) => questions
             .iter()
             .map(|q| {
-                q.id.len() + q.header.len() + q.question.len() + q.options.iter().map(|o| o.len() + 24).sum::<usize>()
+                q.id.len()
+                    + q.header.len()
+                    + q.question.len()
+                    + q.options.iter().map(|o| o.len() + 24).sum::<usize>()
+                    + q.option_descriptions.iter().map(|d| opt(d) + 24).sum::<usize>()
             })
             .sum(),
         CodexAsk::Unsupported(what) => what.len(),
@@ -1306,5 +1413,74 @@ mod tests {
             contract_sha256: "c".into(),
         };
         assert_eq!(consent_set_params(&tuple, true).to_string(), good.replace("false", "true"));
+    }
+}
+
+#[cfg(test)]
+mod g5_native_data_tests {
+    use super::*;
+    #[test]
+    fn schema_constraints_and_read_structure_are_preserved() {
+        let fields=form_fields(&json!({"type":"object","required":["n"],"properties":{"n":{"type":"number","minimum":1.5,"maximum":9.5},"s":{"type":"string","minLength":1,"maxLength":9,"pattern":"^[a-z]+$","enum":["a","b"]},"a":{"type":"array","minItems":1,"maxItems":2,"items":{"type":"string","enum":["a","b"],"enumNames":["A","B"]}}}})).unwrap();
+        let n = fields.iter().find(|f| f.name == "n").unwrap();
+        assert!(n.required);
+        assert_eq!(n.constraints.minimum.unwrap().value(), 1.5);
+        assert_eq!(n.constraints.maximum.unwrap().value(), 9.5);
+        let s = fields.iter().find(|f| f.name == "s").unwrap();
+        assert_eq!(s.constraints.pattern.as_deref(), Some("^[a-z]+$"));
+        assert_eq!(s.constraints.min_length, Some(1));
+        assert_eq!(s.constraints.max_length, Some(9));
+        assert_eq!(s.constraints.options.len(), 2);
+        let a = fields.iter().find(|f| f.name == "a").unwrap();
+        assert_eq!(a.constraints.min_items, Some(1));
+        assert_eq!(a.constraints.max_items, Some(2));
+        assert_eq!(a.constraints.options[0].1.as_deref(), Some("A"));
+        let item=item_of(&json!({"type":"commandExecution","id":"i","status":"completed","command":"read","aggregatedOutput":"","exitCode":0,"commandActions":[{"type":"read","command":"cat x","name":"x","path":"/Users/synthetic/x"}]})).unwrap();
+        let CodexItemKind::CommandReads(reads) = item.kind else { panic!("read structure missing") };
+        assert_eq!(reads[0].command, "cat x");
+        assert_eq!(reads[0].name, "x");
+        assert_eq!(reads[0].path.as_deref(), Some("/Users/synthetic/x"));
+    }
+    #[test]
+    fn numeric_and_enum_array_fields_keep_wire_types() {
+        use rf_code_state::{CodexValue, FiniteNumber};
+        let fields = CodexFields::Content(vec![
+            ("n".into(), CodexValue::Number(FiniteNumber::new(1.5).unwrap())),
+            ("a".into(), CodexValue::Strings(vec!["a".into()])),
+            ("u".into(), CodexValue::Unsigned(u64::MAX)),
+        ]);
+        assert_eq!(fields_value(&fields), json!({"n":1.5,"a":["a"],"u":u64::MAX}));
+    }
+    #[test]
+    fn retained_native_data_are_charged_to_the_event_budget() {
+        let raw = json!({"type":"request","sessionId":"s","rootThreadId":null,
+            "key":{"generation":1,"id":1},"method":"item/commandExecution/requestApproval",
+            "params":{"threadId":"t","command":"echo safe"},"knownThread":true,
+            "choices":[{"label":"x".repeat(9000),"response":{"decision":"accept"}}],
+            "form":false,"boundItem":null,"deadlineMs":60000});
+        let mut event = request_event(&raw).unwrap();
+        let before = event_bytes(&event);
+        let CodexEventKind::Request(r) = &mut event.kind else { panic!() };
+        assert!(r.native_params.as_str().contains(&"x".repeat(9000)));
+        let original = r.native_params.as_str().len();
+        r.native_params = Default::default();
+        assert_eq!(before - event_bytes(&event), original);
+        let fields = form_fields(
+            &json!({"properties":{"a":{"type":"string","pattern":"p".repeat(5000),"enum":["a".repeat(6000)]}}}),
+        )
+        .unwrap();
+        assert!(
+            ask_bytes(&CodexAsk::Mcp(McpAsk {
+                server: "s".into(),
+                message: "m".into(),
+                mode: McpMode::Form { fields }
+            })) >= 11000
+        );
+        let item=item_of(&json!({"type":"commandExecution","id":"i","status":"completed","command":"cat a","aggregatedOutput":"","exitCode":0,"commandActions":[{"type":"read","command":"x".repeat(6000),"name":"n","path":"/synthetic"}]})).unwrap();
+        let mut event = CodexEvent { generation: 1, kind: CodexEventKind::Item { thread_id: "t".into(), item } };
+        let before = event_bytes(&event);
+        let CodexEventKind::Item { item, .. } = &mut event.kind else { panic!() };
+        item.kind = CodexItemKind::Shown;
+        assert!(before - event_bytes(&event) >= 6000);
     }
 }
