@@ -7,7 +7,7 @@ use gpui::{
     AnyElement, Context, Div, Focusable, KeyDownEvent, MouseButton, Role, SharedString, Stateful, Window, div, list,
     prelude::*, px, uniform_list,
 };
-use rf_code_state::{ConnectionBlock, Decision, EnginePhase};
+use rf_code_state::{AppState, ConnectionBlock, Decision, EnginePhase, SendBlock};
 
 use super::{AppView, Tone, failure_text, session_time};
 use crate::a11y::DisabledButton;
@@ -691,12 +691,24 @@ impl AppView {
         let face = circle()
             .bg(theme::bg_raised())
             .child(Icon::Send.element().size(theme::ICON).text_color(theme::text_secondary()));
-        // G4-C: the connection's reason is read with the disabled Send (`AXHelp`).
+        // G4-C: the reason is read with the disabled Send (`AXHelp`).
         let send = DisabledButton::new("send", "Send", face);
-        match self.state.connection_block() {
-            Some(block) if self.state.folder().is_some() => send.description(block.text()).into_any_element(),
-            _ => send.into_any_element(),
+        match send_help(&self.state) {
+            Some(text) => send.description(text).into_any_element(),
+            None => send.into_any_element(),
         }
+    }
+}
+
+/// Why Send is disabled, for `AXHelp`. A lost or rechecked folder comes before the connection
+/// (G4C1-L1): losing the folder also ends the connection, and "Connect a provider" would point
+/// at the wrong fix. No folder at all says nothing here; the first screen explains it.
+fn send_help(state: &AppState) -> Option<&'static str> {
+    match state.send_block() {
+        Some(SendBlock::FolderChanged) => Some("Folder changed"),
+        Some(SendBlock::Checking) => Some("Checking folder"),
+        _ if state.folder().is_some() => state.connection_block().map(|block| block.text()),
+        _ => None,
     }
 }
 
@@ -835,6 +847,67 @@ fn chip(id: &'static str, icon: Option<Icon>, text: &str, label: String) -> AnyE
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rf_code_state::{Command, EngineEvent, Folder, FolderIdentity, Input, OpId, ReplyBody, WorkspaceInfo};
+
+    fn folder(ino: &str) -> Folder {
+        Folder {
+            path: "/Users/example/Projects/App".into(),
+            identity: FolderIdentity {
+                dev: "1".into(),
+                ino: ino.into(),
+                birth_sec: "1700000000".into(),
+                birth_nsec: 0,
+            },
+        }
+    }
+
+    fn op(commands: &[Command], pick: impl Fn(&Command) -> Option<OpId>) -> OpId {
+        commands.iter().find_map(pick).expect("expected command")
+    }
+
+    fn reply(state: &mut AppState, op: OpId, body: ReplyBody) -> Vec<Command> {
+        let generation = state.generation();
+        state.reduce(Input::Engine { generation, event: EngineEvent::Reply { op, result: Ok(body) } })
+    }
+
+    /// Real reducer, synthetic replies: the engine answers open with `answered` as its folder.
+    fn opened(answered: Folder) -> AppState {
+        let mut state = AppState::new();
+        state.reduce(Input::OpenFolder { folder: folder("42"), now_ms: 0 });
+        let out = state.reduce(Input::SavesFlushed { ok: true });
+        let init = op(&out, |c| match c {
+            Command::Initialize { op, .. } => Some(*op),
+            _ => None,
+        });
+        let out = reply(&mut state, init, ReplyBody::Initialized);
+        let open = op(&out, |c| match c {
+            Command::OpenWorkspace { op, .. } => Some(*op),
+            _ => None,
+        });
+        reply(&mut state, open, ReplyBody::WorkspaceOpened(WorkspaceInfo { folder: answered, branch: None }));
+        state
+    }
+
+    #[test]
+    fn g4c1_l1_send_help_names_the_folder_before_the_connection() {
+        // The engine bound another folder: lost, and the connection status is gone with it.
+        let lost = opened(folder("43"));
+        assert_eq!(lost.send_block(), Some(SendBlock::FolderChanged));
+        assert_eq!(lost.connection_block(), Some(ConnectionBlock::NoProvider));
+        assert_eq!(send_help(&lost), Some("Folder changed"));
+
+        // The bound folder is being checked again.
+        let mut checking = opened(folder("42"));
+        // Bound, connection bootstrap still in flight: the connection's own reason.
+        let before = send_help(&checking);
+        assert!(before.is_some() && before != Some("Checking folder"), "{before:?}");
+        checking.reduce(Input::RefreshFolder);
+        assert_eq!(checking.send_block(), Some(SendBlock::Checking));
+        assert_eq!(send_help(&checking), Some("Checking folder"));
+
+        // No folder: nothing extra on Send.
+        assert_eq!(send_help(&AppState::new()), None);
+    }
 
     #[test]
     fn g4ab_hover_delete_controls_remain_visible_to_gpui_before_hover() {
