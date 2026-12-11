@@ -43,7 +43,10 @@ YAML_BLOCK_HEADER = re.compile(
     r"^(\s*)(?:-\s+)?(?:\"([^\"]+)\"|'([^']+)'|([A-Za-z0-9_.-]+))\s*:\s*([>|&*!].*)$"
 )
 EXPLICIT_IF = re.compile(r"^\s*(?:-\s+)?\?\s*if\b")
-EXPLICIT_KEY = re.compile(r"^\s*(?:-\s+)?\?(?:\s|$)")
+EXPLICIT_KEY = re.compile(r"^\s*(?:-\s+)*\?(?:\s|$)")
+YAML_QUOTED_KEY = re.compile(
+    r"^\s*(?:-\s+)*(\"(?:[^\"\\]|\\.)*\"|'(?:[^']|'')*')\s*:"
+)
 CI_DIR_NAMES = (".github", ".circleci", ".buildkite", ".husky", ".devcontainer", ".gitlab")
 
 
@@ -646,6 +649,29 @@ def _yaml_explicit_key(lines):
     return None
 
 
+def _yaml_quoted_key_problem(lines):
+    """Return (line, reason) for an escaped quoted key, else (None, None).
+
+    YAML double-quoted keys may contain escapes such as ``"sh\\x65ll"``, which
+    YAML parsers decode to ``shell``. The gate does not decode them; it fails
+    closed instead. Single-quoted keys with an escaped quote are treated the
+    same way.
+    """
+    content = _yaml_block_content(lines)
+    for index, raw in enumerate(lines):
+        if content[index]:
+            continue
+        match = YAML_QUOTED_KEY.match(raw)
+        if not match:
+            continue
+        token = match.group(1)
+        if token.startswith('"') and "\\" in token:
+            return index + 1, "double-quoted YAML key contains an escape"
+        if token.startswith("'") and "''" in token:
+            return index + 1, "single-quoted YAML key contains an escaped quote"
+    return None, None
+
+
 def _yaml_document_problem(text):
     lines = text.split("\n")
     content = _yaml_block_content(lines)
@@ -944,11 +970,11 @@ def _install_evidence(repo_root):
     def evidence_allowed_for(path, yaml_mode):
         parts = path.relative_to(root).parts
         if yaml_mode:
-            return any(part.casefold() == ".github" for part in parts) or path.name.casefold() in (
+            return any(part == ".github" for part in parts) or path.name in (
                 "action.yml",
                 "action.yaml",
             )
-        if any(part.casefold() == ".husky" for part in parts) or path in shebang_paths:
+        if any(part == ".husky" for part in parts) or path in shebang_paths:
             return True
         lower = path.name.casefold()
         if lower.endswith((".sh", ".bash", ".zsh", ".mk", ".ps1", ".fish")):
@@ -957,7 +983,7 @@ def _install_evidence(repo_root):
             return True
         if lower in ("justfile", ".justfile") or lower.startswith("taskfile."):
             return True
-        if lower == "package.json":
+        if path.name == "package.json":
             return True
         return lower in (
             ".bashrc",
@@ -1311,6 +1337,12 @@ def _install_evidence(repo_root):
                     _finding(path, root, explicit_line, "YAML explicit key is not allowed", text.split("\n")[explicit_line - 1])
                 )
                 continue
+            quoted_line, quoted_reason = _yaml_quoted_key_problem(text.split("\n"))
+            if quoted_line is not None:
+                forbidden.append(
+                    _finding(path, root, quoted_line, quoted_reason, text.split("\n")[quoted_line - 1])
+                )
+                continue
             duplicate_line, duplicate_key = _yaml_duplicate_key(text.split("\n"))
             if duplicate_line is not None:
                 forbidden.append(
@@ -1348,7 +1380,7 @@ def _install_evidence(repo_root):
                             )
                         )
                         continue
-                    scan_lines(path, command, script=str(key), yaml_mode=False, evidence_allowed=True)
+                    scan_lines(path, command, script=str(key), yaml_mode=False, evidence_allowed=allowed)
             continue
         scan_lines(path, text, yaml_mode=yaml_mode, evidence_allowed=allowed)
     if forbidden:
@@ -2111,6 +2143,70 @@ def self_test():
                 "explicit YAML key fails structurally: " + label,
             )
 
+        # M-1 r13: quoted YAML keys with escapes are not decoded; they fail.
+        escaped_key_cases = (
+            (
+                "double-quoted shell hex escape",
+                "jobs:\n  b:\n    steps:\n      - run: npm ci --ignore-scripts\n        \"sh\\x65ll\": sh -c 'npm install' {0}\n",
+            ),
+            (
+                "double-quoted shell unicode escape",
+                "jobs:\n  b:\n    steps:\n      - run: npm ci --ignore-scripts\n        \"sh\\u0065ll\": sh {0}\n",
+            ),
+            (
+                "double-quoted if hex escape",
+                "jobs:\n  b:\n    steps:\n      - run: npm ci --ignore-scripts\n        \"i\\x66\": false\n",
+            ),
+            (
+                "job double-quoted if escape",
+                "jobs:\n  b:\n    \"i\\x66\": false\n    runs-on: x\n    steps:\n      - run: npm ci --ignore-scripts\n",
+            ),
+            (
+                "workflow double-quoted defaults escape",
+                "\"def\\x61ults\":\n  run:\n    shell: sh {0}\njobs:\n  b:\n    steps:\n      - run: npm ci --ignore-scripts\n",
+            ),
+            (
+                "double-quoted run escape",
+                "jobs:\n  b:\n    steps:\n      - run: npm ci --ignore-scripts\n        \"\\x72un\": echo hi\n",
+            ),
+            (
+                "shell bash then escaped duplicate",
+                "jobs:\n  b:\n    steps:\n      - run: npm ci --ignore-scripts\n        shell: bash\n        \"sh\\x65ll\": sh {0}\n",
+            ),
+            (
+                "single-quoted escaped quote",
+                "jobs:\n  b:\n    steps:\n      - run: npm ci --ignore-scripts\n        'sh''ell': sh {0}\n",
+            ),
+        )
+        for label, content in escaped_key_cases:
+            found = evidence_fixture({".github/workflows/ci.yml": content})
+            expect(
+                found["status"] == "FAIL"
+                and not found["evidence"]
+                and any("quoted YAML key" in item["reason"] for item in found["forbidden"]),
+                "escaped quoted YAML key fails: " + label,
+            )
+        expect_evidence(
+            {
+                ".github/workflows/ci.yml": (
+                    "jobs:\n  b:\n    steps:\n      - run: npm ci --ignore-scripts\n"
+                    "        \"?\": x\n"
+                )
+            },
+            "PASS",
+            "a quoted ? key without an escape is not an explicit key",
+        )
+        expect_evidence(
+            {
+                ".github/workflows/ci.yml": (
+                    "jobs:\n  b:\n    steps:\n      - - ? shell\n          : sh\n"
+                    "      - run: npm ci --ignore-scripts\n"
+                )
+            },
+            "FAIL",
+            "nested sequence explicit key fails",
+        )
+
         # M-2: a compact step's own if: is not the job if, but a job-level
         # if: at the same indentation (without the list dash) still fails.
         expect_evidence(
@@ -2391,18 +2487,18 @@ def self_test():
             expect(found["status"] == "FAIL", "case-variant CI folder link fails: " + ci_name)
         expect_evidence(
             {".GitHub/workflows/ci.yml": inline},
-            "PASS",
-            "case-variant .GitHub YAML exact line is evidence",
+            "MISSING",
+            "case-variant .GitHub YAML is scanned but not evidence",
         )
         expect_evidence(
             {".HUSKY/pre-commit": "npm ci --ignore-scripts\n"},
-            "PASS",
-            "case-variant .HUSKY hook exact line is evidence",
+            "MISSING",
+            "case-variant .HUSKY hook is scanned but not evidence",
         )
         expect_evidence(
             {"Package.JSON": json.dumps({"scripts": {"ci": "npm ci --ignore-scripts"}})},
-            "PASS",
-            "package.json name comparison is case-insensitive",
+            "MISSING",
+            "case-variant package.json is scanned but not evidence",
         )
         expect_evidence(
             {"Package.JSON": json.dumps({"scripts": {"postinstall": "npm install"}})},

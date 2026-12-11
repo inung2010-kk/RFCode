@@ -63,8 +63,12 @@ general YAML parser. Install evidence is an exact-line allowlist:
 - An `if:` condition on the step or on its job is `FAIL`, even when the
   condition is expected to be true. An explicit YAML key (`? key`) anywhere in
   a workflow or action file is `FAIL`, regardless of the key name: `? if`,
-  `? shell`, `? defaults`, `? jobs`, `? run` and the compact `- ? shell` form
-  are all findings. In a compact `steps:` list, a `- if:` on a different step
+  `? shell`, `? defaults`, `? jobs`, `? run`, the compact `- ? shell` form and
+  nested `- - ? key` are all findings. A double-quoted key containing a
+  backslash escape (`"sh\x65ll"`, `"i\x66"`, `"def\x61ults"`) and a
+  single-quoted key containing an escaped quote (`'sh''ell'`) are also
+  `FAIL`; the gate does not decode YAML escapes. In a compact `steps:` list, a
+  `- if:` on a different step
   is that step's own condition, not the job `if:`; a job-level `if:` without
   the list dash still fails. A step `shell:` value other than exactly `bash`,
   a job `defaults.run.shell` value other than exactly `bash`, and a
@@ -145,16 +149,21 @@ every `package.json` outside generated directories; every `*.sh`, `*.bash`,
 `.lefthook*.yml`, `.lefthook*.yaml`, `.lefthook*.json` and `.lefthook*.toml`;
 and extensionless files whose first two bytes are `#!`. Generated directories
 (`.git`, `node_modules`, `target`, `dist`, `build`, `.venv`, `venv`) are not
-scanned. CI folder and file names are matched case-insensitively, so `.HUSKY`,
-`.Husky`, `.DevContainer` and `.GitHub` are scanned exactly like their lowercase
-forms. Symbolic links are not followed. A link fails when the link itself is a
-scanned path (for example a `.github`, `.husky` or `.devcontainer` folder name,
-even if its target is empty), when any component of a scanned path is a link,
-or when a candidate file is reachable through a linked folder. Unrelated links
-are ignored; a dangling link or a link loop that does not reach a candidate file
-is ignored. Only the `.github` YAML, `action.yml` or `action.yaml`, shell,
-Makefile/justfile and package.json forms above can provide positive evidence;
-other CI files are scan-only and cannot satisfy `--require-install-evidence`.
+scanned. CI folder and file names are matched case-insensitively for scanning,
+so `.HUSKY`, `.Husky`, `.DevContainer` and `.GitHub` are inspected exactly like
+their lowercase forms. Positive evidence requires the exact canonical name:
+`.github` (not `.GitHub`), `.husky` (not `.HUSKY`), `package.json` (not
+`Package.JSON`), and `action.yml`/`action.yaml` (not case variants). These case
+variants are still scanned and their npm lines still fail, but a correct line
+inside them is `MISSING`, not evidence. Symbolic links are not followed. A link
+fails when the link itself is a scanned path (for example a `.github`, `.husky`
+or `.devcontainer` folder name, even if its target is empty), when any
+component of a scanned path is a link, or when a candidate file is reachable
+through a linked folder. Unrelated links are ignored; a dangling link or a link
+loop that does not reach a candidate file is ignored. Only the `.github` YAML,
+`action.yml` or `action.yaml`, shell, Makefile/justfile and package.json forms
+above can provide positive evidence; other CI files are scan-only and cannot
+satisfy `--require-install-evidence`.
 
 Documented limits: extensionless files without a `#!` line, and `.sh` or
 package.json files under `build/` or `dist/`, are not scanned; package.json
@@ -180,13 +189,18 @@ silently treated as proof. A lifecycle allowlist outside this protected
 `tools/g5_cargo_lock_diff.py` compares before/after `apps/desktop/Cargo.lock`
 and combines the after side with a
 `cargo metadata --filter-platform aarch64-apple-darwin --locked --offline` JSON.
-Added/changed registry crates must have a checksum, license, a `registry+`
-resolve node whose registry source equals the package `source`, and a present
-`features` key whose elements are all strings. An empty `features` array is
-valid. A missing `features` key, a non-list `features` value, a list with a
-non-string element, a missing registry resolve node, or a registry source that
-does not match the node id is `FAIL`; the cases are reported separately. A
-registry package is never filled from a `path+` node. If the same name@version
+Added/changed registry crates must have a checksum, license, a `registry+` or
+`sparse+` resolve node whose registry source equals the package `source`, and a
+present `features` key whose elements are all strings. An empty `features`
+array is valid. A missing `features` key, a non-list `features` value, a list
+with a non-string element, a missing registry resolve node, or a registry source
+that does not match the node id is `FAIL`; the cases are reported separately. A
+registry package is never filled from a `path+` node. A `sparse+` source is
+treated as a registry and gets the same checksum, advisory, feature and source
+checks. A `path+` or missing source is a local package and needs a license but
+no checksum. Any other source (`git+`, `hg+` and so on) is `FAIL`
+(`unsupported non-registry source`) because it cannot be verified with the
+registry metadata rules. If the same name@version
 appears more than once among metadata packages or resolve nodes, the entry is
 `FAIL` (`duplicate name@version in metadata`). Advisory data is required for a
 non-empty diff; missing data is `INCOMPLETE`. The tool records the

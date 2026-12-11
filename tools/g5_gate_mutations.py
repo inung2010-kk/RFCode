@@ -747,22 +747,54 @@ MUTATIONS = [
         '''    lower = name''',
     ),
     (
-        ".github evidence casefold removed",
+        ".github evidence casefold restored",
         HERE / "g5_npm_lock_check.py",
-        '''            return any(part.casefold() == ".github" for part in parts) or path.name.casefold() in (''',
-        '''            return any(part == ".github" for part in parts) or path.name.casefold() in (''',
+        '''            return any(part == ".github" for part in parts) or path.name in (''',
+        '''            return any(part.casefold() == ".github" for part in parts) or path.name in (''',
     ),
     (
-        ".husky evidence casefold removed",
+        ".husky evidence casefold restored",
         HERE / "g5_npm_lock_check.py",
-        '''        if any(part.casefold() == ".husky" for part in parts) or path in shebang_paths:''',
         '''        if any(part == ".husky" for part in parts) or path in shebang_paths:''',
+        '''        if any(part.casefold() == ".husky" for part in parts) or path in shebang_paths:''',
+    ),
+    (
+        "package.json evidence casefold restored",
+        HERE / "g5_npm_lock_check.py",
+        '''        if path.name == "package.json":''',
+        '''        if path.name.casefold() == "package.json":''',
     ),
     (
         "cargo registry source match removed",
         HERE / "g5_cargo_lock_diff.py",
-        '''            if isinstance(source, str) and source.startswith("registry+") and source != node_source:''',
+        '''            if _is_registry_source(source) and source != node_source:''',
         '''            if False:''',
+    ),
+    (
+        "escaped quoted key check removed",
+        HERE / "g5_npm_lock_check.py",
+        '''            if quoted_line is not None:''',
+        '''            if False:''',
+    ),
+    (
+        "nested explicit key dashes narrowed",
+        HERE / "g5_npm_lock_check.py",
+        '''EXPLICIT_KEY = re.compile(r"^\s*(?:-\s+)*\?(?:\s|$)")''',
+        '''EXPLICIT_KEY = re.compile(r"^\s*(?:-\s+)?\?(?:\s|$)")''',
+    ),
+    (
+        "cargo unsupported source check removed",
+        HERE / "g5_cargo_lock_diff.py",
+        '''            if unsupported:
+                reasons.append("unsupported non-registry source")''',
+        '''            if False:
+                reasons.append("unsupported non-registry source")''',
+    ),
+    (
+        "cargo sparse registry not recognized",
+        HERE / "g5_cargo_lock_diff.py",
+        '''        if ident.startswith(("registry+", "sparse+")):''',
+        '''        if ident.startswith("registry+"):''',
     ),
 ]
 

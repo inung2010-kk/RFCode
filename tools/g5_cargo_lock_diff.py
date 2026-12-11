@@ -76,6 +76,10 @@ def _key(name, version):
     return name + "@" + version
 
 
+def _is_registry_source(source):
+    return isinstance(source, str) and source.startswith(("registry+", "sparse+"))
+
+
 def metadata_map(metadata):
     packages = {}
     duplicate_keys = set()
@@ -120,12 +124,12 @@ def metadata_map(metadata):
         node_keys.add(key)
         slot = packages.setdefault(key, new_slot())
         slot["resolve_present"] = True
-        if ident.startswith("registry+"):
+        if ident.startswith(("registry+", "sparse+")):
             slot["registry_resolve_present"] = True
             node_source = ident.rsplit("#", 1)[0]
             slot["node_source"] = node_source
             source = slot.get("source")
-            if isinstance(source, str) and source.startswith("registry+") and source != node_source:
+            if _is_registry_source(source) and source != node_source:
                 slot["source_mismatch"] = True
             raw_features = node.get("features")
             if isinstance(raw_features, list) and all(isinstance(value, str) for value in raw_features):
@@ -208,7 +212,11 @@ def run(before_path, after_path, metadata_path, advisory_path):
             key = _key(pkg["name"], pkg["version"])
             info = meta.get(key, {})
             reasons = []
-            registry = (pkg.get("source") or info.get("source") or "").startswith("registry+")
+            source = pkg.get("source") or info.get("source") or ""
+            registry = source.startswith(("registry+", "sparse+"))
+            unsupported = bool(source) and not registry and not source.startswith("path+")
+            if unsupported:
+                reasons.append("unsupported non-registry source")
             if registry:
                 if not pkg.get("checksum"):
                     reasons.append("checksum missing")
@@ -485,6 +493,46 @@ def self_test():
             rc == 1
             and any("registry source does not match resolve node" in item["reasons"] for item in result["entries"]),
             "registry source and resolve node source must match",
+        )
+
+        # L-3: sparse+ is a registry and gets the registry checks. A git+
+        # source is not a registry and fails closed because it cannot be
+        # verified with the registry metadata rules.
+        sparse_after = _lock(
+            after
+            + [{"name": "sp", "version": "3.0.0", "source": "sparse+https://reg.example/index", "checksum": "sss"}]
+        )
+        sparse_p = write("sparse.lock", sparse_after)
+        sparse_meta = _metadata(
+            [
+                {"name": "a", "version": "1.1.0", "license": "MIT", "source": "registry+x", "features": ["std"]},
+                {"name": "newcrate", "version": "2.0.0", "license": "Apache-2.0", "source": "registry+x", "features": []},
+                {"name": "local", "version": "0.1.0", "license": "MIT", "source": None, "features": []},
+                {"name": "sp", "version": "3.0.0", "license": "MIT", "source": "sparse+https://reg.example/index", "features": []},
+            ]
+        )
+        sparse_meta_p = write("meta-sparse.json", json.dumps(sparse_meta))
+        result, rc = run(before_p, sparse_p, sparse_meta_p, adv_p)
+        expect(rc == 0 and result["status"] == "PASS", "sparse registry source passes with registry checks")
+        git_after = _lock(
+            after
+            + [{"name": "gitdep", "version": "4.0.0", "source": "git+https://example.invalid/repo", "checksum": None}]
+        )
+        git_p = write("git.lock", git_after)
+        git_meta = _metadata(
+            [
+                {"name": "a", "version": "1.1.0", "license": "MIT", "source": "registry+x", "features": ["std"]},
+                {"name": "newcrate", "version": "2.0.0", "license": "Apache-2.0", "source": "registry+x", "features": []},
+                {"name": "local", "version": "0.1.0", "license": "MIT", "source": None, "features": []},
+                {"name": "gitdep", "version": "4.0.0", "license": "MIT", "source": "git+https://example.invalid/repo", "features": []},
+            ]
+        )
+        git_meta_p = write("meta-git.json", json.dumps(git_meta))
+        result, rc = run(before_p, git_p, git_meta_p, adv_p)
+        expect(
+            rc == 1
+            and any("unsupported non-registry source" in item["reasons"] for item in result["entries"]),
+            "git source fails closed",
         )
 
         cookie_before = write(
