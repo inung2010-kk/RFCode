@@ -927,6 +927,44 @@ fn bounded_runner_cleans_the_group_and_caps_output() {
     assert!(run_bounded_test(command, Duration::from_millis(150), 1024, &[]).is_err());
 }
 
+#[test]
+fn gate_wait_respects_deadline_and_never_spawns() {
+    let _guard = TEST_RUN_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let dir = temp("gate-deadline");
+    let marker = dir.join("marker");
+    let (tx, rx) = mpsc::channel();
+    let holder = std::thread::spawn(move || {
+        let _gate = COMMAND_GATE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        tx.send(()).expect("holder ready");
+        std::thread::sleep(Duration::from_millis(700));
+    });
+    rx.recv_timeout(Duration::from_secs(1)).expect("holder took the gate");
+
+    let start = Instant::now();
+    let mut command = Command::new("/usr/bin/touch");
+    command.arg(&marker);
+    let out = run_bounded(command, start + Duration::from_millis(100), 1024, &[]);
+    let elapsed = start.elapsed();
+    assert_eq!(out.err(), Some(Error::Unavailable));
+    assert!(!marker.exists(), "an expired waiter must not spawn a command");
+    assert!(elapsed < Duration::from_millis(400), "lock wait was not bounded: {elapsed:?}");
+
+    holder.join().expect("holder joined");
+    assert!(run_bounded(Command::new("/usr/bin/env"), Instant::now() + Duration::from_secs(2), 1024, &[]).is_ok());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn spawn_bounded_refuses_an_expired_deadline_before_spawn() {
+    let dir = temp("spawn-deadline");
+    let marker = dir.join("marker");
+    let mut command = Command::new("/usr/bin/touch");
+    command.arg(&marker);
+    assert_eq!(spawn_bounded(command, Instant::now() - Duration::from_millis(1)).err(), Some(Error::Unavailable));
+    assert!(!marker.exists(), "expired spawn must not run the command");
+    let _ = fs::remove_dir_all(&dir);
+}
+
 fn process_alive(pid: &str) -> bool {
     Command::new("/bin/kill")
         .args(["-0", "--", pid])

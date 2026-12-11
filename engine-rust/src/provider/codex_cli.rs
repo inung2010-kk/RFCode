@@ -1583,6 +1583,29 @@ fn cleanup_group(
     detached
 }
 
+fn lock_gate_until(deadline: Instant) -> Result<std::sync::MutexGuard<'static, CommandGate>, Error> {
+    loop {
+        if time_left(deadline).is_none() {
+            return Err(Error::Unavailable);
+        }
+        match COMMAND_GATE.try_lock() {
+            Ok(gate) => return Ok(gate),
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => return Ok(poisoned.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                let left = time_left(deadline).ok_or(Error::Unavailable)?;
+                std::thread::sleep(left.min(Duration::from_millis(5)));
+            }
+        }
+    }
+}
+
+fn spawn_bounded(mut command: Command, deadline: Instant) -> Result<std::process::Child, Error> {
+    if time_left(deadline).is_none() {
+        return Err(Error::Unavailable);
+    }
+    command.spawn().map_err(|_| Error::Unavailable)
+}
+
 fn run_bounded(
     mut command: Command,
     deadline: Instant,
@@ -1592,8 +1615,14 @@ fn run_bounded(
     if time_left(deadline).is_none() {
         return Err(Error::Unavailable);
     }
-    let mut gate = COMMAND_GATE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut gate = lock_gate_until(deadline)?;
+    if time_left(deadline).is_none() {
+        return Err(Error::Unavailable);
+    }
     if !gate.reap() {
+        return Err(Error::Unavailable);
+    }
+    if time_left(deadline).is_none() {
         return Err(Error::Unavailable);
     }
     let cwd = scratch_dir()?;
@@ -1608,7 +1637,7 @@ fn run_bounded(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = command.spawn().map_err(|_| Error::Unavailable)?;
+    let mut child = spawn_bounded(command, deadline)?;
     let stdout = child.stdout.take().ok_or(Error::Unavailable)?;
     let stderr = child.stderr.take().ok_or(Error::Unavailable)?;
     let (tx, rx) = mpsc::channel();
