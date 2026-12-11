@@ -47,10 +47,6 @@ EXPLICIT_KEY = re.compile(r"^\s*(?:-\s+)*\?(?:\s|$)")
 YAML_QUOTED_KEY = re.compile(
     r"^\s*(?:-\s+)*(\"(?:[^\"\\]|\\.)*\"|'(?:[^']|'')*')\s*:"
 )
-FLOW_STEP_START = re.compile(r"^\s*(?:-\s+)+([\[{])")
-FLOW_KEY_START = re.compile(
-    r"^\s*(?:-\s+)*(?:\"([^\"]+)\"|'([^']+)'|([A-Za-z0-9_.-]+))\s*:\s*([\[{])"
-)
 CI_DIR_NAMES = (".github", ".circleci", ".buildkite", ".husky", ".devcontainer", ".gitlab")
 
 
@@ -676,12 +672,26 @@ def _yaml_quoted_key_problem(lines):
     return None, None
 
 
-def _flow_depth_after(raw):
-    """Return the flow-collection nesting depth after a YAML line."""
-    depth = 0
+def _flow_value_start(raw):
+    """True when a YAML line's value starts with a flow collection token.
+
+    The line may start with one or more list markers. A flow value may start
+    after any mapping key spelling (quoted keys, spaced keys, keys with
+    punctuation) or on its own continuation line. Quoted colons are ignored.
+    Comment-only lines and quoted values are not flow starts.
+    """
+    text = raw.lstrip(" \t")
+    if text.startswith("#"):
+        return False
+    while text[:1] == "-" and (len(text) == 1 or text[1].isspace()):
+        text = text[1:].lstrip(" \t")
+        if not text or text.startswith("#"):
+            return False
+    if text.startswith(("{", "[")):
+        return True
     quote = None
     escape = False
-    for position, ch in enumerate(raw):
+    for index, ch in enumerate(text):
         if quote == '"':
             if escape:
                 escape = False
@@ -697,44 +707,74 @@ def _flow_depth_after(raw):
         if ch in "\"'":
             quote = ch
             continue
-        if ch == "#" and (position == 0 or raw[position - 1].isspace()):
-            break
-        if ch in "[{":
-            depth += 1
-        elif ch in "]}":
-            depth = max(0, depth - 1)
-    return depth
+        if ch == ":":
+            rest = text[index + 1 :].lstrip(" \t")
+            if not rest or rest.startswith("#"):
+                return False
+            return rest[0] in "{["
+    return False
 
 
-def _yaml_flow_collection_problem(lines):
-    """Return (line, reason) for an executable or multi-line flow collection.
+def _yaml_step_flow_problem(lines, layout):
+    """Return the 1-based line of a flow collection inside a steps subtree.
 
-    One-line flow values in harmless places (``branches: [main]``,
-    ``os: [ubuntu-latest]``) are allowed. A flow collection that starts at a
-    step, at a ``steps``/``jobs``/``runs`` value, or that spans more than one
-    line cannot provide evidence.
+    Only lines that the step tracker placed inside a ``steps``/``runs`` list
+    are checked. Flow collections outside steps (matrix, on:, permissions:,
+    needs:, services:) are left alone.
+    """
+    for index, raw in enumerate(lines):
+        info = layout[index]
+        if not info or info.get("step") is None:
+            continue
+        if _flow_value_start(raw):
+            return index + 1
+    return None
+
+
+def _next_line_starts_flow(lines, content, index):
+    """True when the next value line under a key starts a flow collection."""
+    key_indent = _leading_indent(lines[index])
+    for line_index in range(index + 1, len(lines)):
+        if content[line_index]:
+            return False
+        raw = lines[line_index]
+        if not raw.strip() or raw.lstrip().startswith("#"):
+            continue
+        if _leading_indent(raw) <= key_indent:
+            return False
+        return _flow_value_start(raw)
+    return False
+
+
+def _yaml_flow_key_problem(lines):
+    """Return a 1-based line for a flow value in a jobs/steps/runs position.
+
+    A flow collection that is the value of ``jobs``, ``steps`` or ``runs``, or
+    the value of a job name directly under ``jobs``, cannot provide evidence.
+    Flow values in matrix, on:, permissions:, needs:, services: and other
+    non-executable mappings are left alone.
     """
     content = _yaml_block_content(lines)
-    depth = 0
+    stack = []
     for index, raw in enumerate(lines):
         if content[index]:
             continue
-        if depth > 0:
-            depth = _flow_depth_after(raw)
+        if not raw.strip() or raw.lstrip().startswith("#"):
             continue
-        step_match = FLOW_STEP_START.match(raw)
-        key_match = FLOW_KEY_START.match(raw)
-        if not step_match and not key_match:
+        key, key_indent = _yaml_key(raw)
+        if key is None:
             continue
-        key = None
-        if key_match:
-            key = key_match.group(1) or key_match.group(2) or key_match.group(3)
-        if step_match or key in ("steps", "jobs", "runs"):
-            return index + 1, "flow collection in a step or steps/jobs/runs position"
-        depth = _flow_depth_after(raw)
-        if depth > 0:
-            return index + 1, "multi-line YAML flow collection is not allowed"
-    return None, None
+        while stack and stack[-1][0] >= key_indent:
+            stack.pop()
+        parents = [item[1] for item in stack]
+        flow_value = _flow_value_start(raw) or _next_line_starts_flow(lines, content, index)
+        if flow_value:
+            if key in ("steps", "jobs", "runs"):
+                return index + 1
+            if parents and parents[-1] == "jobs":
+                return index + 1
+        stack.append((key_indent, key))
+    return None
 
 
 def _yaml_document_problem(text):
@@ -1009,10 +1049,11 @@ def _install_evidence(repo_root):
     indented than the run key. Every other npm or ignore-scripts line is a
     finding. A step or defaults.run.shell value other than exactly ``bash`` is
     a finding. jobs must be a top-level workflow mapping; runs is accepted only
-    in action.yml/action.yaml. Any explicit YAML key (``? key``) is a finding,
-    as is a flow collection that is a step, a steps/jobs/runs value, or spans
-    multiple lines. YAML anchors, aliases and tags fail the whole file, as do
-    CR, non-ASCII whitespace, control characters and the fixed Cf/Co/Cn tables.
+    in action.yml/action.yaml. Any explicit YAML key (``? key``) is a finding.
+    A flow collection anywhere inside a jobs.*.steps or runs.steps subtree, or
+    a flow value of jobs/steps/runs or a job name under jobs, is a finding.
+    YAML anchors, aliases and tags fail the whole file, as do CR, non-ASCII
+    whitespace, control characters and the fixed Cf/Co/Cn tables.
     Word detection is case-insensitive; the allowed lines themselves are
     lowercase only. CI folder names compare case-insensitively for scanning;
     positive evidence requires the exact canonical root `.github`/`.husky`
@@ -1069,6 +1110,19 @@ def _install_evidence(repo_root):
             layout, step_if, step_invalid, step_job_if, step_job_shell = _yaml_step_layout(
                 lines, is_action=is_action
             )
+            step_flow_line = _yaml_step_flow_problem(lines, layout)
+            if step_flow_line is not None:
+                forbidden.append(
+                    _finding(
+                        path,
+                        root,
+                        step_flow_line,
+                        "flow collection inside a steps subtree is not allowed",
+                        lines[step_flow_line - 1],
+                        script=script,
+                    )
+                )
+                return
         else:
             layout = [None] * len(lines)
             step_if, step_invalid, step_job_if, step_job_shell = {}, {}, {}, {}
@@ -1410,10 +1464,16 @@ def _install_evidence(repo_root):
                     _finding(path, root, quoted_line, quoted_reason, text.split("\n")[quoted_line - 1])
                 )
                 continue
-            flow_line, flow_reason = _yaml_flow_collection_problem(text.split("\n"))
-            if flow_line is not None:
+            flow_key_line = _yaml_flow_key_problem(text.split("\n"))
+            if flow_key_line is not None:
                 forbidden.append(
-                    _finding(path, root, flow_line, flow_reason, text.split("\n")[flow_line - 1])
+                    _finding(
+                        path,
+                        root,
+                        flow_key_line,
+                        "flow collection in a jobs/steps/runs position is not allowed",
+                        text.split("\n")[flow_key_line - 1],
+                    )
                 )
                 continue
             duplicate_line, duplicate_key = _yaml_duplicate_key(text.split("\n"))
@@ -2333,6 +2393,124 @@ def self_test():
             and not found["evidence"]
             and any("flow collection" in item["reason"] for item in found["forbidden"]),
             "action flow collection fails without evidence",
+        )
+
+        # M-1 r15: a flow collection opened on the next line or after any key
+        # spelling is still inside the steps subtree.
+        flow_subtree_cases = (
+            (
+                "bare dash then brace",
+                "jobs:\n  b:\n    runs-on: x\n    steps:\n      -\n        {\n        run: npm ci --ignore-scripts\n        , if: false }\n",
+            ),
+            (
+                "dash comment then brace",
+                "jobs:\n  b:\n    runs-on: x\n    steps:\n      - # c\n        {\n        run: npm ci --ignore-scripts\n        , if: false }\n",
+            ),
+            (
+                "space key opens flow",
+                "jobs:\n  b:\n    runs-on: x\n    steps:\n      - uses: actions/checkout@v4\n        my key: {\n        run: npm ci --ignore-scripts\n        }\n",
+            ),
+            (
+                "with then brace",
+                "jobs:\n  b:\n    runs-on: x\n    steps:\n      - uses: actions/checkout@v4\n        with:\n         {\n        run: npm ci --ignore-scripts\n        }\n",
+            ),
+            (
+                "bare dash then bracket",
+                "jobs:\n  b:\n    runs-on: x\n    steps:\n      -\n        [ {\n        run: npm ci --ignore-scripts\n        , if: false } ]\n",
+            ),
+            (
+                "trailing space dash then brace",
+                "jobs:\n  b:\n    runs-on: x\n    steps:\n      - \n        {\n        run: npm ci --ignore-scripts\n        , if: false }\n",
+            ),
+        )
+        for label, content in flow_subtree_cases:
+            found = evidence_fixture({".github/workflows/ci.yml": content})
+            expect(
+                found["status"] == "FAIL"
+                and not found["evidence"]
+                and any("steps subtree" in item["reason"] for item in found["forbidden"]),
+                "steps subtree flow fails: " + label,
+            )
+        found = evidence_fixture(
+            {
+                "action.yml": (
+                    "runs:\n  using: composite\n  steps:\n    -\n      {\n"
+                    "      run: npm ci --ignore-scripts\n      , shell: \"sh {0}\" }\n"
+                )
+            }
+        )
+        expect(
+            found["status"] == "FAIL"
+            and not found["evidence"]
+            and any("steps subtree" in item["reason"] for item in found["forbidden"]),
+            "action bare dash flow fails",
+        )
+        flow_position_cases = (
+            (
+                "steps next-line bracket",
+                "jobs:\n  b:\n    runs-on: x\n    steps:\n      [ {\n        run: npm ci --ignore-scripts\n        , if: false } ]\n",
+            ),
+            (
+                "job value brace",
+                "jobs:\n  b:\n    {\n    runs-on: x,\n    if: false,\n    steps:\n      - run: npm ci --ignore-scripts\n    }\n",
+            ),
+        )
+        for label, content in flow_position_cases:
+            found = evidence_fixture({".github/workflows/ci.yml": content})
+            expect(
+                found["status"] == "FAIL"
+                and not found["evidence"]
+                and any("jobs/steps/runs position" in item["reason"] for item in found["forbidden"]),
+                "jobs/steps/runs flow fails: " + label,
+            )
+        expect_evidence(
+            {
+                ".github/workflows/ci.yml": (
+                    "jobs:\n  b:\n    runs-on: ${{ matrix.os }}\n    strategy:\n"
+                    "      matrix:\n        include:\n"
+                    "          - { os: ubuntu-latest, target: x86_64 }\n"
+                    "          - { os: macos-latest, target: aarch64 }\n"
+                    "    steps:\n      - run: npm ci --ignore-scripts\n"
+                )
+            },
+            "PASS",
+            "matrix include one-line flow entries are allowed",
+        )
+        expect_evidence(
+            {
+                ".github/workflows/ci.yml": (
+                    "jobs:\n  b:\n    runs-on: x\n    needs: [\n      a, c ]\n"
+                    "    steps:\n      - run: npm ci --ignore-scripts\n"
+                )
+            },
+            "PASS",
+            "a multi-line needs flow outside steps is allowed",
+        )
+        expect_evidence(
+            {
+                ".github/workflows/ci.yml": (
+                    "jobs:\n  b:\n    runs-on: x\n    steps:\n"
+                    "      - run: echo {a}\n      - run: npm ci --ignore-scripts\n"
+                )
+            },
+            "PASS",
+            "a plain scalar brace is not a flow start",
+        )
+        expect(
+            _flow_value_start("'a: b': {") is True,
+            "a single-quoted colon does not hide the flow start",
+        )
+        expect(
+            _flow_value_start('"a: b": {') is True,
+            "a double-quoted colon does not hide the flow start",
+        )
+        expect(
+            _flow_value_start("'a: b': value") is False,
+            "a quoted colon with a plain value is not a flow start",
+        )
+        expect(
+            _flow_value_start("# key: {") is False,
+            "a comment line is not a flow start",
         )
         expect_evidence(
             {

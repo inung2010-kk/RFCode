@@ -81,11 +81,16 @@ general YAML parser. Install evidence is an exact-line allowlist:
   top-level `runs:` key (indent 0). A `steps:` under `env:`, `with:`, `matrix:`,
   a nested `jobs:` or a workflow `runs:` is not a step list and cannot provide
   evidence.
-- A flow collection (`{ ... }` or `[ ... ]`) that is a step, a `steps`, `jobs`
-  or `runs` value, or that spans more than one line is `FAIL` and cannot
-  provide evidence. This includes the multi-line `- {` / exact install line /
-  `, shell: ... }` form. One-line flow values in harmless positions such as
-  `branches: [main]` or `os: [ubuntu-latest, macos-latest]` are allowed.
+- A flow collection (`{ ... }` or `[ ... ]`) inside a `jobs.*.steps` or
+  `runs.steps` subtree is `FAIL` and cannot provide evidence: same line or the
+  next line, at any value position, after any key spelling including quoted or
+  spaced keys. A flow value of `jobs`, `steps`, `runs`, or of a job name
+  directly under `jobs` is also `FAIL`. Multi-line `- {` / exact install line /
+  `, shell: ... }` forms are included. Flow collections outside steps, such as
+  `strategy.matrix.include: - { os: ..., target: ... }`, `on: [push]`,
+  `permissions:`, `needs: [ ... ]`, `services: ports: [...]` and a job-level
+  `env: { ... }`, are allowed. A plain scalar brace such as `run: echo {a}` is
+  not a flow start.
 - A file with more than one YAML document, a `...` document end, or a duplicate
   mapping key is `FAIL`. A single leading `---` is allowed. A `---` line inside
   a block scalar (`run: |`, `run: >`, or another block header) is block content,

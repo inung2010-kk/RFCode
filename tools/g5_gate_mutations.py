@@ -797,10 +797,58 @@ MUTATIONS = [
         '''        if ident.startswith("registry+"):''',
     ),
     (
-        "flow collection check removed",
+        "step flow subtree check removed",
         HERE / "g5_npm_lock_check.py",
-        '''            if flow_line is not None:''',
-        '''            if False:''',
+        '''            step_flow_line = _yaml_step_flow_problem(lines, layout)
+            if step_flow_line is not None:''',
+        '''            step_flow_line = None
+            if step_flow_line is not None:''',
+    ),
+    (
+        "step flow subtree filter removed",
+        HERE / "g5_npm_lock_check.py",
+        '''        info = layout[index]
+        if not info or info.get("step") is None:
+            continue''',
+        '''        info = layout[index] or {"step": 0}
+        if not info or info.get("step") is None:
+            continue''',
+    ),
+    (
+        "jobs steps runs flow key check removed",
+        HERE / "g5_npm_lock_check.py",
+        '''            if key in ("steps", "jobs", "runs"):
+                return index + 1''',
+        '''            if False:
+                return index + 1''',
+    ),
+    (
+        "job name flow ancestry removed",
+        HERE / "g5_npm_lock_check.py",
+        '''            if parents and parents[-1] == "jobs":
+                return index + 1''',
+        '''            if False:
+                return index + 1''',
+    ),
+    (
+        "flow comment line skip removed",
+        HERE / "g5_npm_lock_check.py",
+        '''    text = raw.lstrip(" \\t")
+    if text.startswith("#"):
+        return False''',
+        '''    text = raw.lstrip(" \\t")
+    if False:
+        return False''',
+    ),
+    (
+        "flow quote tracking removed",
+        HERE / "g5_npm_lock_check.py",
+        '''        if ch in "\\"'":
+            quote = ch
+            continue''',
+        '''        if False:
+            quote = ch
+            continue''',
     ),
     (
         "cargo lock source comparison removed",
