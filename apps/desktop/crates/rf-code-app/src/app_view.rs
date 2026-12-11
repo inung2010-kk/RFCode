@@ -103,6 +103,18 @@ enum StorageProblem {
 }
 
 impl StorageProblem {
+    /// A delete went through: a full store that has room again, or unreadable files after
+    /// Delete All (`all`, which removes them too), no longer needs the card.
+    fn cleared_by_delete(&self, usage: Usage, all: bool) -> bool {
+        match self {
+            Self::Full(_) => usage.full().is_none(),
+            Self::Unreadable(_) => all,
+            _ => false,
+        }
+    }
+}
+
+impl StorageProblem {
     fn text(&self) -> String {
         match self {
             Self::Unreadable(1) => "1 saved conversation could not be read. It was skipped and left as it is.".into(),
@@ -473,8 +485,8 @@ impl AppView {
                 StoreAnswer::Saved(store.request(|reply| Job::Save(id, bytes, reply)))
             }
             Command::LoadConversation(id) => StoreAnswer::Loaded(id, store.request(|reply| Job::Load(id, reply))),
-            Command::DeleteStored(id) => StoreAnswer::Deleted(store.request(|reply| Job::Delete(id, reply))),
-            Command::DeleteAllStored => StoreAnswer::Deleted(store.request(Job::DeleteAll)),
+            Command::DeleteStored(id) => StoreAnswer::Deleted(store.request(|reply| Job::Delete(id, reply)), false),
+            Command::DeleteAllStored => StoreAnswer::Deleted(store.request(Job::DeleteAll), true),
             _ => return None,
         })
     }
@@ -503,11 +515,15 @@ impl AppView {
                     this.apply(Input::Loaded { id, messages }, window, cx);
                 })
             }
-            StoreAnswer::Deleted(answer) => self.await_store(answer, window, cx, |this, result, _, cx| {
+            StoreAnswer::Deleted(answer, all) => self.await_store(answer, window, cx, move |this, result, _, cx| {
                 match result {
                     Ok(usage) => {
                         this.usage = usage;
-                        if matches!(this.storage_problem, Some(StorageProblem::Full(_))) && usage.full().is_none() {
+                        if all {
+                            // Delete All removed the unreadable files too: nothing is left to report.
+                            this.unreadable_files = 0;
+                        }
+                        if this.storage_problem.as_ref().is_some_and(|p| p.cleared_by_delete(usage, all)) {
                             this.storage_problem = None;
                         }
                     }
@@ -1165,7 +1181,8 @@ impl AppView {
 enum StoreAnswer {
     Saved(Receiver<Result<Usage, SaveError>>),
     Loaded(rf_code_state::ConvId, Receiver<Option<Vec<Message>>>),
-    Deleted(Receiver<Result<Usage, String>>),
+    /// One delete, or Delete All (`true`).
+    Deleted(Receiver<Result<Usage, String>>, bool),
 }
 
 /// Rows source for message `ix`: agent text is Markdown, everything else is shown as typed.
@@ -1357,6 +1374,15 @@ impl Focusable for AppView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn g4a1_delete_all_clears_the_unreadable_card() {
+        let empty = Usage::default();
+        assert!(StorageProblem::Unreadable(3).cleared_by_delete(empty, true));
+        assert!(!StorageProblem::Unreadable(3).cleared_by_delete(empty, false), "one delete keeps it");
+        assert!(StorageProblem::Full(Cap::Count).cleared_by_delete(empty, false));
+        assert!(!StorageProblem::SaveFailed("x".into()).cleared_by_delete(empty, true));
+    }
 
     const DAY: u64 = 86_400_000;
     /// 2026-12-11 12:00 UTC.

@@ -113,7 +113,7 @@ impl Store {
     }
 
     pub fn usage(&self) -> Usage {
-        Usage { count: self.sizes.len(), bytes: self.sizes.values().sum() }
+        Usage { count: self.sizes.len(), bytes: self.sizes.values().fold(0, |sum, size| sum.saturating_add(*size)) }
     }
 
     /// Titles and times of every readable conversation file. A missing folder is an empty list.
@@ -162,8 +162,8 @@ impl Store {
         if old.is_none() && self.sizes.len() >= COUNT_MAX {
             return Err(SaveError::Full(Cap::Count));
         }
-        let others: u64 = self.usage().bytes - old.unwrap_or(0);
-        if others + new > TOTAL_MAX {
+        let others: u64 = self.usage().bytes.saturating_sub(old.unwrap_or(0));
+        if others.saturating_add(new) > TOTAL_MAX {
             return Err(SaveError::Full(Cap::Total));
         }
         self.write_atomic(id.0, bytes).map_err(|e| SaveError::Io(io_text(&e)))?;
@@ -802,6 +802,17 @@ mod tests {
         }
         assert_eq!(store.save(ConvId(11), &bytes), Err(SaveError::Full(Cap::Total)));
         assert_eq!(dir.store().list().usage.count, 10);
+    }
+
+    #[test]
+    fn g4a1_sizes_saturate_instead_of_overflowing() {
+        let dir = TempDir::new("saturate");
+        let mut store = dir.store();
+        store.scanned = true;
+        store.sizes.insert(1, u64::MAX);
+        store.sizes.insert(2, u64::MAX);
+        assert_eq!(store.usage().bytes, u64::MAX);
+        assert_eq!(store.save(ConvId(3), b"{}"), Err(SaveError::Full(Cap::Total)));
     }
 
     #[test]
