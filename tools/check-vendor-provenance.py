@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""Verify app-only Free provenance using reversible patch bytes, without an upstream corpus.
+"""Verify app-only Free provenance against independently approved acquisition pins.
 
 This is NOT G5-PRO-PUBLIC-ZERO. That separate trusted gate owns the private corpus.
 No target-tree code is executed and no file content is printed.
+Run this checker and its pinned acquisition file from a reviewed, trusted tool copy;
+--root is the untrusted candidate. Never regenerate pins from that candidate.
 """
 import argparse
 import hashlib
@@ -12,8 +14,33 @@ import re
 import sys
 
 
+APPROVED_PINS_PATH = Path(__file__).with_name("free-vendor-pins-v1.json")
+APPROVED_PINS_SHA256 = "ddf6035913f63adb999e4093935d7919d42c7bf3ad0325f9b011f59ec98108f5"
+
+
 def digest(data):
     return hashlib.sha256(data).hexdigest()
+
+
+def strict_json(data):
+    def unique(pairs):
+        value = {}
+        for key, item in pairs:
+            if key in value:
+                raise ValueError("duplicate JSON key")
+            value[key] = item
+        return value
+    return json.loads(data, object_pairs_hook=unique)
+
+
+def load_approved_pins(path):
+    path = Path(path)
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("approved acquisition pins missing or symlinked")
+    data = path.read_bytes()
+    if digest(data) != APPROVED_PINS_SHA256:
+        raise ValueError("approved acquisition pin digest mismatch")
+    return strict_json(data)
 
 
 def within(root, relative):
@@ -68,11 +95,15 @@ def reverse_patch(final, patch):
     return "".join(result).encode("utf-8")
 
 
-RF_OWNED = {"lib/rf-contract.ts", "lib/utils.ts", "lib/literal-match.tsx", "hooks/use-renderer-activity.ts", "styles.css"}
-
-
-def verify(root):
-    manifest = json.loads((root / "source-manifest.json").read_text())
+def verify(root, pins_path=APPROVED_PINS_PATH):
+    pins = load_approved_pins(pins_path)
+    manifest = strict_json(within(root, "source-manifest.json").read_bytes())
+    for key in ("schemaVersion", "licenseUrl", "licenseSnapshotSha256"):
+        if manifest.get(key) != pins[key]:
+            raise ValueError("acquisition pin mismatch: " + key)
+    free_pins = {entry["path"]: entry for entry in pins["files"]}
+    rf_owned = set(pins["rfOwnedPaths"])
+    expected = set(free_pins) | rf_owned
     seen = set()
     patches = set()
     count = 0
@@ -81,15 +112,20 @@ def verify(root):
         if name in seen:
             raise ValueError("duplicate source path")
         seen.add(name)
+        if entry["tier"] == "RF-owned":
+            if name not in rf_owned:
+                raise ValueError("unreviewed RF-owned vendor file: " + name)
+        elif entry["tier"] == "Free":
+            pin = free_pins.get(name)
+            if pin is None or any(entry.get(key) != value for key, value in pin.items()):
+                raise ValueError("acquisition pin mismatch: " + name)
+        else:
+            raise ValueError("non-Free vendor source")
         final = within(root, name).read_bytes()
         if digest(final) != entry["finalSha256"]:
             raise ValueError("final digest mismatch: " + name)
         if entry["tier"] == "RF-owned":
-            if name not in RF_OWNED:
-                raise ValueError("unreviewed RF-owned vendor file: " + name)
             continue
-        if entry["tier"] != "Free":
-            raise ValueError("non-Free vendor source")
         patch_name = entry["patchPath"]
         if patch_name in patches:
             raise ValueError("shared patch path")
@@ -103,7 +139,7 @@ def verify(root):
     actual = {p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()
               and p.suffix in (".ts", ".tsx", ".css")}
     actual_patches = {p.relative_to(root).as_posix() for p in root.rglob("*.patch")}
-    if seen != actual or patches != actual_patches:
+    if seen != expected or seen != actual or patches != actual_patches:
         raise ValueError("unmanifested or absent source/patch")
     if any(p.is_symlink() for p in root.rglob("*")):
         raise ValueError("vendor symlink")
@@ -114,10 +150,12 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1] /
                         "apps/desktop/ui/src/vendor/chatcn")
+    parser.add_argument("--pins", type=Path, default=APPROVED_PINS_PATH,
+                        help="trusted acquisition file; must match the checker's fixed SHA-256")
     args = parser.parse_args()
     try:
-        count = verify(args.root)
-    except (ValueError, KeyError, OSError, UnicodeError) as error:
+        count = verify(args.root, args.pins)
+    except (ValueError, KeyError, TypeError, OSError, UnicodeError) as error:
         print("Free provenance FAIL:", str(error), file=sys.stderr)
         return 1
     print("Free provenance PASS:", count, "patched files; not a Pro-zero proof")

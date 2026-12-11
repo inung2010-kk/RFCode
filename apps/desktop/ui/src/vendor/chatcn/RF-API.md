@@ -53,3 +53,5 @@ SWIFT3는 화면 어댑터에서 아래 props에 Rust-safe 표시 값만 넣는�
 53개 Free 파일을 안전한 RF 표시 subset으로 패치했다. 제거된 upstream 동작을 모두 유지했다고 주장하지 않는다.
 타이머·rAF·ResizeObserver·WAAPI는 제거하여 0이다. CSS 반복은 ThinkingIndicator/StreamingCaret 두 곳만 activity gate 소유이며 styles.css에서 정적으로 선언한다.
 source-manifest.json은 원 Free SHA, patch 원시 바이트 SHA, 최종 SHA를 연결한다. tools/check-vendor-provenance.py는 patch를 역적용해 원 SHA까지 대조한다. 이는 private corpus를 쓰는 G5-PRO-PUBLIC-ZERO의 대체가 아니다.
+
+출처 검사는 검토된 checker와 인접 `tools/free-vendor-pins-v1.json`을 신뢰 경계로 사용하고, `--root` 후보 트리의 manifest를 그 고정 취득 값과 대조한다. pin 파일 자체도 checker에 고정한 SHA-256과 일치해야 하며 `--pins`로 지정해도 같은 바이트만 허용한다. 후보 트리에서 pin을 자동 생성하지 않는다. 원본 SHA·항목·snapshot·경로·URL·registry SHA·취득 시각·license SHA/URL과 RF-owned 경로 집합의 변경은 독립 취득/리뷰가 필요하다. RF patch·최종 SHA만 갱신할 때는 이 취득 pin을 그대로 유지한다. checker 자체를 후보가 바꾼 채 실행하는 것은 독립 검증이 아니므로 리뷰/게이트는 신뢰된 도구 사본을 실행한다.
