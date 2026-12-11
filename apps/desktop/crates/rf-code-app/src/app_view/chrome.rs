@@ -1,13 +1,15 @@
 //! Window chrome and cards (PIXEL G3 v0.1 §3/§6, v0.3 §2/§4): inset sidebar, titlebar, status
 //! bar, composer card, approval card, engine-error card and the empty state.
 
+use std::ops::Range;
+
 use gpui::{
     AnyElement, Context, Div, Focusable, KeyDownEvent, MouseButton, Role, SharedString, Stateful, Window, div, list,
-    prelude::*, px,
+    prelude::*, px, uniform_list,
 };
 use rf_code_state::{ConnectionState, Decision, EnginePhase};
 
-use super::{AppView, Tone, elapsed_text, failure_text};
+use super::{AppView, Tone, failure_text, session_time};
 use crate::a11y::DisabledButton;
 use crate::icons::Icon;
 use crate::keys;
@@ -33,7 +35,8 @@ impl AppView {
                 .border_color(chrome.inset_border())
                 .px(theme::SIDEBAR_PAD)
                 .pb(theme::SIDEBAR_PAD)
-                // Top row: the traffic lights sit at its left (TitlebarOptions), the toggle at its right.
+                // Top row: the traffic lights sit at its left (TitlebarOptions); the toggle and
+                // New session at its right (v0.3 §4).
                 .child(
                     div()
                         .flex_none()
@@ -41,7 +44,11 @@ impl AppView {
                         .flex()
                         .items_start()
                         .justify_end()
-                        .child(self.sidebar_toggle(cx)),
+                        .gap(theme::SP1)
+                        .child(self.sidebar_toggle(cx))
+                        .child(icon_button("new-session", "New session", Icon::NewSession).on_click(cx.listener(
+                            |this, _, window, cx| this.on_new_conversation(&super::NewConversation, window, cx),
+                        ))),
                 )
                 .child(self.workspace_label(chrome))
                 .child(
@@ -53,9 +60,29 @@ impl AppView {
                         .text_color(chrome.quiet_text())
                         .child("Sessions"),
                 )
-                .children(self.session_row())
-                .child(div().flex_1())
-                .child(settings(chrome)),
+                .child(
+                    div()
+                        .id("sessions")
+                        .role(Role::List)
+                        .accessibility_id("sessions")
+                        .aria_label("Sessions")
+                        .flex_1()
+                        .min_h_0()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            // Only the visible rows are built (200 saved conversations stay cheap).
+                            uniform_list(
+                                "session-rows",
+                                self.state.conversations().len(),
+                                cx.processor(|this, range, _, cx| this.session_rows(range, cx)),
+                            )
+                            .track_scroll(&self.sessions_scroll)
+                            .flex_1()
+                            .min_h_0(),
+                        ),
+                )
+                .child(settings(cx)),
         )
     }
 
@@ -86,88 +113,112 @@ impl AppView {
             .child(div().min_w_0().truncate().child(name))
     }
 
-    /// The current session only: the engine has no session list yet (no made-up rows, v0.1).
-    fn session_row(&self) -> Option<Stateful<Div>> {
-        self.state.session_id()?;
-        let title = self.session_title().unwrap_or_else(|| "New session".into());
-        let streaming = self.state.turn().is_some();
-        let (short, spoken) = elapsed_text(self.last_activity.map(|t| t.elapsed()).unwrap_or_default());
-        let branch = self.workspace.branch.clone();
-        let model = self.model().map(str::to_string);
-        let meta: Vec<String> = branch.iter().chain(model.iter()).cloned().collect();
-
-        let mut label = vec![title.clone(), if streaming { "in progress".into() } else { spoken }];
-        label.extend(branch.as_ref().map(|b| format!("branch {b}")));
-        label.extend(model.clone());
-
-        let time = if streaming {
-            // A static progress dot, no animation (v0.3 §2-c).
-            div().size(px(6.)).rounded_full().bg(theme::accent_text()).into_any_element()
-        } else {
-            theme::META.on(div()).text_color(theme::text_secondary()).child(short).into_any_element()
-        };
-        Some(
-            div()
-                .id("session")
-                .role(Role::Button)
-                .accessibility_id("session-current")
-                .aria_label(SharedString::from(label.join(", ")))
-                .aria_selected(true)
-                .relative()
-                .flex_none()
-                .h(if meta.is_empty() { theme::SESSION_ROW_SHORT } else { theme::SESSION_ROW_TALL })
-                .rounded(theme::R_CONTROL)
-                .bg(theme::bg_raised())
-                .pl(theme::SP3)
-                .pr(theme::SP2)
-                .flex()
-                .flex_col()
-                .justify_center()
-                .gap(px(2.))
-                .child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .top(theme::SP2)
-                        .bottom(theme::SP2)
-                        .w(theme::SELECTED_BAR)
-                        .rounded_full()
-                        .bg(theme::accent()),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(theme::SP2)
-                        .child(
-                            theme::LABEL
-                                .on(div())
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_color(theme::text_primary())
-                                .child(title),
-                        )
-                        .child(time),
-                )
-                .when(!meta.is_empty(), |d| {
-                    d.child(
-                        theme::META
-                            .on(div())
+    /// Session rows `range`: title and time on one 32pt line (folder, branch and model chips stay
+    /// hidden until G4-B). The selected row has `bg.raised` and the accent bar; a responding one
+    /// shows a static dot instead of the time.
+    fn session_rows(&mut self, range: Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let now = super::now_ms();
+        let active = self.state.active_id();
+        let conversations = self.state.conversations();
+        range
+            .filter_map(|ix| conversations.get(ix))
+            .map(|c| {
+                let id = c.id();
+                let selected = id == active;
+                let title = c.title().unwrap_or("New session").to_string();
+                let streaming = c.turn().is_some();
+                let (short, spoken) = session_time(c.updated_ms(), now, self.utc_offset);
+                let label = format!("{title}, {}", if streaming { "in progress".into() } else { spoken });
+                let time = if streaming {
+                    // A static progress dot, no animation (v0.3 §2-c).
+                    div().flex_none().size(px(6.)).rounded_full().bg(theme::accent_text()).into_any_element()
+                } else {
+                    theme::META
+                        .on(div())
+                        .flex_none()
+                        .text_color(theme::text_secondary())
+                        .child(short)
+                        .into_any_element()
+                };
+                let delete_label = SharedString::from(format!("Delete {title}"));
+                div()
+                    .id(("session-slot", id.0))
+                    .h(theme::SESSION_ROW_SHORT + px(2.))
+                    .pb(px(2.))
+                    .child(
+                        div()
+                            .id(("session", id.0))
+                            .group("session-row")
+                            .role(Role::Button)
+                            .aria_label(SharedString::from(label))
+                            .aria_selected(selected)
+                            .when(selected, |d| d.accessibility_id("session-current"))
+                            .relative()
+                            .h(theme::SESSION_ROW_SHORT)
+                            .rounded(theme::R_CONTROL)
+                            .when(selected, |d| d.bg(theme::bg_raised()))
+                            .when(!selected, |d| d.hover(|s| s.bg(theme::bg_raised())))
+                            .pl(theme::SP3)
+                            .pr(theme::SP1)
                             .flex()
                             .items_center()
-                            .gap(theme::SP1)
-                            .text_color(theme::text_secondary())
-                            .when(branch.is_some(), |d| {
+                            .gap(theme::SP2)
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, window, cx| this.select(id, window, cx)))
+                            .when(selected, |d| {
                                 d.child(
-                                    Icon::Branch.element().size(theme::ICON_META).text_color(theme::text_secondary()),
+                                    div()
+                                        .absolute()
+                                        .left_0()
+                                        .top(theme::SP2)
+                                        .bottom(theme::SP2)
+                                        .w(theme::SELECTED_BAR)
+                                        .rounded_full()
+                                        .bg(theme::accent()),
                                 )
                             })
-                            .child(div().min_w_0().truncate().child(meta.join(" · "))),
+                            .child(
+                                theme::LABEL
+                                    .on(div())
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_color(theme::text_primary())
+                                    .child(title),
+                            )
+                            .child(time)
+                            .child(
+                                // Shown on hover; the menu item Conversation › Delete Session… is
+                                // the keyboard path. Both ask first.
+                                div()
+                                    .id(("session-delete", id.0))
+                                    .role(Role::Button)
+                                    .aria_label(delete_label)
+                                    .flex_none()
+                                    .size(px(20.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(theme::R_CHIP)
+                                    .invisible()
+                                    .group_hover("session-row", |s| s.visible())
+                                    .hover(|s| s.bg(theme::bg_panel()))
+                                    .child(
+                                        Icon::Close
+                                            .element()
+                                            .size(theme::ICON_META)
+                                            .text_color(theme::text_secondary()),
+                                    )
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        this.confirm_delete(id, window, cx);
+                                    })),
+                            ),
                     )
-                }),
-        )
+                    .into_any_element()
+            })
+            .collect()
     }
 
     pub(super) fn render_main(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -650,26 +701,26 @@ impl AppView {
     }
 }
 
-/// "Settings ⌘," — disabled until a later version (work order G3-1).
-fn settings(chrome: Chrome) -> Div {
-    let face = theme::LABEL
-        .on(div())
+/// Sidebar bottom: Settings (⌘,).
+fn settings(cx: &mut Context<AppView>) -> Stateful<Div> {
+    theme::LABEL
+        .on(div().id("settings"))
+        .role(Role::Button)
+        .accessibility_id("settings")
+        .aria_label("Settings")
+        .flex_none()
         .h(theme::CONTROL_H)
         .px(theme::SP2)
         .flex()
         .items_center()
         .justify_between()
+        .rounded(theme::R_CONTROL)
+        .cursor_pointer()
+        .hover(|s| s.bg(theme::bg_raised()))
         .text_color(theme::text_secondary())
         .child("Settings")
-        .child(theme::META.on(div()).child("⌘,"));
-    div().flex_none().flex().flex_col().child(DisabledButton::new("settings", "Settings", face)).child(
-        theme::META
-            .on(div())
-            .px(theme::SP2)
-            .pb(theme::SP1)
-            .text_color(chrome.quiet_text())
-            .child("Available in a later version"),
-    )
+        .child(theme::META.on(div()).child("\u{2318},"))
+        .on_click(cx.listener(|this, _, window, cx| this.on_open_settings(&super::OpenSettings, window, cx)))
 }
 
 /// An icon-only button: 24pt hit area, `bg.raised` on hover.

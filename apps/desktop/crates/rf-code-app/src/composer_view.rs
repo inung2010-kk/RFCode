@@ -77,6 +77,16 @@ impl ComposerInput {
         self.changed(window, cx);
     }
 
+    /// Show another conversation's draft (any open composition ends first).
+    pub fn set_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.composer.end_composition_on_blur();
+        self.composer.clear();
+        if !text.is_empty() {
+            self.composer.insert(text);
+        }
+        self.changed(window, cx);
+    }
+
     pub fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.composer.clear();
         self.changed(window, cx);

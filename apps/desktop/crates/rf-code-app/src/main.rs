@@ -17,6 +17,7 @@ mod keys;
 mod markdown;
 mod menus;
 mod rows;
+mod settings_view;
 mod store;
 mod theme;
 mod workspace;
@@ -31,8 +32,8 @@ use rf_code_state::{AppState, EnginePhase, Input};
 use rf_engine_client::{EngineClient, EngineConfig};
 
 use app_view::{
-    APP_NAME, AppView, CloseWindow, Escape, FocusComposer, FocusNext, FocusPrev, NewLine, OpenSettings, Quit, StopTurn,
-    Submit, ToggleSidebar,
+    APP_NAME, AppView, CloseWindow, Escape, FocusComposer, FocusNext, FocusPrev, NewConversation, NewLine,
+    NextConversation, OpenSettings, PreviousConversation, Quit, StopTurn, Submit, ToggleSidebar,
 };
 use bridge::Bridge;
 
@@ -123,6 +124,9 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-l", FocusComposer, None),
         KeyBinding::new("cmd-.", StopTurn, None),
         KeyBinding::new("cmd-,", OpenSettings, None),
+        KeyBinding::new("cmd-n", NewConversation, None),
+        KeyBinding::new("cmd-[", PreviousConversation, None),
+        KeyBinding::new("cmd-]", NextConversation, None),
         KeyBinding::new("enter", Submit, Some("Composer")),
         KeyBinding::new("shift-enter", NewLine, Some("Composer")),
         KeyBinding::new("backspace", Backspace, Some("Composer")),
@@ -167,10 +171,12 @@ fn main() {
         let workspace = workspace::Workspace::detect(&temp, &temp);
         let seed = seeded_state(options.seed_messages);
         let log_timing = options.log_startup_timing;
-        let translucent = options.translucent;
         // Conversation files: their own thread, started now, asked for the list after the first
         // frame. No folder (no home) or no thread: the app runs and says nothing is saved.
         let root = options.data_dir.clone().or_else(store::Store::data_root);
+        // Settings › Translucent window, saved; `--opaque` turns it off for this launch only.
+        let settings = root.as_deref().map(store::Settings::read).unwrap_or_default();
+        let translucent = options.translucent && settings.translucent;
         let store = root.and_then(|root| store::StoreWorker::start(store::Store::in_root(&root)).ok());
 
         let bounds = Bounds::centered(None, size(px(theme::WINDOW_W), px(theme::WINDOW_H)), cx);

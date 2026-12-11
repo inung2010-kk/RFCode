@@ -14,16 +14,18 @@ mod chrome;
 mod conversation;
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, Context, Entity, FocusHandle, Focusable, KeyDownEvent, ListAlignment, ListState, Role, Subscription, Task,
-    Window, WindowBackgroundAppearance, actions, div, prelude::*,
+    App, Bounds, Context, Entity, FocusHandle, Focusable, KeyDownEvent, ListAlignment, ListState, PromptButton,
+    PromptLevel, Role, ScrollStrategy, Subscription, Task, TitlebarOptions, UniformListScrollHandle, Window,
+    WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowOptions, actions, div, prelude::*, px, size,
 };
 use rf_code_state::{
-    AppState, Command, ConnectionState, Decision, EnginePhase, EngineStop, Failure, HandshakeStep, Input, Message,
-    Notice, OptionKind, ReplyError, RequestId, StopReason,
+    AppState, Command, ConnectionState, ConvId, Decision, EnginePhase, EngineStop, Failure, HandshakeStep, Input,
+    Message, Notice, OptionKind, ReplyError, RequestId, StopReason,
 };
 
 use crate::batch;
@@ -31,7 +33,8 @@ use crate::bridge::{Bridge, SpawnReply};
 use crate::composer_view::{ComposerInput, Edited};
 use crate::keys::{self, ButtonKey, EscapeAction, ReturnAction};
 use crate::rows::{Rows, Source};
-use crate::store::{self, Cap, Job, SaveError, StoreWorker, Usage};
+use crate::settings_view::{SettingsInfo, SettingsView};
+use crate::store::{self, Cap, Job, SaveError, Settings, StoreWorker, Usage};
 use crate::theme::{self, Chrome};
 use crate::workspace::Workspace;
 use rf_display_options::{DisplayOptions, Watch};
@@ -50,7 +53,11 @@ actions!(
         ToggleTranslucency,
         FocusComposer,
         StopTurn,
-        OpenSettings
+        OpenSettings,
+        NewConversation,
+        PreviousConversation,
+        NextConversation,
+        DeleteConversation
     ]
 );
 
@@ -172,12 +179,14 @@ pub struct AppView {
     scrolled_up: bool,
     /// Rows arrived while scrolled up: a dot on Jump to latest.
     unseen: bool,
-    /// The streaming turn and when it started (header "Working m:ss").
-    turn_clock: Option<(u64, Instant)>,
+    /// When each running turn (any conversation) started (header "Working m:ss"). Turn numbers
+    /// are unique across conversations.
+    clocks: HashMap<u64, Instant>,
     /// How long each finished turn took (header "Worked 1m 56s"). 16 bytes a turn.
     worked: Vec<(u64, Duration)>,
-    /// The 1 s clock; dropped (cancelled) the moment the turn ends.
-    ticker: Option<Task<()>>,
+    /// The 1 s clock for the shown conversation's turn; dropped (cancelled) when it ends or another
+    /// conversation is shown.
+    ticker: Option<(u64, Task<()>)>,
     /// The code card (message, fence row start) that says "Copied", and the reset it waits for.
     copied: Option<(usize, usize)>,
     copy_epoch: u64,
@@ -185,8 +194,16 @@ pub struct AppView {
     /// all its rows are drawn empty until a restart (GUARD3 G3-L4: the text showed twice). A
     /// message, not a row: a long engine error is more than one row (GUARD3 G4-0-L3).
     hidden_notice: Option<usize>,
-    /// Last change to the transcript, for the session row's time.
-    last_activity: Option<Instant>,
+    /// The conversation the message list and composer show now.
+    shown: ConvId,
+    sessions_scroll: UniformListScrollHandle,
+    /// Local offset from UTC for the session times ("today" vs "Dec 6"); read again on activation.
+    utc_offset: i64,
+    /// A delete confirmation is open (one at a time).
+    prompting: bool,
+    settings_window: Option<WindowHandle<SettingsView>>,
+    /// The Settings window is being opened (a second ⌘, waits for it).
+    settings_opening: bool,
     /// Conversation files (G4-A). Taken when the window closes, after the last save is queued.
     store: Option<StoreWorker>,
     /// Files and bytes on disk (Settings › Storage).
@@ -218,6 +235,10 @@ impl AppView {
             cx.observe_window_activation(window, |this, window, cx| {
                 if !window.is_window_active() {
                     this.composer.update(cx, |c, cx| c.end_composition_on_blur(cx));
+                } else {
+                    // Session times are not ticked while idle; coming back redraws them.
+                    this.utc_offset = rf_display_options::utc_offset_seconds();
+                    cx.notify();
                 }
             }),
             // Full screen in or out: the window resizes, so this is the change notification.
@@ -274,6 +295,7 @@ impl AppView {
                 let applied = this.update_in(cx, |this, window, cx| {
                     this.display = rf_display_options::current();
                     this.apply_chrome(window, cx);
+                    this.refresh_settings(cx);
                 });
                 if applied.is_err() {
                     return;
@@ -289,6 +311,7 @@ impl AppView {
             deny_focus: cx.focus_handle().tab_index(1).tab_stop(true),
             allow_focus: cx.focus_handle().tab_index(3).tab_stop(true),
             restart_focus: cx.focus_handle().tab_index(4).tab_stop(true),
+            shown: seed.active_id(),
             state: seed,
             bridge,
             list,
@@ -305,13 +328,17 @@ impl AppView {
             fullscreen: window.is_fullscreen(),
             scrolled_up: false,
             unseen: false,
-            turn_clock: None,
+            clocks: HashMap::new(),
             worked: Vec::new(),
             ticker: None,
             copied: None,
             copy_epoch: 0,
             hidden_notice: None,
-            last_activity: None,
+            sessions_scroll: UniformListScrollHandle::new(),
+            utc_offset: rf_display_options::utc_offset_seconds(),
+            prompting: false,
+            settings_window: None,
+            settings_opening: false,
             storage_problem: store.is_none().then_some(StorageProblem::Unavailable),
             store,
             usage: Usage::default(),
@@ -368,8 +395,20 @@ impl AppView {
         if self.display.force_opaque() || self.fullscreen {
             return;
         }
-        self.translucent_choice = !self.translucent_choice;
+        self.set_translucent(!self.translucent_choice, window, cx);
+    }
+
+    /// View menu or Settings: the choice is saved; the system options still win while on.
+    pub(crate) fn set_translucent(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.translucent_choice == on {
+            return;
+        }
+        self.translucent_choice = on;
+        if let Some(store) = &self.store {
+            store.send(Job::SaveSettings(Settings { translucent: on }.encode()));
+        }
         self.apply_chrome(window, cx);
+        self.refresh_settings(cx);
     }
 
     // ── state and engine ────────────────────────────────────────────────────────────────────
@@ -420,6 +459,7 @@ impl AppView {
                 this.storage_problem = Some(StorageProblem::Unreadable(listing.unreadable));
             }
             this.apply(Input::Restored(listing.metas), window, cx);
+            this.refresh_settings(cx);
         });
     }
 
@@ -455,6 +495,7 @@ impl AppView {
                     Err(SaveError::Full(cap)) => this.storage_problem = Some(StorageProblem::Full(cap)),
                     Err(SaveError::Io(e)) => this.storage_problem = Some(StorageProblem::SaveFailed(e)),
                 }
+                this.refresh_settings(cx);
                 cx.notify();
             }),
             StoreAnswer::Loaded(id, answer) => {
@@ -472,6 +513,7 @@ impl AppView {
                     }
                     Err(e) => this.storage_problem = Some(StorageProblem::DeleteFailed(e)),
                 }
+                this.refresh_settings(cx);
                 cx.notify();
             }),
         }
@@ -552,6 +594,10 @@ impl AppView {
     /// List bookkeeping, turn clock and first focus (deny-first, Restart on failure) after any
     /// state change.
     fn after_change(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let switched = self.state.active_id() != self.shown;
+        if switched {
+            self.show_active(window, cx);
+        }
         let state = &self.state;
         if let Some(edit) = self.rows.sync(state.messages().len(), |i| source(state, i)) {
             // Streaming grows the last row in place (remeasure keeps the scroll offset); full rows
@@ -560,7 +606,6 @@ impl AppView {
                 self.list.remeasure_items(ix..ix + 1);
             }
             self.list.splice(edit.insert_at..edit.old_len, edit.new_len - edit.insert_at);
-            self.last_activity = Some(Instant::now());
             if self.scrolled_up {
                 self.unseen = true;
             }
@@ -591,20 +636,11 @@ impl AppView {
             }
         }
 
-        match self.state.turn() {
-            Some(turn) => {
-                if self.turn_clock.map(|(n, _)| n) != Some(turn.number) {
-                    self.turn_clock = Some((turn.number, Instant::now()));
-                    self.start_ticker(cx);
-                }
-            }
-            None => {
-                if let Some((number, started)) = self.turn_clock.take() {
-                    self.worked.push((number, started.elapsed()));
-                }
-                self.ticker = None;
-            }
+        if switched {
+            self.list.scroll_to_end();
+            self.list.set_follow_mode(gpui::FollowMode::Tail);
         }
+        self.track_turns(cx);
 
         let pending = self.state.pending_approval().map(|p| p.request_id.clone());
         match (&pending, &self.focused_approval) {
@@ -635,21 +671,198 @@ impl AppView {
         cx.notify();
     }
 
-    /// Redraw once a second while the turn streams; the task ends with the turn.
-    fn start_ticker(&mut self, cx: &mut Context<Self>) {
+    /// Start and stop the turn clocks of every conversation, and tick the shown one's header once
+    /// a second while its turn runs (nothing ticks otherwise).
+    fn track_turns(&mut self, cx: &mut Context<Self>) {
+        let running: Vec<u64> = self.state.conversations().iter().filter_map(|c| c.turn().map(|t| t.number)).collect();
+        for number in &running {
+            self.clocks.entry(*number).or_insert_with(Instant::now);
+        }
+        let worked = &mut self.worked;
+        self.clocks.retain(|number, started| {
+            let alive = running.contains(number);
+            if !alive {
+                worked.push((*number, started.elapsed()));
+            }
+            alive
+        });
+        let shown = self.state.turn().map(|t| t.number);
+        if self.ticker.as_ref().map(|(n, _)| *n) != shown {
+            self.ticker = shown.map(|number| (number, self.start_ticker(number, cx)));
+        }
+    }
+
+    /// Redraw once a second while turn `number` is the shown one; the task ends with it.
+    fn start_ticker(&mut self, number: u64, cx: &mut Context<Self>) -> Task<()> {
         let background = cx.background_executor().clone();
-        self.ticker = Some(cx.spawn(async move |this, cx| {
+        cx.spawn(async move |this, cx| {
             loop {
                 background.timer(WORKING_TICK).await;
-                let streaming = this.update(cx, |this, cx| {
+                let ticking = this.update(cx, |this, cx| {
                     cx.notify();
-                    this.turn_clock.is_some()
+                    this.state.turn().is_some_and(|t| t.number == number)
                 });
-                if !matches!(streaming, Ok(true)) {
+                if !matches!(ticking, Ok(true)) {
                     return;
                 }
             }
-        }));
+        })
+    }
+
+    // ── conversations (G4-A §1-2) ───────────────────────────────────────────────────────────
+
+    /// The active conversation changed: show its messages from the top of a fresh list and its
+    /// draft in the composer. Rows of the previous one are dropped (rebuilt when shown again).
+    fn show_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.shown = self.state.active_id();
+        self.rows = Rows::default();
+        self.list.reset(0);
+        self.hidden_notice = None;
+        self.scrolled_up = false;
+        self.unseen = false;
+        self.copied = None;
+        self.focused_approval = None;
+        let draft = self.state.draft().to_string();
+        self.composer.update(cx, |c, cx| c.set_text(&draft, window, cx));
+        if let Some(ix) = self.state.conversations().iter().position(|c| c.id() == self.shown) {
+            self.sessions_scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
+        }
+        if self.composer_enabled() && self.state.pending_approval().is_none() {
+            window.focus(&self.composer.focus_handle(cx), cx);
+        }
+    }
+
+    fn select(&mut self, id: ConvId, window: &mut Window, cx: &mut Context<Self>) {
+        self.apply(Input::SelectConversation(id), window, cx);
+    }
+
+    fn on_new_conversation(&mut self, _: &NewConversation, window: &mut Window, cx: &mut Context<Self>) {
+        if self.close != Close::Open {
+            return;
+        }
+        self.apply(Input::NewConversation { now_ms: now_ms() }, window, cx);
+        if self.composer_enabled() {
+            window.focus(&self.composer.focus_handle(cx), cx);
+        }
+    }
+
+    /// ⌘[ / ⌘]: the conversation above / below in the list.
+    fn step_conversation(&mut self, down: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let list = self.state.conversations();
+        let Some(ix) = list.iter().position(|c| c.id() == self.state.active_id()) else { return };
+        let next = if down { ix.checked_add(1) } else { ix.checked_sub(1) };
+        if let Some(id) = next.and_then(|n| list.get(n)).map(|c| c.id()) {
+            self.select(id, window, cx);
+        }
+    }
+
+    fn on_previous_conversation(&mut self, _: &PreviousConversation, window: &mut Window, cx: &mut Context<Self>) {
+        self.step_conversation(false, window, cx);
+    }
+
+    fn on_next_conversation(&mut self, _: &NextConversation, window: &mut Window, cx: &mut Context<Self>) {
+        self.step_conversation(true, window, cx);
+    }
+
+    fn on_delete_conversation(&mut self, _: &DeleteConversation, window: &mut Window, cx: &mut Context<Self>) {
+        let id = self.state.active_id();
+        self.confirm_delete(id, window, cx);
+    }
+
+    /// Delete one conversation after the user confirms (a blank one needs no question).
+    pub(super) fn confirm_delete(&mut self, id: ConvId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.prompting || self.close != Close::Open {
+            return;
+        }
+        let Some(conversation) = self.state.conversation(id) else { return };
+        if conversation.is_blank() {
+            self.apply(Input::DeleteConversation { id, now_ms: now_ms() }, window, cx);
+            return;
+        }
+        let title: String = conversation.title().unwrap_or("New session").chars().take(60).collect();
+        let running = conversation.turn().is_some();
+        let detail = if running {
+            "Its response stops. It is removed from this Mac and cannot be restored."
+        } else {
+            "It is removed from this Mac and cannot be restored."
+        };
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            &format!("Delete \u{201c}{title}\u{201d}?"),
+            Some(detail),
+            &[PromptButton::ok("Delete"), PromptButton::cancel("Cancel")],
+            cx,
+        );
+        self.prompting = true;
+        cx.spawn_in(window, async move |this, cx| {
+            let choice = answer.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.prompting = false;
+                if choice == Ok(0) {
+                    this.apply(Input::DeleteConversation { id, now_ms: now_ms() }, window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Settings › Delete All Conversations (confirmed in the Settings window).
+    pub(crate) fn delete_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.close == Close::Open {
+            self.apply(Input::DeleteAllConversations { now_ms: now_ms() }, window, cx);
+        }
+    }
+
+    // ── settings window (G4-A §1-2) ─────────────────────────────────────────────────────────
+
+    pub(crate) fn settings_info(&self) -> SettingsInfo {
+        SettingsInfo {
+            translucent: self.translucent_choice,
+            forced_opaque: self.display.force_opaque(),
+            saving: self.store.is_some(),
+            usage: self.usage,
+            unreadable: self.unreadable_files,
+            conversations: self.state.conversations().iter().filter(|c| !c.is_blank()).count(),
+        }
+    }
+
+    fn refresh_settings(&self, cx: &mut App) {
+        if let Some(handle) = self.settings_window {
+            let _ = handle.update(cx, |_, _, cx| cx.notify());
+        }
+    }
+
+    fn on_open_settings(&mut self, _: &OpenSettings, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings_opening {
+            return;
+        }
+        if let Some(handle) = self.settings_window
+            && handle.update(cx, |_, window, _| window.activate_window()).is_ok()
+        {
+            return;
+        }
+        let app = cx.entity().downgrade();
+        let main = window.window_handle();
+        let bounds = Bounds::centered(None, size(px(theme::SETTINGS_W), px(theme::SETTINGS_H)), cx);
+        let opened = cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: Some(TitlebarOptions { title: Some("Settings".into()), ..Default::default() }),
+                is_resizable: false,
+                is_minimizable: false,
+                ..Default::default()
+            },
+            move |window, cx| cx.new(|cx| SettingsView::new(app, main, window, cx)),
+        );
+        self.settings_opening = true;
+        cx.spawn(async move |this, cx| {
+            let opened = opened.await;
+            let _ = this.update(cx, |this, _| {
+                this.settings_opening = false;
+                this.settings_window = opened.ok();
+            });
+        })
+        .detach();
     }
 
     fn failed(&self) -> bool {
@@ -935,9 +1148,8 @@ impl AppView {
     }
 
     fn header_meta(&self, turn: u64) -> Option<String> {
-        if let (Some(t), Some((number, started))) = (self.state.turn(), self.turn_clock)
+        if let (Some(t), Some(started)) = (self.state.turn(), self.clocks.get(&turn))
             && t.number == turn
-            && number == turn
         {
             if t.cancelling {
                 return Some("Stopping…".into());
@@ -986,16 +1198,55 @@ fn duration_text(d: Duration) -> String {
     }
 }
 
-/// Session row time: elapsed today ("now", "4m", "2h"), then days ("3d"). Short form and the
-/// spoken form.
-fn elapsed_text(d: Duration) -> (String, String) {
-    let s = d.as_secs();
-    match s {
-        0..60 => ("now".into(), "just now".into()),
-        60..3600 => (format!("{}m", s / 60), format!("{} minutes ago", s / 60)),
-        3600..86400 => (format!("{}h", s / 3600), format!("{} hours ago", s / 3600)),
-        _ => (format!("{}d", s / 86400), format!("{} days ago", s / 86400)),
+/// Session row time (PIXEL v0.3 §2-c): elapsed when it was today ("now", "4m", "2h"), the date
+/// before that ("Dec 6", with the year when it is not this year). Short form and the spoken form.
+fn session_time(then_ms: u64, now_ms: u64, utc_offset: i64) -> (String, String) {
+    const MONTHS: [(&str, &str); 12] = [
+        ("Jan", "January"),
+        ("Feb", "February"),
+        ("Mar", "March"),
+        ("Apr", "April"),
+        ("May", "May"),
+        ("Jun", "June"),
+        ("Jul", "July"),
+        ("Aug", "August"),
+        ("Sep", "September"),
+        ("Oct", "October"),
+        ("Nov", "November"),
+        ("Dec", "December"),
+    ];
+    let local_day = |ms: u64| (i64::try_from(ms / 1000).unwrap_or(i64::MAX) + utc_offset).div_euclid(86_400);
+    let (then_day, today) = (local_day(then_ms), local_day(now_ms));
+    if then_day >= today {
+        let s = now_ms.saturating_sub(then_ms) / 1000;
+        return match s {
+            0..60 => ("now".into(), "just now".into()),
+            60..3600 => (format!("{}m", s / 60), format!("{} minutes ago", s / 60)),
+            _ => (format!("{}h", s / 3600), format!("{} hours ago", s / 3600)),
+        };
     }
+    let (year, month, day) = civil_date(then_day);
+    let (short, long) = MONTHS[(month - 1) as usize];
+    if year == civil_date(today).0 {
+        (format!("{short} {day}"), format!("{long} {day}"))
+    } else {
+        (format!("{short} {day}, {year}"), format!("{long} {day}, {year}"))
+    }
+}
+
+/// Year, month (1-12) and day of a day count since 1970-01-01 (proleptic Gregorian; H. Hinnant's
+/// `civil_from_days`).
+fn civil_date(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    (year, month, day)
 }
 
 /// A message's full text; borrowed for user and agent text, so no per-frame copy of a long answer.
@@ -1080,6 +1331,11 @@ impl Render for AppView {
             .on_action(cx.listener(Self::on_toggle_translucency))
             .on_action(cx.listener(Self::on_focus_composer))
             .on_action(cx.listener(Self::on_stop_turn))
+            .on_action(cx.listener(Self::on_new_conversation))
+            .on_action(cx.listener(Self::on_previous_conversation))
+            .on_action(cx.listener(Self::on_next_conversation))
+            .on_action(cx.listener(Self::on_delete_conversation))
+            .on_action(cx.listener(Self::on_open_settings))
             .on_action(cx.listener(|this, _: &CloseWindow, window, cx| this.begin_close(window, cx)))
             .on_action(cx.listener(|this, _: &Quit, window, cx| this.begin_close(window, cx)))
             .size_full()
@@ -1095,5 +1351,37 @@ impl Render for AppView {
 impl Focusable for AppView {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus_handle.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DAY: u64 = 86_400_000;
+    /// 2026-12-11 12:00 UTC.
+    const NOON: u64 = 1_796_990_400_000;
+
+    #[test]
+    fn g4a_civil_dates() {
+        assert_eq!(civil_date(0), (1970, 1, 1));
+        assert_eq!(civil_date(-1), (1969, 12, 31));
+        assert_eq!(civil_date(11_016), (2000, 2, 29));
+        assert_eq!(civil_date((NOON / DAY) as i64), (2026, 12, 11));
+    }
+
+    #[test]
+    fn g4a_session_time_today_is_elapsed_earlier_is_a_date() {
+        assert_eq!(session_time(NOON, NOON + 5_000, 0).0, "now");
+        assert_eq!(session_time(NOON, NOON + 4 * 60_000, 0), ("4m".into(), "4 minutes ago".into()));
+        assert_eq!(session_time(NOON - 2 * 3_600_000, NOON, 0).0, "2h");
+        assert_eq!(session_time(NOON - 5 * DAY, NOON, 0), ("Dec 6".into(), "December 6".into()));
+        assert_eq!(session_time(NOON - 365 * DAY, NOON, 0).0, "Dec 11, 2025");
+        // The local day decides, not the UTC day.
+        let late = NOON - 13 * 3_600_000; // 23:00 UTC the day before
+        assert_eq!(session_time(late, NOON, 0).0, "Dec 10");
+        assert_eq!(session_time(late, NOON, 9 * 3600).0, "13h", "08:00 and 21:00 the same day in UTC+9");
+        // A clock that went back: never a negative time.
+        assert_eq!(session_time(NOON + 60_000, NOON, 0).0, "now");
     }
 }

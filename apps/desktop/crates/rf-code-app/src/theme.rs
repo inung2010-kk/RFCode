@@ -190,10 +190,13 @@ pub const R_CARD: Pixels = px(12.);
 /// Inset sidebar: 8pt from the window edge, 240 wide, radius 12 (v0.3 §2-a).
 pub const SIDEBAR_INSET: Pixels = px(8.);
 pub const SIDEBAR_WIDTH: Pixels = px(240.);
+/// Settings window (G4-A), fixed size.
+pub const SETTINGS_W: f32 = 520.;
+pub const SETTINGS_H: f32 = 560.;
 /// Space inside the inset panel so rows never need rounded clipping (v0.3 §2-a).
 pub const SIDEBAR_PAD: Pixels = px(6.);
-/// Session row: 52 with two lines, 32 with one (v0.3 §2-c).
-pub const SESSION_ROW_TALL: Pixels = px(52.);
+/// Session row: 32 with one line (v0.3 §2-c). The two-line 52pt row returns with the folder and
+/// branch line in G4-B.
 pub const SESSION_ROW_SHORT: Pixels = px(32.);
 pub const SELECTED_BAR: Pixels = px(2.);
 /// Window titlebar band (traffic lights live in it).

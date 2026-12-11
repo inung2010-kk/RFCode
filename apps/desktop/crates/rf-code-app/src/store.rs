@@ -36,6 +36,9 @@ pub const FILE_MAX: u64 = 5 * 1024 * 1024;
 /// Bytes read from each file at launch for its title and times.
 pub const META_PEEK: usize = 4096;
 const VERSION: u64 = 1;
+/// App settings, next to the conversation folder.
+const SETTINGS_FILE: &str = "settings.json";
+const SETTINGS_MAX: u64 = 4096;
 const MESSAGES_KEY: &[u8] = b",\"messages\":";
 
 /// Which cap a write would pass.
@@ -237,24 +240,66 @@ impl Store {
     fn write_atomic(&mut self, id: u64, bytes: &[u8]) -> io::Result<()> {
         self.ensure_dir()?;
         self.temp_seq += 1;
-        let temp = self.dir.join(format!(".{id}.{}.{}.tmp", std::process::id(), self.temp_seq));
-        let written = (|| {
-            let mut options = OpenOptions::new();
-            options.write(true).create_new(true);
-            #[cfg(unix)]
-            options.mode(0o600);
-            let mut file = options.open(&temp)?;
-            file.write_all(bytes)?;
-            file.sync_all()?;
-            drop(file);
-            fs::rename(&temp, self.path(id))?;
-            // The rename itself is durable once the folder is synced.
-            File::open(&self.dir)?.sync_all()
-        })();
-        if written.is_err() {
-            let _ = fs::remove_file(&temp);
-        }
-        written
+        let temp = format!(".{id}.{}.{}.tmp", std::process::id(), self.temp_seq);
+        write_file(&self.dir, &format!("{id}.json"), &temp, bytes)
+    }
+
+    /// Write the settings file (bytes from [`Settings::encode`]) next to the conversation folder.
+    pub fn save_settings(&mut self, bytes: &[u8]) -> io::Result<()> {
+        let root = self.dir.parent().ok_or_else(|| io::Error::other("no data folder"))?.to_path_buf();
+        fs::create_dir_all(&root)?;
+        self.temp_seq += 1;
+        let temp = format!(".settings.{}.{}.tmp", std::process::id(), self.temp_seq);
+        write_file(&root, SETTINGS_FILE, &temp, bytes)
+    }
+}
+
+/// New temporary file (0600, never an existing one) → write → fsync → rename over `name` → fsync
+/// of the folder. The temporary file is removed if any step fails.
+fn write_file(dir: &Path, name: &str, temp: &str, bytes: &[u8]) -> io::Result<()> {
+    let temp = dir.join(temp);
+    let written = (|| {
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        options.mode(0o600);
+        let mut file = options.open(&temp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&temp, dir.join(name))?;
+        // The rename itself is durable once the folder is synced.
+        File::open(dir)?.sync_all()
+    })();
+    if written.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    written
+}
+
+/// App settings (G4-A: the translucent-window choice only).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Settings {
+    pub translucent: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self { translucent: true }
+    }
+}
+
+impl Settings {
+    /// The saved settings under a data root; defaults when there is no file or it cannot be read.
+    /// One small read before the window opens.
+    pub fn read(root: &Path) -> Self {
+        let Some(bytes) = read_bounded(&root.join(SETTINGS_FILE), SETTINGS_MAX) else { return Self::default() };
+        let Ok(value) = serde_json::from_slice::<Value>(&bytes) else { return Self::default() };
+        Self { translucent: value.get("translucent").and_then(Value::as_bool).unwrap_or(true) }
+    }
+
+    pub fn encode(&self) -> Vec<u8> {
+        format!("{{\"version\":{VERSION},\"translucent\":{}}}\n", self.translucent).into_bytes()
     }
 }
 
@@ -398,6 +443,8 @@ pub enum Job {
     Save(ConvId, Vec<u8>, Sender<Result<Usage, SaveError>>),
     Delete(ConvId, Sender<Result<Usage, String>>),
     DeleteAll(Sender<Result<Usage, String>>),
+    /// Settings bytes; a failure only means the choice is not kept for the next launch.
+    SaveSettings(Vec<u8>),
 }
 
 /// One thread that does every file job in order, so a later save of a conversation always lands
@@ -462,6 +509,7 @@ impl StoreWorker {
                     Job::Save(id, bytes, reply) => drop(reply.send(store.save(id, &bytes))),
                     Job::Delete(id, reply) => drop(reply.send(store.delete(id))),
                     Job::DeleteAll(reply) => drop(reply.send(store.delete_all())),
+                    Job::SaveSettings(bytes) => drop(store.save_settings(&bytes)),
                 }
             }
         })?;
@@ -475,6 +523,13 @@ impl StoreWorker {
             let _ = jobs.send(job(reply));
         }
         answer
+    }
+
+    /// Queue a job that has no answer.
+    pub fn send(&self, job: Job) {
+        if let Some(jobs) = &self.jobs {
+            let _ = jobs.send(job);
+        }
     }
 
     /// No more jobs: wait up to `limit` for the queued ones (the quit path's saves) to finish.
@@ -727,5 +782,20 @@ mod tests {
         assert!(first.recv().unwrap().is_ok() && second.recv().unwrap().is_ok());
         assert_eq!(listing.recv().unwrap().metas[0].title, "second");
         assert!(worker.finish(Duration::from_secs(2)));
+    }
+
+    #[test]
+    fn g4a_settings_round_trip_next_to_conversations() {
+        let dir = TempDir::new("settings");
+        assert_eq!(Settings::read(&dir.0), Settings::default(), "no file: translucent on");
+        let mut store = dir.store();
+        store.save_settings(&Settings { translucent: false }.encode()).unwrap();
+        assert_eq!(Settings::read(&dir.0), Settings { translucent: false });
+        let path = dir.0.join(SETTINGS_FILE);
+        #[cfg(unix)]
+        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        fs::write(&path, b"{not json").unwrap();
+        assert_eq!(Settings::read(&dir.0), Settings::default(), "a broken file is the default");
+        assert!(!dir.0.join("conversations").exists(), "settings never create the conversation folder");
     }
 }

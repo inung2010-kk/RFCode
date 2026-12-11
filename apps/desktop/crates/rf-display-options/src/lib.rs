@@ -35,6 +35,12 @@ pub fn current() -> DisplayOptions {
     platform::current()
 }
 
+/// The local time zone's offset from UTC now, in seconds (east positive), from
+/// `NSTimeZone.localTimeZone`. For "today" and dates in the conversation list; 0 off macOS.
+pub fn utc_offset_seconds() -> i64 {
+    platform::utc_offset_seconds()
+}
+
 /// Watches for option changes while it lives; dropping it unregisters the observer and ends
 /// [`Changes::changed`]. Create and drop it on the main thread (it owns an AppKit observer).
 pub struct Watch {
@@ -148,6 +154,19 @@ mod platform {
 
     use super::DisplayOptions;
 
+    pub fn utc_offset_seconds() -> i64 {
+        use objc2::runtime::AnyObject;
+        use objc2::{class, msg_send, msg_send_id};
+        // SAFETY: `+[NSTimeZone localTimeZone]` takes no arguments and returns a retained,
+        // non-nil NSTimeZone (Foundation, macOS 10.0+); `-secondsFromGMT` takes no arguments and
+        // returns NSInteger (isize). NSTimeZone is immutable and thread-safe.
+        let seconds: isize = unsafe {
+            let zone: Retained<AnyObject> = msg_send_id![class!(NSTimeZone), localTimeZone];
+            msg_send![&*zone, secondsFromGMT]
+        };
+        seconds as i64
+    }
+
     pub fn current() -> DisplayOptions {
         // SAFETY: `sharedWorkspace` is a class method returning the retained singleton; the two
         // `accessibilityDisplayShould…` getters take no arguments and return BOOL, as declared in
@@ -201,6 +220,10 @@ mod platform {
 mod platform {
     use super::DisplayOptions;
 
+    pub fn utc_offset_seconds() -> i64 {
+        0
+    }
+
     pub fn current() -> DisplayOptions {
         DisplayOptions::default()
     }
@@ -217,6 +240,13 @@ mod platform {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn utc_offset_is_a_real_zone() {
+        // Every zone in use is within UTC-12..UTC+14.
+        let offset = utc_offset_seconds();
+        assert!((-12 * 3600..=14 * 3600).contains(&offset), "{offset}");
+    }
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::task::Wake;
 

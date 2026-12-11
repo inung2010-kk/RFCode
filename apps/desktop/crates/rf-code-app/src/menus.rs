@@ -4,7 +4,8 @@
 use gpui::{App, Menu, MenuItem, OsAction, SystemMenuType};
 
 use crate::app_view::{
-    APP_NAME, CloseWindow, FocusComposer, OpenSettings, Quit, StopTurn, ToggleSidebar, ToggleTranslucency,
+    APP_NAME, CloseWindow, DeleteConversation, FocusComposer, NewConversation, NextConversation, OpenSettings,
+    PreviousConversation, Quit, StopTurn, ToggleSidebar, ToggleTranslucency,
 };
 use crate::composer_view::{Copy, Cut, Paste, SelectAll};
 
@@ -23,13 +24,13 @@ pub fn set(cx: &mut App, state: MenuState) {
     let sidebar = if state.sidebar_open { "Hide Sidebar" } else { "Show Sidebar" };
     cx.set_menus([
         Menu::new(APP_NAME).items([
-            // Settings arrive in a later version; the item is shown, disabled (ATLAS G3 work order).
-            MenuItem::action("Settings…", OpenSettings).disabled(true),
+            MenuItem::action("Settings…", OpenSettings),
             MenuItem::separator(),
             MenuItem::os_submenu("Services", SystemMenuType::Services),
             MenuItem::separator(),
             MenuItem::action("Quit RF Code", Quit),
         ]),
+        Menu::new("File").items([MenuItem::action("New Session", NewConversation)]),
         Menu::new("Edit").items([
             MenuItem::os_action("Cut", Cut, OsAction::Cut),
             MenuItem::os_action("Copy", Copy, OsAction::Copy),
@@ -47,6 +48,11 @@ pub fn set(cx: &mut App, state: MenuState) {
         Menu::new("Conversation").items([
             MenuItem::action("Focus Message Field", FocusComposer),
             MenuItem::action("Stop Response", StopTurn),
+            MenuItem::separator(),
+            MenuItem::action("Previous Session", PreviousConversation),
+            MenuItem::action("Next Session", NextConversation),
+            MenuItem::separator(),
+            MenuItem::action("Delete Session…", DeleteConversation),
         ]),
         Menu::new("Window").items([MenuItem::action("Close Window", CloseWindow)]),
     ]);
