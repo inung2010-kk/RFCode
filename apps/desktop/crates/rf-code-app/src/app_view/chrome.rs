@@ -190,29 +190,12 @@ impl AppView {
                             .child(
                                 // Shown on hover; the menu item Conversation › Delete Session… is
                                 // the keyboard path. Both ask first.
-                                div()
-                                    .id(("session-delete", id.0))
-                                    .role(Role::Button)
-                                    .aria_label(delete_label)
-                                    .flex_none()
-                                    .size(px(20.))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .rounded(theme::R_CHIP)
-                                    .invisible()
-                                    .group_hover("session-row", |s| s.visible())
-                                    .hover(|s| s.bg(theme::bg_panel()))
-                                    .child(
-                                        Icon::Close
-                                            .element()
-                                            .size(theme::ICON_META)
-                                            .text_color(theme::text_secondary()),
-                                    )
-                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                hover_delete_button(("session-delete", id.0), delete_label, "session-row").on_click(
+                                    cx.listener(move |this, _, window, cx| {
                                         cx.stop_propagation();
                                         this.confirm_delete(id, window, cx);
-                                    })),
+                                    }),
+                                ),
                             ),
                     )
                     .into_any_element()
@@ -740,6 +723,30 @@ fn settings(cx: &mut Context<AppView>) -> Stateful<Div> {
 }
 
 /// An icon-only button: 24pt hit area, `bg.raised` on hover.
+/// Opacity hides only the pixels. Visibility::Hidden would skip GPUI's paint-time click
+/// registration, leaving an AX button whose synthetic press cannot reach its handler.
+pub(super) fn hover_delete_button(
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<SharedString>,
+    group: &'static str,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(label)
+        .flex_none()
+        .size(px(20.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(theme::R_CHIP)
+        .visible()
+        .opacity(0.)
+        .group_hover(group, |s| s.opacity(1.))
+        .hover(|s| s.bg(theme::bg_panel()))
+        .child(Icon::Close.element().size(theme::ICON_META).text_color(theme::text_secondary()))
+}
+
 fn icon_button(id: &'static str, label: &'static str, icon: Icon) -> Stateful<Div> {
     div()
         .id(id)
@@ -823,4 +830,25 @@ fn chip(id: &'static str, icon: Option<Icon>, text: &str, label: String) -> AnyE
         .when_some(icon, |d, i| d.child(i.element().size(theme::ICON_META).text_color(theme::text_secondary())))
         .child(text.to_string())
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn g4ab_hover_delete_controls_remain_visible_to_gpui_before_hover() {
+        for (id, label, group) in [
+            ("recent-remove", "Remove Project from recent folders", "recent-row"),
+            ("session-delete", "Delete Conversation", "session-row"),
+        ] {
+            let mut button = hover_delete_button((id, 7usize), label, group);
+            assert_eq!(button.style().visibility, Some(gpui::Visibility::Visible));
+            assert_eq!(button.style().opacity, Some(0.));
+            assert_eq!(gpui::Element::a11y_role(&button), Some(Role::Button));
+            let mut node = gpui::accesskit::Node::new(Role::Button);
+            gpui::Element::write_a11y_info(&button, &mut node);
+            assert_eq!(node.label(), Some(label));
+        }
+    }
 }

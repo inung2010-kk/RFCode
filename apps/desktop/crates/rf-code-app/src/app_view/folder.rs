@@ -11,7 +11,7 @@ use gpui::{
 };
 use rf_code_state::{Folder, FolderStatus, Input, SendBlock};
 
-use super::chrome::neutral_button;
+use super::chrome::{hover_delete_button, neutral_button};
 use super::{AppView, Close, StorageProblem, folder_prompt, now_ms};
 use crate::folders::{self, RecentFolders};
 use crate::icons::Icon;
@@ -258,20 +258,7 @@ impl AppView {
                 theme::META.on(div()).flex_1().min_w_0().truncate().text_color(theme::text_secondary()).child(parent),
             )
             .child(
-                div()
-                    .id(("recent-remove", ix))
-                    .role(Role::Button)
-                    .aria_label(SharedString::from(format!("Remove {name} from recent folders")))
-                    .flex_none()
-                    .size(px(20.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(theme::R_CHIP)
-                    .invisible()
-                    .group_hover("recent-row", |s| s.visible())
-                    .hover(|s| s.bg(theme::bg_panel()))
-                    .child(Icon::Close.element().size(theme::ICON_META).text_color(theme::text_secondary()))
+                hover_delete_button(("recent-remove", ix), format!("Remove {name} from recent folders"), "recent-row")
                     .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
                         this.remove_recent(&removed, window, cx);
