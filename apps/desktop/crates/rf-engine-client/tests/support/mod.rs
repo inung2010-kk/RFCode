@@ -57,9 +57,21 @@ pub const WORKSPACE_ARMS: &str = r#"
       printf '{"jsonrpc":"2.0","id":%s,"result":{"workspace":%s,"simulationOnly":true}}\n' "$id" "$ws"
       ;;"#;
 
-/// Add [`WORKSPACE_ARMS`] after the first `case "$line" in`.
+/// G4-C connection arms spliced next to [`WORKSPACE_ARMS`]: the engine's snapshot (Claude Code
+/// ready, seq 0) and its capabilities (a test build: chat allowed, fixture policy).
+pub const CONNECTION_ARMS: &str = r#"
+    *'"method":"_rf/listConnections"'*)
+      id=$(printf '%s' "$line" | /usr/bin/sed -E 's/.*"id":([0-9]+).*/\1/')
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"kinds":[{"kind":"claude_code","label":"Claude Code","available":true}],"active":{"seq":0,"kind":"claude_code","state":"ready"}}}\n' "$id"
+      ;;
+    *'"method":"_rf/connection/capabilities"'*)
+      id=$(printf '%s' "$line" | /usr/bin/sed -E 's/.*"id":([0-9]+).*/\1/')
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"version":1,"kinds":[{"kind":"claude_code","canLogin":true,"canChat":true,"executionPolicy":"fixture"},{"kind":"codex_app_server","canLogin":true,"canChat":true,"executionPolicy":"fixture"}]}}\n' "$id"
+      ;;"#;
+
+/// Add [`WORKSPACE_ARMS`] and [`CONNECTION_ARMS`] after the first `case "$line" in`.
 pub fn with_workspace(body: &str) -> String {
-    body.replacen("case \"$line\" in", &format!("case \"$line\" in{WORKSPACE_ARMS}"), 1)
+    body.replacen("case \"$line\" in", &format!("case \"$line\" in{WORKSPACE_ARMS}{CONNECTION_ARMS}"), 1)
 }
 
 /// The harness folder: the fake engine's own directory with a fixed identity it echoes back.

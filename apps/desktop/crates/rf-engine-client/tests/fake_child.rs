@@ -22,7 +22,7 @@ while IFS= read -r line; do
     *'"method":"session/new"'*)
       id=$(printf '%s' "$line" | /usr/bin/sed -E 's/.*"id":([0-9]+).*/\1/')
       printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"s"}}\n' "$id"
-      printf '{"jsonrpc":"2.0","method":"_rf/connection","params":{"seq":1,"kind":"byok","state":"ready","model":"sample"}}\n'
+      printf '{"jsonrpc":"2.0","method":"_rf/connection","params":{"seq":1,"kind":"claude_code","state":"ready","model":"sample"}}\n'
       ;;
     *'"method":"session/prompt"'*)
       id=$(printf '%s' "$line" | /usr/bin/sed -E 's/.*"id":([0-9]+).*/\1/')
@@ -125,7 +125,10 @@ fn spawn_error(config: EngineConfig) -> ClientError {
 
 /// Engine ready, the session open, no turn running (G4-A: the phase no longer says the last two).
 fn idle(state: &rf_code_state::AppState) -> bool {
-    matches!(state.phase(), EnginePhase::Ready) && state.session_id().is_some() && state.turn().is_none()
+    matches!(state.phase(), EnginePhase::Ready)
+        && state.session_id().is_some()
+        && state.turn().is_none()
+        && state.connection_block().is_none()
 }
 
 #[test]
@@ -601,14 +604,18 @@ while IFS= read -r line; do
       id=$(printf '%s' "$line" | /usr/bin/sed -E 's/.*"id":([0-9]+).*/\1/')
       printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"s"}}\n' "$id"
       printf '{"jsonrpc":"2.0","id":"srv-1","method":"fs/write_text_file","params":{"path":"/tmp/x"}}\n'
-      IFS= read -r answer
+      # The app's G4-C bootstrap requests may come first; keep only the answer to srv-1.
+      while IFS= read -r answer; do
+        case "$answer" in *'"srv-1"'*) break ;; esac
+      done
       printf '%s\n' "$answer" > "$0.capture"
       ;;
   esac
 done
 "#;
     let mut harness = Harness::start("method-not-found", script, EngineLimits::default());
-    harness.pump_until(Duration::from_secs(3), idle);
+    // Its bootstrap requests are swallowed by the loop above: wait for the session only.
+    harness.pump_until(Duration::from_secs(3), |state| state.session_id().is_some());
     let capture_path = format!("{}.capture", harness.script.display());
     let deadline = Instant::now() + Duration::from_secs(3);
     let capture = loop {
@@ -741,7 +748,17 @@ fn g4b_fake_open_is_sent_once_exactly_before_session_new_and_refresh_is_empty() 
     harness.pump_until(Duration::from_secs(3), |state| state.send_block().is_none());
     let lines = wire(&harness);
     let methods: Vec<&str> = lines.iter().filter_map(|l| l["method"].as_str()).collect();
-    assert_eq!(methods, ["initialize", "_rf/workspace/open", "session/new", "_rf/workspace/refresh"]);
+    assert_eq!(
+        methods,
+        [
+            "initialize",
+            "_rf/workspace/open",
+            "session/new",
+            "_rf/listConnections",
+            "_rf/connection/capabilities",
+            "_rf/workspace/refresh"
+        ]
+    );
     assert_eq!(
         lines[1]["params"],
         serde_json::json!({"cwd": folder.path, "expectedIdentity":
@@ -803,7 +820,17 @@ fn g4b1_fake_send_into_a_replaced_folder_loses_it() {
         assert!(!harness.state.can_send());
         let methods: Vec<String> =
             wire(&harness).iter().filter_map(|l| l["method"].as_str().map(str::to_owned)).collect();
-        assert_eq!(methods, ["initialize", "_rf/workspace/open", "session/new", "session/prompt"]);
+        assert_eq!(
+            methods,
+            [
+                "initialize",
+                "_rf/workspace/open",
+                "session/new",
+                "_rf/listConnections",
+                "_rf/connection/capabilities",
+                "session/prompt"
+            ]
+        );
     }
 }
 
@@ -845,4 +872,157 @@ fn g4b_client_refuses_a_workspace_command_for_another_folder() {
     assert!(matches!(refused, Err(ClientError::FolderMismatch)), "{refused:?}");
     assert!(matches!(client.send(Command::FlushSaves), Err(ClientError::WrongGeneration)));
     client.shutdown(Duration::from_millis(300));
+}
+
+// ── G4-C1: connection over the fake child ──────────────────────────────────────────────────────
+
+const GOOD_URL: &str = "https://auth.openai.com/api/accounts/authorize?client_id=dynamic_agent_client&response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A1455%2Fauth%2Fcallback&scope=openid%20profile%20email%20offline_access&state=abcDEF-_1&code_challenge_method=S256&code_challenge=ch4llenge";
+const ATTEMPT: &str = "a_0123456789abcdef0123456789abcdef";
+
+/// RECORDING plus sign-in arms: `_rf/login` is acknowledged with `ATTEMPT`; a ChatGPT attempt
+/// gets its page twice (the app opens it once); a cancel is answered and followed by a late
+/// `ended ok` (the app ignores it).
+fn sign_in_script() -> String {
+    let arms = r#"case "$line" in
+    *'"method":"_rf/login"'*)
+      id=$(printf '%s' "$line" | /usr/bin/sed -E 's/.*"id":([0-9]+).*/\1/')
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"attemptId":"__ATTEMPT__"}}\n' "$id"
+      case "$line" in *'"codex_app_server"'*)
+        printf '{"jsonrpc":"2.0","method":"_rf/chatgpt/openUrl","params":{"attemptId":"__ATTEMPT__","url":"%s"}}\n' '__URL__'
+        printf '{"jsonrpc":"2.0","method":"_rf/chatgpt/openUrl","params":{"attemptId":"__ATTEMPT__","url":"%s"}}\n' '__URL__'
+        ;;
+      esac
+      ;;
+    *'"method":"_rf/chatgpt/login/cancel"'*|*'"method":"_rf/claude/login/cancel"'*)
+      id=$(printf '%s' "$line" | /usr/bin/sed -E 's/.*"id":([0-9]+).*/\1/')
+      printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id"
+      printf '{"jsonrpc":"2.0","method":"_rf/claude/login/ended","params":{"attemptId":"__ATTEMPT__","ok":true}}\n'
+      printf '{"jsonrpc":"2.0","method":"_rf/chatgpt/login/ended","params":{"attemptId":"__ATTEMPT__","ok":true,"localId":"acc_1"}}\n'
+      ;;"#
+        .replace("__ATTEMPT__", ATTEMPT)
+        .replace("__URL__", GOOD_URL);
+    RECORDING.replacen("case \"$line\" in", &arms, 1)
+}
+
+/// Pump like [`Harness::pump_until`], keeping the app commands (the sign-in page) it would drop.
+fn pump_app(
+    harness: &mut Harness,
+    timeout: Duration,
+    predicate: impl Fn(&rf_code_state::AppState) -> bool,
+) -> Vec<Command> {
+    let deadline = Instant::now() + timeout;
+    let mut app = Vec::new();
+    while !predicate(&harness.state) {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        assert!(!remaining.is_zero(), "condition not reached: phase={:?}", harness.state.phase());
+        let input = harness.events.recv_timeout(remaining).expect("event before deadline");
+        for command in harness.state.reduce(input) {
+            if command.generation().is_some() {
+                harness.client.send(command).expect("send state command");
+            } else {
+                app.push(command);
+            }
+        }
+    }
+    app
+}
+
+/// Wait a little for anything late, applying it.
+fn drain(harness: &mut Harness, wait: Duration) -> Vec<Command> {
+    let mut app = Vec::new();
+    while let Ok(input) = harness.events.recv_timeout(wait) {
+        for command in harness.state.reduce(input) {
+            if command.generation().is_some() {
+                harness.client.send(command).expect("send state command");
+            } else {
+                app.push(command);
+            }
+        }
+    }
+    app
+}
+
+#[test]
+fn g4c_fake_bootstrap_makes_send_possible_and_asks_with_empty_params() {
+    let mut harness = Harness::start("g4c-boot", RECORDING, EngineLimits::default());
+    harness.pump_until(Duration::from_secs(3), idle);
+    assert_eq!(harness.state.connection().map(|c| c.kind.as_deref()), Some(Some("claude_code")));
+    harness.send_input(Input::SetDraft("q".into()));
+    assert!(harness.state.can_send());
+    let lines = wire(&harness);
+    for method in ["_rf/listConnections", "_rf/connection/capabilities"] {
+        let line = lines.iter().find(|l| l["method"] == method).expect(method);
+        assert_eq!(line["params"], serde_json::json!({}), "{method}");
+    }
+    harness.client.shutdown(Duration::from_millis(300));
+}
+
+#[test]
+fn g4c_fake_chatgpt_page_opens_once_and_settings_close_cancels_with_late_end_ignored() {
+    let mut harness = Harness::start("g4c-chatgpt", &sign_in_script(), EngineLimits::default());
+    harness.pump_until(Duration::from_secs(3), idle);
+    harness.send_input(Input::SignIn { provider: rf_code_state::Provider::ChatGpt, local_id: None });
+    let mut app = pump_app(&mut harness, Duration::from_secs(3), |s| {
+        matches!(s.connection_task(), rf_code_state::ConnectionTask::SigningIn(_))
+    });
+    app.extend(drain(&mut harness, Duration::from_millis(300)));
+    let pages: Vec<&str> = app
+        .iter()
+        .filter_map(|c| match c {
+            Command::OpenSignInPage(url) => Some(url.expose()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(pages, [GOOD_URL], "the page opens exactly once");
+    assert!(!format!("{app:?}").contains("auth.openai.com"), "the link never shows in Debug output");
+
+    // Settings closed: only this attempt is cancelled; its late `ended ok` changes nothing.
+    harness.send_input(Input::CancelSignIn);
+    pump_app(&mut harness, Duration::from_secs(3), |s| s.connection_task() == rf_code_state::ConnectionTask::Idle);
+    drain(&mut harness, Duration::from_millis(300));
+    assert_eq!(
+        harness.state.connection_outcome(),
+        Some(&rf_code_state::ConnectionOutcome::SignInCancelled(rf_code_state::Provider::ChatGpt))
+    );
+    let lines = wire(&harness);
+    let login = lines.iter().find(|l| l["method"] == "_rf/login").expect("login");
+    assert_eq!(login["params"], serde_json::json!({"kind": "codex_app_server"}));
+    let cancels: Vec<_> = lines.iter().filter(|l| l["method"] == "_rf/chatgpt/login/cancel").collect();
+    assert_eq!(cancels.len(), 1);
+    assert_eq!(cancels[0]["params"], serde_json::json!({"attemptId": ATTEMPT}));
+    harness.send_input(Input::SetDraft("q".into()));
+    assert!(harness.state.can_send(), "a finished cancel leaves the earlier ready");
+    harness.client.shutdown(Duration::from_millis(300));
+}
+
+#[test]
+fn g4c_fake_window_close_cancels_the_sign_in_and_leaves_no_child() {
+    let mut harness = Harness::start("g4c-close", &sign_in_script(), EngineLimits::default());
+    harness.pump_until(Duration::from_secs(3), idle);
+    harness.send_input(Input::SignIn { provider: rf_code_state::Provider::ClaudeCode, local_id: None });
+    harness.pump_until(Duration::from_secs(3), |s| {
+        s.connection_task() == rf_code_state::ConnectionTask::SigningIn(rf_code_state::Provider::ClaudeCode)
+    });
+    drain(&mut harness, Duration::from_millis(100));
+    let pid = harness.client.pid();
+    harness.send_input(Input::WindowClosing);
+    assert_eq!(harness.state.signing_in(), None);
+    harness.client.shutdown(Duration::from_millis(500));
+    assert_gone(pid);
+    let cancels = wire(&harness).iter().filter(|l| l["method"] == "_rf/claude/login/cancel").count();
+    assert_eq!(cancels, 1, "the attempt was cancelled before the engine stopped");
+}
+
+#[test]
+fn g4c_fake_malformed_connection_notification_fails_closed() {
+    let body = RECORDING.replacen(
+        "printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"sessionId\":\"s\"}}\\n' \"$id\"",
+        "printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"sessionId\":\"s\"}}\\n' \"$id\"\n      printf '{\"jsonrpc\":\"2.0\",\"method\":\"_rf/connection\",\"params\":{\"seq\":1,\"kind\":\"claude_code\",\"state\":\"ready\",\"token\":\"x\"}}\\n'",
+        1,
+    );
+    assert_ne!(body, RECORDING);
+    let mut harness = Harness::start("g4c-malformed", &body, EngineLimits::default());
+    harness.pump_until(Duration::from_secs(3), |s| matches!(s.phase(), EnginePhase::Failed(_)));
+    assert!(matches!(harness.state.phase(), EnginePhase::Failed(Failure::Stopped(EngineStop::ProtocolViolation))));
+    assert!(!harness.state.can_send());
 }
