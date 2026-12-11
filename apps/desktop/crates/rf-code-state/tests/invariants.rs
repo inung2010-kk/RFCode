@@ -85,7 +85,6 @@ fn connected(state: &mut AppState, out: &[Command]) {
                     code: None,
                     model: None,
                     key_hint: None,
-                    account: None,
                 };
                 reply(state, *op, Ok(ReplyBody::Connections { kinds: vec![], active }));
             }
@@ -483,7 +482,6 @@ fn stale_connection_status_is_ignored() {
         code: None,
         model: Some(model.into()),
         key_hint: Some("ab12".into()),
-        account: None,
     };
     engine(&mut state, EngineEvent::Connection(status(2, "new")));
     engine(&mut state, EngineEvent::Connection(status(2, "same-seq")));

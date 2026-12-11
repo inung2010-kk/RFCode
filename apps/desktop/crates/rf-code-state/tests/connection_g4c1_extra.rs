@@ -30,7 +30,6 @@ fn status(seq: u64, state: ConnectionState) -> ConnectionStatus {
         code: (state == ConnectionState::Error).then(|| "unsupported".into()),
         model: None,
         key_hint: None,
-        account: None,
     }
 }
 
@@ -122,7 +121,7 @@ fn assert_no_prompt(state: &mut AppState) {
 }
 
 fn login(state: &mut AppState, provider: Provider, id: &str) -> AttemptId {
-    let commands = state.reduce(Input::SignIn { provider, local_id: None });
+    let commands = state.reduce(Input::SignIn(provider));
     let pending = op(&commands, |c| match c {
         Command::Login { op, .. } => Some(*op),
         _ => None,
@@ -133,7 +132,7 @@ fn login(state: &mut AppState, provider: Provider, id: &str) -> AttemptId {
 }
 
 fn ended(provider: Provider, attempt: AttemptId, code: Option<&str>) -> EngineEvent {
-    EngineEvent::LoginEnded { provider, attempt, ok: code.is_none(), local_id: None, code: code.map(Into::into) }
+    EngineEvent::LoginEnded { provider, attempt, ok: code.is_none(), code: code.map(Into::into) }
 }
 
 #[test]
@@ -166,7 +165,7 @@ fn equal_and_lower_seq_notifications_leave_the_entire_snapshot_unchanged() {
         let before = state.connection().cloned();
         for seq in [0, newest.saturating_sub(1), newest] {
             let mut stale = status(seq, ConnectionState::Error);
-            stale.account = Some("Different account".into());
+            stale.model = Some("different-model".into());
             assert!(event(&mut state, EngineEvent::Connection(stale)).is_empty());
             assert_eq!(state.connection(), before.as_ref());
             assert!(state.can_send());
@@ -270,9 +269,9 @@ fn folder_run_and_generation_advance_and_old_folder_events_are_ignored() {
     let mut state = ready();
     let old_generation = state.generation();
     let old_run = state.folder().unwrap().run;
-    let attempt = login(&mut state, Provider::ChatGpt, ATTEMPT);
+    let attempt = login(&mut state, Provider::Codex, ATTEMPT);
     state.reduce(Input::OpenFolder { folder: folder(43), now_ms: 1 });
-    assert!(event(&mut state, ended(Provider::ChatGpt, attempt.clone(), None)).is_empty());
+    assert!(event(&mut state, ended(Provider::Codex, attempt.clone(), None)).is_empty());
     assert_eq!(state.signing_in(), None);
     state.reduce(Input::SavesFlushed { ok: true });
     let start = state.reduce(Input::EngineShutDown { generation: old_generation });
@@ -282,7 +281,7 @@ fn folder_run_and_generation_advance_and_old_folder_events_are_ignored() {
     assert_eq!(state.connection(), None);
     assert_eq!(state.capabilities(), &Capabilities::Unknown);
     for event in
-        [EngineEvent::Connection(status(u64::MAX, ConnectionState::Ready)), ended(Provider::ChatGpt, attempt, None)]
+        [EngineEvent::Connection(status(u64::MAX, ConnectionState::Ready)), ended(Provider::Codex, attempt, None)]
     {
         assert!(state.reduce(Input::Engine { generation: old_generation, event }).is_empty());
     }
@@ -353,7 +352,7 @@ fn every_connection_task_blocks_send_with_its_own_reason() {
         let mut state = ready();
         let (input, reason) = match task {
             0 => (Input::CheckConnections, "Checking connection"),
-            1 => (Input::SignIn { provider: Provider::ChatGpt, local_id: None }, "Sign-in in progress"),
+            1 => (Input::SignIn(Provider::Codex), "Sign-in in progress"),
             2 => (Input::Connect(ConnectTarget::ClaudeCode { model: None }), "Connection change in progress"),
             _ => (Input::Disconnect(Provider::ClaudeCode), "Connection change in progress"),
         };
@@ -418,7 +417,7 @@ fn disabled_or_missing_capability_never_allows_chat() {
             policy: ExecutionPolicy::Disabled,
         }],
         vec![KindCapability {
-            kind: Provider::ChatGpt.wire().into(),
+            kind: Provider::Codex.wire().into(),
             can_login: true,
             can_chat: true,
             policy: ExecutionPolicy::TextOnly,
@@ -461,7 +460,7 @@ fn provider_timeout_then_late_success_cannot_finish_a_new_attempt() {
         let old = login(&mut state, provider, ATTEMPT);
         let code = match provider {
             Provider::ClaudeCode => "claude_code_login_timeout",
-            Provider::ChatGpt => "chatgpt_login_timeout",
+            Provider::Codex => "codex_login_timeout",
         };
         event(&mut state, ended(provider, old.clone(), Some(code)));
         assert_eq!(
@@ -483,7 +482,7 @@ fn provider_timeout_then_late_success_cannot_finish_a_new_attempt() {
 fn timed_out_login_ack_does_not_accept_a_late_ack_or_success() {
     for provider in Provider::ALL {
         let mut state = ready();
-        let commands = state.reduce(Input::SignIn { provider, local_id: None });
+        let commands = state.reduce(Input::SignIn(provider));
         let pending = op(&commands, |c| match c {
             Command::Login { op, .. } => Some(*op),
             _ => None,

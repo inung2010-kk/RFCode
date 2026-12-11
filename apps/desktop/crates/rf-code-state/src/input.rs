@@ -1,7 +1,5 @@
 use crate::approval::{ApprovalRequest, Decision};
-use crate::connection::{
-    Account, AttemptId, ConnectTarget, ConnectionStatus, KindCapability, KindInfo, Provider, SignInUrl,
-};
+use crate::connection::{AttemptId, ConnectTarget, ConnectionStatus, KindCapability, KindInfo, Provider};
 use crate::conversation::StoredMeta;
 use crate::folder::{Folder, WorkspaceError, WorkspaceInfo};
 use crate::ids::{ConvId, Generation, OpId, RequestId};
@@ -82,34 +80,19 @@ pub enum Input {
     },
     /// Any window close path (close button, Cmd+W, Quit). Refuses, cancels, shuts down; final.
     WindowClosing,
-    /// Settings opened (G4-C): ask the engine for its connections, capabilities and ChatGPT
-    /// accounts once. No polling.
+    /// Settings opened (G4-C): ask the engine for its connections and capabilities once. No
+    /// polling.
     CheckConnections,
-    /// "Sign in to Claude Code" / "Sign in with ChatGPT": `_rf/login`. `local_id` signs in to that
-    /// ChatGPT account again (exactly one of the listed ones).
-    SignIn {
-        provider: Provider,
-        local_id: Option<String>,
-    },
-    /// Cancel the current sign-in attempt only (Cancel button, Settings closed). Not a sign-out.
+    /// "Sign in to Claude Code" / "Sign in with Codex CLI": `_rf/login {kind}` (no `localId`).
+    SignIn(Provider),
+    /// Cancel the current sign-in attempt only (Cancel button, Settings closed). Not a sign-out,
+    /// and for Codex it does not undo a sign-in the CLI already saved.
     CancelSignIn,
-    /// The system-browser effect rejected the link of this exact active ChatGPT attempt.
-    /// Distinct from a user's cancellation; late or foreign rejections are ignored.
-    RejectSignInLink {
-        attempt: AttemptId,
-    },
-    /// "Check connection" (Claude Code) or "Use" (ChatGPT account): `_rf/setConnection`.
+    /// "Check connection" for Codex: `_rf/codex/status {}` (r3 §3.3). Not a connection.
+    CheckCodex,
+    /// "Check connection" (Claude Code): `_rf/setConnection`.
     Connect(ConnectTarget),
-    /// Make this listed ChatGPT account the active one: `accounts/setActive`.
-    UseAccount(String),
-    /// Rename a listed ChatGPT account (display label only).
-    RenameAccount {
-        local_id: String,
-        label: String,
-    },
-    /// Sign out of a listed ChatGPT account: `accounts/signOut`.
-    SignOutAccount(String),
-    /// Make no connection active (`_rf/disconnect`). Credentials stay.
+    /// Make no connection active (`_rf/disconnect`). Never a CLI logout; credentials stay.
     Disconnect(Provider),
     Engine {
         generation: Generation,
@@ -128,11 +111,12 @@ pub enum EngineEvent {
     PermissionRequested(ApprovalRequest),
     /// `_rf/connection` status.
     Connection(ConnectionStatus),
-    /// `_rf/chatgpt/openUrl` (G4-C §3.2): the sign-in page of this attempt. Not checked yet.
-    OpenUrl { attempt: AttemptId, url: SignInUrl },
-    /// `_rf/chatgpt/login/ended` or `_rf/claude/login/ended`. `ok` is a sign-in, never a ready
+    /// `_rf/codex/login/ended` or `_rf/claude/login/ended`. `ok` is a sign-in, never a ready
     /// connection.
-    LoginEnded { provider: Provider, attempt: AttemptId, ok: bool, local_id: Option<String>, code: Option<String> },
+    LoginEnded { provider: Provider, attempt: AttemptId, ok: bool, code: Option<String> },
+    /// r3 §3.1/§5.3-9: the engine sent a deprecated `_rf/chatgpt/*` notification. The one
+    /// expected handling: connection features off for this engine (protocol incompatible).
+    ConnectionIncompatible,
     /// The connection ended (child exit, framing failure, full backlog, write error). No further
     /// writes are possible on this generation.
     Stopped(EngineStop),
@@ -159,25 +143,23 @@ pub enum ReplyBody {
         kinds: Vec<KindInfo>,
         active: ConnectionStatus,
     },
-    /// `_rf/connection/capabilities` v1.
+    /// `_rf/connection/capabilities` v2.
     Capabilities(Vec<KindCapability>),
-    /// `_rf/setConnection`, `accounts/setActive` or `_rf/disconnect`: the Status after it.
+    /// `_rf/connection/capabilities` answered a version this app does not speak (v1 or unknown):
+    /// connection features off, no fallback (r3 §3.1).
+    CapabilitiesIncompatible,
+    /// `_rf/codex/status`: only `true/chatgpt` or `false/none` reach the state (r3 §3.3-5).
+    CodexStatus {
+        signed_in: bool,
+    },
+    /// `_rf/setConnection` or `_rf/disconnect`: the Status after it.
     ConnectionChanged(ConnectionStatus),
     /// `_rf/login` accepted this attempt.
     LoginStarted {
         attempt: AttemptId,
     },
-    /// `_rf/chatgpt/login/cancel` or `_rf/claude/login/cancel` answered `{}`.
+    /// `_rf/codex/login/cancel` or `_rf/claude/login/cancel` answered `{}`.
     LoginCancelled,
-    /// `_rf/chatgpt/accounts/list`.
-    Accounts(Vec<Account>),
-    /// `accounts/rename` answered `{}`.
-    AccountRenamed,
-    /// `accounts/signOut`: exactly what the engine managed.
-    SignedOut {
-        remote_revoked: bool,
-        local_deleted: bool,
-    },
 }
 
 /// One engine session as `_rf/session/list` reports it.

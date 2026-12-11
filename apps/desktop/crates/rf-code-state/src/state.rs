@@ -5,7 +5,7 @@ mod connect;
 pub(crate) use connect::Conn;
 
 use crate::approval::{ApprovalRequest, Decision, PermissionOutcome, choose_outcome};
-use crate::connection::{AttemptId, ConnectTarget, ConnectionStatus, Provider, SignInUrl};
+use crate::connection::{AttemptId, ConnectTarget, ConnectionStatus, Provider};
 use crate::conversation::{Conversation, Session, StoredMeta, title_of};
 use crate::folder::{ActiveFolder, Folder, FolderRunId, FolderStatus, SendBlock, WorkspaceError, WorkspaceInfo};
 use crate::ids::{ConvId, Generation, OpId, RequestId};
@@ -96,43 +96,24 @@ pub enum Command {
         op: OpId,
         target: ConnectTarget,
     },
-    /// `_rf/login {kind, localId?}`.
+    /// `_rf/login {kind}` (r3 §3.1: never a `localId`).
     Login {
         generation: Generation,
         op: OpId,
         provider: Provider,
-        local_id: Option<String>,
     },
-    /// `_rf/chatgpt/login/cancel` or `_rf/claude/login/cancel {attemptId}`.
+    /// `_rf/codex/login/cancel` or `_rf/claude/login/cancel {attemptId}`, the attempt's own
+    /// namespace.
     CancelLogin {
         generation: Generation,
         op: OpId,
         provider: Provider,
         attempt: AttemptId,
     },
-    /// `_rf/chatgpt/accounts/list {}`.
-    ListAccounts {
+    /// `_rf/codex/status {}` (r3 §3.3).
+    CodexStatus {
         generation: Generation,
         op: OpId,
-    },
-    /// `_rf/chatgpt/accounts/setActive {localId}`.
-    SetActiveAccount {
-        generation: Generation,
-        op: OpId,
-        local_id: String,
-    },
-    /// `_rf/chatgpt/accounts/rename {localId, label}`.
-    RenameAccount {
-        generation: Generation,
-        op: OpId,
-        local_id: String,
-        label: String,
-    },
-    /// `_rf/chatgpt/accounts/signOut {localId}`.
-    SignOut {
-        generation: Generation,
-        op: OpId,
-        local_id: String,
     },
     /// `_rf/disconnect {kind}`.
     Disconnect {
@@ -151,12 +132,6 @@ pub enum Command {
     DeleteAllStored,
     /// App: answer [`Input::SavesFlushed`] once every save queued before this one is done.
     FlushSaves,
-    /// App: open this checked ChatGPT sign-in page in the system browser, once. Nothing else
-    /// (no WebView, no callback, no log).
-    OpenSignInPage {
-        attempt: AttemptId,
-        url: SignInUrl,
-    },
 }
 
 impl Command {
@@ -179,17 +154,13 @@ impl Command {
             | Command::SetConnection { generation, .. }
             | Command::Login { generation, .. }
             | Command::CancelLogin { generation, .. }
-            | Command::ListAccounts { generation, .. }
-            | Command::SetActiveAccount { generation, .. }
-            | Command::RenameAccount { generation, .. }
-            | Command::SignOut { generation, .. }
+            | Command::CodexStatus { generation, .. }
             | Command::Disconnect { generation, .. } => Some(*generation),
             Command::SaveConversation(_)
             | Command::LoadConversation(_)
             | Command::DeleteStored(_)
             | Command::DeleteAllStored
-            | Command::FlushSaves
-            | Command::OpenSignInPage { .. } => None,
+            | Command::FlushSaves => None,
         }
     }
 }
@@ -555,13 +526,10 @@ impl AppState {
             Input::ResolveApproval { request_id, decision } => self.resolve(&request_id, decision, &mut out),
             Input::WindowClosing => self.window_closing(&mut out),
             Input::CheckConnections => self.check_connections(&mut out),
-            Input::SignIn { provider, local_id } => self.sign_in(provider, local_id, &mut out),
+            Input::SignIn(provider) => self.sign_in(provider, &mut out),
             Input::CancelSignIn => self.cancel_sign_in(&mut out),
-            Input::RejectSignInLink { attempt } => self.reject_sign_in_link(attempt, &mut out),
+            Input::CheckCodex => self.check_codex(&mut out),
             Input::Connect(target) => self.connect(target, &mut out),
-            Input::UseAccount(local_id) => self.use_account(local_id, &mut out),
-            Input::RenameAccount { local_id, label } => self.rename_account(local_id, label, &mut out),
-            Input::SignOutAccount(local_id) => self.sign_out(local_id, &mut out),
             Input::Disconnect(provider) => self.disconnect(provider, &mut out),
             Input::Engine { generation, event } => {
                 if generation == self.generation && generation != Generation(0) {
@@ -634,6 +602,7 @@ impl AppState {
         //    to the new folder: the turn ends here, its conversation keeps its folder. A sign-in
         //    of the old engine is cancelled first; its late end is ignored.
         self.end_sign_in(out);
+        self.end_connection_checks();
         let ids: Vec<ConvId> = self.conversations.iter().map(|c| c.id).collect();
         for &id in &ids {
             self.refuse_pending(id, out);
@@ -1098,6 +1067,7 @@ impl AppState {
         // A folder switch ends here: nothing new starts. A sign-in is cancelled, not signed out.
         self.switch = None;
         self.end_sign_in(out);
+        self.end_connection_checks();
         let ids: Vec<ConvId> = self.conversations.iter().map(|c| c.id).collect();
         for &id in &ids {
             self.refuse_pending(id, out);
@@ -1143,10 +1113,10 @@ impl AppState {
             EngineEvent::AgentChunk { session_id, text } => self.chunk(&session_id, text),
             EngineEvent::PermissionRequested(request) => self.permission(request, out),
             EngineEvent::Connection(status) => self.accept_status(status),
-            EngineEvent::OpenUrl { attempt, url } => self.open_url(attempt, url, out),
-            EngineEvent::LoginEnded { provider, attempt, ok, local_id, code } => {
-                self.login_ended(provider, &attempt, ok, local_id, code, out)
+            EngineEvent::LoginEnded { provider, attempt, ok, code } => {
+                self.login_ended(provider, &attempt, ok, code, out)
             }
+            EngineEvent::ConnectionIncompatible => self.connection_incompatible(out),
             EngineEvent::Stopped(stop) => {
                 // Contract with `rf-engine-client` (G1-H3): the client closes stdin and finishes
                 // the child process group before delivering `Stopped`, so this generation cannot

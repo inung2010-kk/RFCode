@@ -2,26 +2,40 @@
 //! Send rule's connection half. Everything here belongs to one engine generation; a new engine
 //! starts from nothing (Send off until its own snapshot and capabilities).
 //!
-//! Rules (contract §2, §3):
+//! Rules (contract §2-3, Codex CLI amendment r3 §3):
 //! - A status counts only when it is the first one of this engine or has a higher `seq`. A
 //!   failed request is shown next to its action ([`ConnectionOutcome::Failed`]); it never touches
 //!   the status, so it cannot spoil an earlier ready or fake a same-seq error.
-//! - A sign-in is one attempt: the ack names it, its `openUrl` and `ended` count only for it and
-//!   only once. Cancel, a folder switch and closing the window cancel it; anything that arrives
-//!   later is ignored. A successful sign-in is never a ready connection by itself.
-//! - The sign-in page opens only after [`SignInUrl::is_allowed`], and only as an app command.
+//! - A sign-in is one attempt: the ack names it, its `ended` counts only for it and only once.
+//!   Cancel, a folder switch and closing the window cancel it in its own namespace; anything that
+//!   arrives later is ignored. A successful sign-in is never a ready connection by itself.
+//! - Codex signs in with the installed CLI. The app keeps only a per-generation observation
+//!   ([`CodexAuth`]) from `_rf/codex/status` or a sign-in end; a check result counts only while
+//!   `(FolderRunId?, Generation, connection epoch)` is still the one it started with (r3 §3.3,
+//!   R2-L2: a missing folder is one value, and None↔Some is a mismatch).
+//! - A capabilities version other than 2 or a deprecated `_rf/chatgpt/*` notification turns the
+//!   connection features off for this engine: no fallback, nothing opened (r3 §3.1, §5.3-9).
 
 use std::collections::HashMap;
 
 use super::{AppState, Command, EnginePhase};
 use crate::connection::{
-    Account, AttemptId, Capabilities, ConnectTarget, ConnectionAction, ConnectionBlock, ConnectionFailure,
+    AttemptId, Capabilities, CodexAuth, ConnectTarget, ConnectionAction, ConnectionBlock, ConnectionFailure,
     ConnectionOutcome, ConnectionState, ConnectionStatus, ConnectionTask, ExecutionPolicy, KindCapability, KindInfo,
-    Provider, SignInUrl, is_label,
+    Provider, is_label,
 };
-use crate::folder::FolderStatus;
-use crate::ids::OpId;
+use crate::folder::{FolderRunId, FolderStatus};
+use crate::ids::{Generation, OpId};
 use crate::input::{ReplyBody, ReplyError};
+
+/// What one `_rf/codex/status` was started for (r3 §3.3-2). Its result counts only while all
+/// three are unchanged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct StatusBinding {
+    run: Option<FolderRunId>,
+    generation: Generation,
+    epoch: u64,
+}
 
 /// What one connection request in flight was for.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -31,10 +45,7 @@ pub(crate) enum ConnOp {
     Set(Provider),
     Login(Provider),
     CancelLogin(AttemptId),
-    Accounts,
-    SetActive,
-    Rename,
-    SignOut,
+    CodexStatus(StatusBinding),
     Disconnect(Provider),
 }
 
@@ -48,8 +59,6 @@ pub(crate) struct Login {
     attempt: Option<AttemptId>,
     /// Cancel was asked (sent once the attempt is known).
     cancel: bool,
-    /// Its `openUrl` was handled (at most once).
-    url_seen: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -57,11 +66,17 @@ pub(crate) struct Conn {
     pub(super) status: Option<ConnectionStatus>,
     capabilities: Capabilities,
     kinds: Vec<KindInfo>,
-    accounts: Option<Vec<Account>>,
     pub(super) ops: HashMap<OpId, ConnOp>,
     login: Option<Login>,
     outcome: Option<ConnectionOutcome>,
     bootstrapped: bool,
+    /// The installed Codex CLI sign-in as last observed in this generation.
+    codex: CodexAuth,
+    /// Connection generation: grows on Disconnect, setConnection, a folder switch, window close
+    /// and protocol incompatibility, so a status check started before is stale.
+    epoch: u64,
+    /// The engine spoke an old or unknown connection protocol: features stay off for it.
+    incompatible: bool,
 }
 
 impl Conn {
@@ -86,6 +101,12 @@ fn failure_of(result: &Result<ReplyBody, ReplyError>) -> ConnectionFailure {
     }
 }
 
+/// r3 §3.2: Codex Send needs a current Ready, `canChat`, policy `user_codex` and the C2 consent
+/// tuple accepted. This build has no C2 consent, so Codex never sends, whatever the engine says.
+fn codex_chat_allowed(_: &KindCapability) -> bool {
+    false
+}
+
 impl AppState {
     // ── what the view reads ─────────────────────────────────────────────────────────────────
 
@@ -99,14 +120,14 @@ impl AppState {
         &self.conn.kinds
     }
 
-    /// The ChatGPT accounts the engine listed; `None` before or when the list failed.
-    pub fn accounts(&self) -> Option<&[Account]> {
-        self.conn.accounts.as_deref()
-    }
-
     /// The last result or failure of a connection action (shown next to it).
     pub fn connection_outcome(&self) -> Option<&ConnectionOutcome> {
         self.conn.outcome.as_ref()
+    }
+
+    /// The installed Codex CLI sign-in as last observed for this engine (never a Send reason).
+    pub fn codex_auth(&self) -> CodexAuth {
+        self.conn.codex
     }
 
     /// The provider whose sign-in runs now.
@@ -114,7 +135,7 @@ impl AppState {
         self.conn.login.as_ref().map(|l| l.provider)
     }
 
-    /// Only a live, acknowledged, not-cancelled attempt may execute a sign-in page effect.
+    /// The live, acknowledged, not-cancelled attempt.
     pub fn current_login_attempt(&self) -> Option<&AttemptId> {
         self.conn.login.as_ref().filter(|login| !login.cancel)?.attempt.as_ref()
     }
@@ -126,7 +147,8 @@ impl AppState {
     }
 
     /// Connection buttons may act: an engine runs in a bound folder, no switch, not closing.
-    /// Settings shows "Open a folder to connect a provider" without a folder.
+    /// Settings shows "Open a folder to connect a provider" without a folder (the engine runs
+    /// in the open folder, so there is none to ask).
     pub fn can_change_connection(&self) -> bool {
         matches!(self.phase, EnginePhase::Ready)
             && self.live
@@ -140,11 +162,11 @@ impl AppState {
             return ConnectionTask::SigningIn(login.provider);
         }
         let ops = &self.conn;
-        if ops.pending(|o| matches!(o, ConnOp::Set(_) | ConnOp::SetActive)) {
+        if ops.pending(|o| matches!(o, ConnOp::Set(_))) {
             ConnectionTask::Switching
-        } else if ops.pending(|o| matches!(o, ConnOp::Disconnect(_) | ConnOp::SignOut)) {
+        } else if ops.pending(|o| matches!(o, ConnOp::Disconnect(_))) {
             ConnectionTask::Disconnecting
-        } else if ops.pending(|o| matches!(o, ConnOp::List | ConnOp::Capabilities)) {
+        } else if ops.pending(|o| matches!(o, ConnOp::List | ConnOp::Capabilities | ConnOp::CodexStatus(_))) {
             ConnectionTask::Checking
         } else {
             ConnectionTask::Idle
@@ -153,7 +175,8 @@ impl AppState {
 
     /// Why the connection does not allow Send (`None`: it does). The connection half of
     /// `can_send`: active state ready AND the engine's capability for that kind allows chat AND
-    /// no connection task. Unknown, missing or unavailable capabilities refuse.
+    /// no connection task. Unknown, missing, unavailable or incompatible capabilities refuse;
+    /// Codex refuses in this build (r3 §3.2).
     pub fn connection_block(&self) -> Option<ConnectionBlock> {
         match self.connection_task() {
             ConnectionTask::Idle => {}
@@ -167,28 +190,31 @@ impl AppState {
             ConnectionState::Error => return Some(ConnectionBlock::Unavailable),
             ConnectionState::Ready => {}
         }
-        let chat = self.active_capability().is_some_and(|c| c.can_chat && c.policy != ExecutionPolicy::Disabled);
+        let chat = self.active_capability().is_some_and(|c| match Provider::from_wire(&c.kind) {
+            Some(Provider::Codex) => codex_chat_allowed(c),
+            _ => c.can_chat && matches!(c.policy, ExecutionPolicy::Fixture | ExecutionPolicy::TextOnly),
+        });
         if chat { None } else { Some(ConnectionBlock::Unavailable) }
     }
 
     // ── inputs ──────────────────────────────────────────────────────────────────────────────
 
-    fn listed(&self, local_id: &str) -> bool {
-        self.conn.accounts.as_ref().is_some_and(|accounts| accounts.iter().any(|a| a.local_id == local_id))
-    }
-
     fn can_start_connection_work(&self) -> bool {
-        self.can_change_connection() && self.connection_task() == ConnectionTask::Idle
+        self.can_change_connection() && self.connection_task() == ConnectionTask::Idle && !self.conn.incompatible
     }
 
-    /// A request without params (list, capabilities, accounts).
+    /// The engine lists the provider as not available in this build (`release_gate`).
+    fn locked(&self, provider: Provider) -> bool {
+        self.conn.kinds.iter().any(|k| k.kind == provider.wire() && !k.available)
+    }
+
+    /// A request without params (list, capabilities).
     fn conn_request(&mut self, kind: ConnOp, out: &mut Vec<Command>) {
         let op = self.alloc_op();
         let generation = self.generation;
         let command = match &kind {
             ConnOp::List => Command::ListConnections { generation, op },
             ConnOp::Capabilities => Command::ConnectionCapabilities { generation, op },
-            ConnOp::Accounts => Command::ListAccounts { generation, op },
             // The others carry params; their callers build them.
             _ => return,
         };
@@ -206,51 +232,62 @@ impl AppState {
         self.conn_request(ConnOp::Capabilities, out);
     }
 
-    /// Settings opened: list, capabilities and accounts (each at most once in flight).
+    /// Settings opened: list and capabilities (each at most once in flight).
     pub(super) fn check_connections(&mut self, out: &mut Vec<Command>) {
-        if !self.can_change_connection() {
+        if !self.can_change_connection() || self.conn.incompatible {
             return;
         }
-        self.refresh_connections(true, out);
+        self.refresh_connections(out);
     }
 
-    fn refresh_connections(&mut self, accounts: bool, out: &mut Vec<Command>) {
+    fn refresh_connections(&mut self, out: &mut Vec<Command>) {
         if !self.conn.pending(|o| *o == ConnOp::List) {
             self.conn_request(ConnOp::List, out);
         }
         if !self.conn.pending(|o| *o == ConnOp::Capabilities) {
             self.conn_request(ConnOp::Capabilities, out);
         }
-        if accounts {
-            self.refresh_accounts(out);
-        }
     }
 
-    fn refresh_accounts(&mut self, out: &mut Vec<Command>) {
-        if !self.conn.pending(|o| *o == ConnOp::Accounts) {
-            self.conn_request(ConnOp::Accounts, out);
-        }
+    /// The binding a status check started now carries (r3 §3.3-2, R2-L2).
+    fn status_binding(&self) -> StatusBinding {
+        StatusBinding { run: self.folder.as_ref().map(|f| f.run), generation: self.generation, epoch: self.conn.epoch }
     }
 
-    pub(super) fn sign_in(&mut self, provider: Provider, local_id: Option<String>, out: &mut Vec<Command>) {
-        if !self.can_start_connection_work() {
+    /// A status check started before now must not commit: Disconnect, set, folder switch, window
+    /// closing, incompatibility. The observation is no longer known.
+    pub(super) fn end_connection_checks(&mut self) {
+        self.conn.epoch += 1;
+        self.conn.codex = CodexAuth::Unchecked;
+    }
+
+    /// "Check connection" for Codex: `_rf/codex/status {}`. Never a connection and never Send.
+    pub(super) fn check_codex(&mut self, out: &mut Vec<Command>) {
+        let provider = Provider::Codex;
+        if !self.can_start_connection_work()
+            || self.conn.capabilities.of(provider.wire()).is_none()
+            || self.locked(provider)
+        {
+            return;
+        }
+        let op = self.alloc_op();
+        out.push(Command::CodexStatus { generation: self.generation, op });
+        let binding = self.status_binding();
+        self.conn.ops.insert(op, ConnOp::CodexStatus(binding));
+        self.conn.outcome = None;
+    }
+
+    pub(super) fn sign_in(&mut self, provider: Provider, out: &mut Vec<Command>) {
+        if !self.can_start_connection_work() || self.locked(provider) {
             return;
         }
         if !self.conn.capabilities.of(provider.wire()).is_some_and(|c| c.can_login) {
             return;
         }
-        let account_ok = match (&local_id, provider) {
-            (None, _) => true,
-            (Some(id), Provider::ChatGpt) => self.listed(id),
-            (Some(_), Provider::ClaudeCode) => false,
-        };
-        if !account_ok {
-            return;
-        }
         let op = self.alloc_op();
-        out.push(Command::Login { generation: self.generation, op, provider, local_id });
+        out.push(Command::Login { generation: self.generation, op, provider });
         self.conn.ops.insert(op, ConnOp::Login(provider));
-        self.conn.login = Some(Login { provider, op: Some(op), attempt: None, cancel: false, url_seen: false });
+        self.conn.login = Some(Login { provider, op: Some(op), attempt: None, cancel: false });
         self.conn.outcome = None;
     }
 
@@ -273,6 +310,7 @@ impl AppState {
         }
     }
 
+    /// Cancel in the attempt's own namespace (r3 §3.1: a cross-namespace cancel is a no-op).
     fn send_cancel(&mut self, provider: Provider, attempt: AttemptId, out: &mut Vec<Command>) {
         if !self.live {
             return;
@@ -282,8 +320,9 @@ impl AppState {
         self.conn.ops.insert(op, ConnOp::CancelLogin(attempt));
     }
 
-    /// Folder switch or window closing: the attempt is cancelled and forgotten now, so its late
-    /// ack, page or end change nothing. A pending ack is cancelled when it arrives.
+    /// Folder switch, window closing or an incompatible engine: the attempt is cancelled and
+    /// forgotten now, so its late ack or end change nothing. A pending ack is cancelled when it
+    /// arrives.
     pub(super) fn end_sign_in(&mut self, out: &mut Vec<Command>) {
         let Some(login) = self.conn.login.take() else { return };
         if let (Some(attempt), false) = (login.attempt, login.cancel) {
@@ -299,59 +338,25 @@ impl AppState {
         if self.conn.capabilities.of(provider.wire()).is_none() {
             return;
         }
-        let valid = match &target {
-            ConnectTarget::ClaudeCode { model } => model.as_deref().is_none_or(is_label),
-            ConnectTarget::ChatGpt { local_id, model } => {
-                self.listed(local_id) && model.as_deref().is_none_or(is_label)
-            }
+        let model = match &target {
+            ConnectTarget::ClaudeCode { model } | ConnectTarget::Codex { model } => model,
         };
-        if !valid {
+        if !model.as_deref().is_none_or(is_label) {
             return;
         }
+        self.conn.epoch += 1;
         let op = self.alloc_op();
         out.push(Command::SetConnection { generation: self.generation, op, target });
         self.conn.ops.insert(op, ConnOp::Set(provider));
         self.conn.outcome = None;
     }
 
-    pub(super) fn use_account(&mut self, local_id: String, out: &mut Vec<Command>) {
-        if !self.can_start_connection_work() || !self.listed(&local_id) {
-            return;
-        }
-        let op = self.alloc_op();
-        out.push(Command::SetActiveAccount { generation: self.generation, op, local_id });
-        self.conn.ops.insert(op, ConnOp::SetActive);
-        self.conn.outcome = None;
-    }
-
-    /// A display label only; it does not block Send.
-    pub(super) fn rename_account(&mut self, local_id: String, label: String, out: &mut Vec<Command>) {
-        if !self.can_change_connection() || !self.listed(&local_id) || !is_label(&label) {
-            return;
-        }
-        if self.conn.pending(|o| *o == ConnOp::Rename) {
-            return;
-        }
-        let op = self.alloc_op();
-        out.push(Command::RenameAccount { generation: self.generation, op, local_id, label });
-        self.conn.ops.insert(op, ConnOp::Rename);
-        self.conn.outcome = None;
-    }
-
-    pub(super) fn sign_out(&mut self, local_id: String, out: &mut Vec<Command>) {
-        if !self.can_start_connection_work() || !self.listed(&local_id) {
-            return;
-        }
-        let op = self.alloc_op();
-        out.push(Command::SignOut { generation: self.generation, op, local_id });
-        self.conn.ops.insert(op, ConnOp::SignOut);
-        self.conn.outcome = None;
-    }
-
+    /// Release the RF connection only: never a CLI logout (r3 §3.1).
     pub(super) fn disconnect(&mut self, provider: Provider, out: &mut Vec<Command>) {
         if !self.can_start_connection_work() {
             return;
         }
+        self.end_connection_checks();
         let op = self.alloc_op();
         out.push(Command::Disconnect { generation: self.generation, op, provider });
         self.conn.ops.insert(op, ConnOp::Disconnect(provider));
@@ -366,6 +371,15 @@ impl AppState {
         if self.conn.status.as_ref().is_none_or(|seen| status.seq > seen.seq) {
             self.conn.status = Some(status);
         }
+    }
+
+    /// r3 §3.1/§5.3-9: an old protocol. The one handling: the provider work is cancelled, the
+    /// check results are dropped, and login, chat and Send stay off for this engine.
+    pub(super) fn connection_incompatible(&mut self, out: &mut Vec<Command>) {
+        self.conn.incompatible = true;
+        self.conn.capabilities = Capabilities::Incompatible;
+        self.end_sign_in(out);
+        self.end_connection_checks();
     }
 
     fn failed(&mut self, action: ConnectionAction, result: &Result<ReplyBody, ReplyError>) {
@@ -387,43 +401,39 @@ impl AppState {
                 }
                 other => self.failed(ConnectionAction::Check, &other),
             },
-            ConnOp::Capabilities => {
+            ConnOp::Capabilities => match result {
+                _ if self.conn.incompatible => {}
+                Ok(ReplyBody::Capabilities(kinds)) => self.conn.capabilities = Capabilities::Known(kinds),
+                Ok(ReplyBody::CapabilitiesIncompatible) => self.connection_incompatible(out),
                 // `-32601` (an engine before G4-C) or any failure: nothing is allowed.
-                self.conn.capabilities = match result {
-                    Ok(ReplyBody::Capabilities(kinds)) => Capabilities::Known(kinds),
-                    _ => Capabilities::Unavailable,
-                };
-            }
-            ConnOp::Accounts => {
-                self.conn.accounts = match result {
-                    Ok(ReplyBody::Accounts(accounts)) => Some(accounts),
-                    _ => None,
-                };
-            }
+                _ => self.conn.capabilities = Capabilities::Unavailable,
+            },
+            ConnOp::CodexStatus(binding) => self.codex_status_reply(binding, result),
             ConnOp::Set(provider) => self.status_reply(ConnectionAction::Connect(provider), result),
             ConnOp::Disconnect(provider) => self.status_reply(ConnectionAction::Disconnect(provider), result),
-            ConnOp::SetActive => {
-                self.status_reply(ConnectionAction::UseAccount, result);
-                self.refresh_accounts(out);
-            }
-            ConnOp::Rename => {
-                match result {
-                    Ok(ReplyBody::AccountRenamed) => self.conn.outcome = Some(ConnectionOutcome::Renamed),
-                    other => self.failed(ConnectionAction::Rename, &other),
-                }
-                self.refresh_accounts(out);
-            }
-            ConnOp::SignOut => {
-                match result {
-                    Ok(ReplyBody::SignedOut { remote_revoked, local_deleted }) => {
-                        self.conn.outcome = Some(ConnectionOutcome::SignedOut { remote_revoked, local_deleted });
-                    }
-                    other => self.failed(ConnectionAction::SignOut, &other),
-                }
-                self.refresh_connections(true, out);
-            }
             ConnOp::Login(provider) => self.login_ack(op, provider, result, out),
             ConnOp::CancelLogin(attempt) => self.cancel_reply(&attempt, result),
+        }
+    }
+
+    /// r3 §3.3: a late result (any of the three changed) commits nothing and says nothing. A
+    /// failure invalidates the observation; only `connection_busy` leaves it as it was.
+    fn codex_status_reply(&mut self, binding: StatusBinding, result: Result<ReplyBody, ReplyError>) {
+        if binding != self.status_binding() || self.conn.incompatible {
+            return;
+        }
+        match result {
+            Ok(ReplyBody::CodexStatus { signed_in }) => {
+                self.conn.codex = if signed_in { CodexAuth::SignedIn } else { CodexAuth::SignedOut };
+                self.conn.outcome = Some(ConnectionOutcome::CodexChecked);
+            }
+            Err(ReplyError::Connection { data: Some(ref code), .. }) if code == "connection_busy" => {
+                self.failed(ConnectionAction::CheckCodex, &result);
+            }
+            other => {
+                self.conn.codex = CodexAuth::Unchecked;
+                self.failed(ConnectionAction::CheckCodex, &other);
+            }
         }
     }
 
@@ -477,45 +487,14 @@ impl AppState {
         }
     }
 
-    /// `_rf/chatgpt/openUrl`: only the current ChatGPT attempt's page, once, and only when it is
-    /// exactly the expected sign-in page. Anything else cancels the attempt.
-    pub(super) fn open_url(&mut self, attempt: AttemptId, url: SignInUrl, out: &mut Vec<Command>) {
-        let Some(login) = self.conn.login.as_mut() else { return };
-        let current = login.provider == Provider::ChatGpt && login.attempt.as_ref() == Some(&attempt);
-        if !current || login.cancel || login.url_seen {
-            return;
-        }
-        login.url_seen = true;
-        if url.is_allowed() {
-            out.push(Command::OpenSignInPage { attempt, url });
-            return;
-        }
-        self.reject_sign_in_link(attempt, out);
-    }
-
-    /// Keep the original bad-link reason after cancel acknowledgement or a late ended event.
-    /// Remove the attempt before sending CancelLogin so neither can overwrite this outcome.
-    pub(super) fn reject_sign_in_link(&mut self, attempt: AttemptId, out: &mut Vec<Command>) {
-        if self.signing_in() != Some(Provider::ChatGpt) || self.current_login_attempt() != Some(&attempt) {
-            return;
-        }
-        self.conn.login = None;
-        self.conn.outcome = Some(ConnectionOutcome::Failed {
-            action: ConnectionAction::SignIn(Provider::ChatGpt),
-            failure: ConnectionFailure::BadSignInLink,
-        });
-        self.send_cancel(Provider::ChatGpt, attempt, out);
-    }
-
-    /// `login/ended` of the current, not cancelled attempt; late, cancelled or foreign ones change
-    /// nothing. A success
-    /// refreshes the snapshot; only the engine's status can make the connection ready.
+    /// `login/ended` of the current, not cancelled attempt, in its own namespace; late,
+    /// duplicate, cancelled or foreign ones change nothing. A success refreshes the snapshot;
+    /// only the engine's status can make the connection ready.
     pub(super) fn login_ended(
         &mut self,
         provider: Provider,
         attempt: &AttemptId,
         ok: bool,
-        _local_id: Option<String>,
         code: Option<String>,
         out: &mut Vec<Command>,
     ) {
@@ -530,6 +509,10 @@ impl AppState {
             return;
         }
         self.conn.login = None;
+        if provider == Provider::Codex {
+            // The CLI signed in with ChatGPT (r3 §3.1); anything else is not known any more.
+            self.conn.codex = if ok { CodexAuth::SignedIn } else { CodexAuth::Unchecked };
+        }
         self.conn.outcome = Some(match (ok, code) {
             (true, _) => ConnectionOutcome::SignedIn(provider),
             (false, Some(code)) if code.ends_with("_login_cancelled") => ConnectionOutcome::SignInCancelled(provider),
@@ -539,7 +522,7 @@ impl AppState {
             },
         });
         if ok && self.can_change_connection() {
-            self.refresh_connections(provider == Provider::ChatGpt, out);
+            self.refresh_connections(out);
         }
     }
 }

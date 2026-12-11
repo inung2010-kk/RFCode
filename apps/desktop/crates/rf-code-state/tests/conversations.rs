@@ -65,7 +65,6 @@ fn connected(state: &mut AppState, out: &[Command]) {
                     code: None,
                     model: None,
                     key_hint: None,
-                    account: None,
                 };
                 reply(state, *op, Ok(ReplyBody::Connections { kinds: vec![], active }));
             }
