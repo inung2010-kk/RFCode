@@ -1,0 +1,42 @@
+/* RF Code application-only Free component styles. No remote assets or runtime style injection. */
+.rf-conversation { flex: 1; min-height: 0; overflow: auto; overflow-anchor: none; }
+.rf-conversation-content { max-width: 760px; margin-inline: auto; padding: 24px; display: grid; gap: 24px; }
+.rf-message { min-width: 0; color: var(--chatcn-fg, #ECECEC); }
+.rf-message > header { color: var(--chatcn-fg-muted, #A8A8A8); font-weight: 600; margin-bottom: 8px; }
+.rf-preserve { white-space: pre-wrap; overflow-wrap: anywhere; }
+.rf-button { min-height: 28px; padding: 4px 10px; border: 1px solid var(--rf-border-control, #787878); border-radius: 6px; color: inherit; background: transparent; }
+.rf-button:disabled { opacity: .55; }
+.rf-link { min-height: 28px; background: none; border: 0; color: var(--chatcn-accent, #6E9BFF); text-decoration: underline; overflow-wrap: anywhere; white-space: normal; }
+.rf-button:focus-visible, .rf-link:focus-visible, .rf-prompt textarea:focus-visible, .rf-conversation:focus-visible, .rf-code pre:focus-visible, .rf-output pre:focus-visible, .rf-diff pre:focus-visible, summary:focus-visible { outline: 2px solid var(--chatcn-accent, #6E9BFF); outline-offset: 2px; }
+.rf-tool, .rf-review { border: 1px solid var(--chatcn-border, #2E2E2E); border-radius: 10px; padding: 12px; min-width: 0; }
+.rf-tool > header, .rf-toolbar { display: flex; justify-content: space-between; gap: 12px; align-items: center; }
+.rf-status { color: var(--chatcn-fg-muted, #A8A8A8); }
+.rf-prompt { background: var(--chatcn-card, #202020); padding: 12px; border: 1px solid var(--rf-border-control, #787878); border-radius: 10px; }
+.rf-prompt textarea { display: block; width: 100%; min-height: 72px; max-height: 240px; resize: vertical; background: transparent; color: inherit; border: 0; font: inherit; }
+.rf-code, .rf-output, .rf-json, .rf-diff { min-width: 0; background: var(--chatcn-inset, #141414); border-radius: 8px; padding: 8px; }
+.rf-code pre, .rf-output pre, .rf-json pre, .rf-diff pre { max-height: 480px; overflow: auto; font: 12px/1.6 ui-monospace, "SF Mono", Menlo, monospace; white-space: pre; }
+.rf-image-placeholder { display: inline-block; color: var(--chatcn-fg-muted, #A8A8A8); }
+.rf-markdown { overflow-wrap: anywhere; }
+.rf-markdown table { border-collapse: collapse; width: 100%; }
+.rf-markdown td, .rf-markdown th { border: 1px solid var(--chatcn-border, #2E2E2E); padding: 6px; text-align: start; }
+.rf-markdown p, .rf-markdown ul { margin-block: 8px; }
+.rf-error { color: var(--rf-danger, #FF8A80); }
+.rf-empty { display: grid; justify-items: center; gap: 12px; padding: 40px; }
+.rf-diff-added, .rf-ansi-green { color: var(--rf-success, #7FD19A); }
+.rf-diff-removed, .rf-ansi-red { color: var(--rf-danger, #FF8A80); }
+.rf-ansi-amber { color: var(--rf-warn, #E8B866); }
+.rf-ansi-blue, .rf-ansi-purple, .rf-ansi-teal { color: var(--chatcn-accent, #6E9BFF); }
+.rf-ansi-strong, .rf-ansi-default { color: var(--chatcn-fg, #ECECEC); }
+.rf-ansi-muted, .rf-ansi-subtle { color: var(--chatcn-fg-muted, #A8A8A8); }
+.rf-bold { font-weight: 700; }
+.rf-italic { font-style: italic; }
+.rf-underline { text-decoration: underline; }
+.rf-strike { text-decoration: line-through; }
+.rf-spinner, .rf-caret { animation: none; }
+[data-slot="thinking-indicator"][data-motion="running"] .rf-spinner { animation: rf-pulse 1s ease-in-out infinite; }
+[data-slot="streaming-caret"][data-motion="running"] { animation: rf-pulse 1s ease-in-out infinite; }
+@keyframes rf-pulse { 50% { opacity: .35; } }
+@media (prefers-reduced-motion: reduce) {
+  .rf-spinner, .rf-caret { animation: none !important; }
+}
+

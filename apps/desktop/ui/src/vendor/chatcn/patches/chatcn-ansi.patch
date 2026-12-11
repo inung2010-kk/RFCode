@@ -1,0 +1,61 @@
+--- a/lib/chatcn-ansi.ts
++++ b/lib/chatcn-ansi.ts
+@@ -1,3 +1,5 @@
++// Adapted for RF Code from chatcn Free; upstream and patch hashes: ../source-manifest.json.
++// Application-only, read-only RF display subset; see adjacent NOTICE.md.
+ /**
+  * ANSI terminal output to theme-aware styled spans.
+  *
+@@ -5,7 +7,7 @@
+  * truecolor) and maps every color onto the kit palette: six hues (red, green, amber, blue,
+  * purple, teal) tuned for contrast in light and dark, plus four gray tones. Grays and low
+  * saturation colors go by lightness, so a tool's own palette never fights the theme. Cursor movement and other control sequences are stripped. OSC 8
+- * hyperlinks keep their text and become links. A carriage return rewinds the line, so progress
++ * hyperlink metadata is discarded; only the visible text remains. A carriage return rewinds the line, so progress
+  * bars that redraw themselves collapse to their latest frame.
+  *
+  * The parser is incremental: `push(chunk)` only reads the new text, finished lines are frozen
+@@ -29,8 +31,6 @@
+   tone?: AnsiTone
+   /** A colored background becomes that hue's tint; a gray one becomes a subtle fill. */
+   background?: "fill" | AnsiHue
+-  /** OSC 8 hyperlink target. */
+-  href?: string
+ }
+ 
+ export interface AnsiSpan {
+@@ -129,7 +129,7 @@
+   let next: AnsiStyle = { ...style }
+   for (let i = 0; i < codes.length; i++) {
+     const c = codes[i] ?? 0
+-    if (c === 0) next = next.href ? { href: next.href } : {}
++    if (c === 0) next = {}
+     else if (c === 1) next.bold = true
+     else if (c === 2) next.dim = true
+     else if (c === 3) next.italic = true
+@@ -174,8 +174,7 @@
+     a.inverse === b.inverse &&
+     a.strike === b.strike &&
+     a.tone === b.tone &&
+-    a.background === b.background &&
+-    a.href === b.href
++    a.background === b.background
+   )
+ }
+ 
+@@ -306,14 +305,7 @@
+             return
+           }
+           flush()
+-          const body = input.slice(i + 2, end)
+-          if (body.startsWith("8;")) {
+-            const href = body.slice(body.indexOf(";", 2) + 1)
+-            const next = { ...this.style }
+-            if (href) next.href = href
+-            else delete next.href
+-            this.style = next
+-          }
++          // RF: discard every OSC payload, including OSC8 links and OSC52 clipboard.
+           i = end + terminator
+           continue
+         }

@@ -1,0 +1,726 @@
+--- a/ui/file-tree.tsx
++++ b/ui/file-tree.tsx
+@@ -1,693 +1,32 @@
+-"use client"
+-
+-import { useVirtualizer } from "@tanstack/react-virtual"
+-import * as React from "react"
+-import {
+-  type ChatcnTreeRow,
+-  flattenChatcnTree,
+-  useChatcnTreeNavigation,
+-} from "@/hooks/use-chatcn-tree-navigation"
+-import {
+-  BracesIcon,
+-  ChevronRightIcon,
+-  FileArchiveIcon,
+-  FileCodeIcon,
+-  FileCogIcon,
+-  FileIcon,
+-  FileImageIcon,
+-  FileSpreadsheetIcon,
+-  FileTextIcon,
+-  FolderIcon,
+-  FolderOpenIcon,
+-  LockIcon,
+-} from "@/lib/chatcn-icons"
+-import { cn } from "@/lib/utils"
+-
+-/* -------------------------------------------------------------------------------------------------
+- * Types
+- * -----------------------------------------------------------------------------------------------*/
+-
+-type FileTreeStatus = "added" | "modified" | "deleted" | "renamed"
+-
+-interface FileTreeNode {
+-  name: string
+-  /** Present (even empty) for folders. */
+-  children?: FileTreeNode[]
+-  /** Change marker against the base, like `git status`. */
+-  status?: FileTreeStatus
+-  /** Lines added and removed, shown as `+12 −3`. */
+-  churn?: { additions: number; deletions: number }
+-  /** Override the icon picked from the extension. */
+-  icon?: React.ReactNode
+-  disabled?: boolean
++// Adapted for RF Code from chatcn Free; upstream and patch hashes: ../source-manifest.json.
++// Application-only, read-only RF display subset; see adjacent NOTICE.md.
++import type { DisplayFile } from "../lib/rf-contract";
++import { ChangedFiles, type ChangedFilesProps } from "./changed-files";
++export interface FileTreeProps extends ChangedFilesProps {}
++interface Branch { name: string; files: DisplayFile[]; children: Map<string, Branch> }
++export function FileTree({ files, onSelectFile }: FileTreeProps) {
++  if (!files?.length) return null;
++  if (files.length < 6 || files.some(file => file.pathLabel.startsWith("[outside project]") ||
++    file.pathLabel.startsWith("/") || file.pathLabel.split("/").length > 32 ||
++    file.pathLabel.split("/").includes("..")))
++    return <ChangedFiles files={files} onSelectFile={onSelectFile} />;
++  const root: Branch = { name: "", files: [], children: new Map() };
++  for (const file of files) {
++    const parts = file.pathLabel.split("/");
++    let branch = root;
++    for (const name of parts.slice(0, -1)) {
++      if (!branch.children.has(name)) branch.children.set(name, { name, files: [], children: new Map() });
++      branch = branch.children.get(name)!;
++    }
++    branch.files.push(file);
++  }
++  function render(branch: Branch): import("react").ReactNode {
++    return <ul>{[...branch.children].map(([name, child]) => <li key={name}><details open>
++      <summary>{name}/</summary>{render(child)}</details></li>)}
++      {branch.files.map(file => <li key={file.handle}>{onSelectFile ?
++        <button type="button" className="rf-link" onClick={() => onSelectFile(file.handle)}>{file.pathLabel}</button> :
++        file.pathLabel}</li>)}</ul>;
++  }
++  return <div data-slot="file-tree">{render(root)}</div>;
+ }
+ 
+-interface FileTreeProps extends Omit<React.ComponentProps<"div">, "onSelect"> {
+-  nodes: FileTreeNode[]
+-  /** Open folders, by path (`src/app`). Controlled. */
+-  expanded?: string[]
+-  /** Open folders on first render. `true` opens every folder. */
+-  defaultExpanded?: string[] | true
+-  onExpandedChange?: (expanded: string[]) => void
+-  /** Selected path. Controlled. */
+-  selected?: string | null
+-  defaultSelected?: string | null
+-  onSelectedChange?: (path: string, node: FileTreeNode) => void
+-  /** Click or Enter on a file. */
+-  onOpen?: (path: string, node: FileTreeNode) => void
+-  /** Change markers as letters (A, M, D, R) or as dots. Default `letter`. */
+-  markers?: "letter" | "dot"
+-  /** Show `+12 −3` next to changed files that have churn data. Default true. */
+-  showChurn?: boolean
+-  /** Render only the rows in view. `auto` turns on above 500 visible rows. Default `auto`. */
+-  virtualize?: boolean | "auto"
+-  /** Height of the scroll area. Required in practice when virtualizing. Default 480 then. */
+-  maxHeight?: number | string
+-  /** Shows skeleton rows in the final layout. */
+-  loading?: boolean
+-  /** Shown when `nodes` is empty. */
+-  emptyText?: React.ReactNode
+-  /** Accessible name for the tree. Default "Files". */
+-  label?: string
+-}
+-
+-/* -------------------------------------------------------------------------------------------------
+- * Helpers
+- * -----------------------------------------------------------------------------------------------*/
+-
+-const INDENT = 12
+-// The chevron glyph is optically inset in its box, so 8 px lands its stroke on a 14 px header line.
+-const PAD = 8
+-const AUTO_VIRTUALIZE = 500
+-const MINUS = "\u2212"
+-
+-const STATUS_LETTER: Record<FileTreeStatus, string> = {
+-  added: "A",
+-  modified: "M",
+-  deleted: "D",
+-  renamed: "R",
+-}
+-
+-const STATUS_LABEL: Record<FileTreeStatus, string> = {
+-  added: "Added",
+-  modified: "Modified",
+-  deleted: "Deleted",
+-  renamed: "Renamed",
+-}
+-
+-const CODE =
+-  /\.(tsx?|jsx?|mjs|cjs|py|go|rs|rb|java|kt|swift|c|cc|cpp|h|hpp|cs|php|vue|svelte|astro|sh|sql|css|scss|html)$/i
+-const DOC = /\.(mdx?|txt|rst|log)$/i
+-const DATA = /\.(json|jsonc|ya?ml|toml|xml|graphql)$/i
+-const IMAGE = /\.(png|jpe?g|gif|webp|avif|svg|ico)$/i
+-const SHEET = /\.(csv|tsv|xlsx?)$/i
+-const ARCHIVE = /\.(zip|tar|gz|tgz|rar|7z)$/i
+-const CONFIG = /(^\.|config\.|rc$|rc\.|^dockerfile$|^makefile$)/i
+-const LOCK = /(\.lock$|-lock\.(json|yaml)$|^bun\.lockb?$|^go\.sum$)/i
+-
+-/** Picks a file icon by name. Exported so other file lists can match the tree. */
+-function fileIconFor(name: string): React.ReactNode {
+-  if (LOCK.test(name)) return <LockIcon />
+-  if (CONFIG.test(name)) return <FileCogIcon />
+-  if (CODE.test(name)) return <FileCodeIcon />
+-  if (DATA.test(name)) return <BracesIcon />
+-  if (DOC.test(name)) return <FileTextIcon />
+-  if (IMAGE.test(name)) return <FileImageIcon />
+-  if (SHEET.test(name)) return <FileSpreadsheetIcon />
+-  if (ARCHIVE.test(name)) return <FileArchiveIcon />
+-  return <FileIcon />
+-}
+-
+-function joinPath(parent: string | null, name: string) {
+-  return parent ? `${parent}/${name}` : name
+-}
+-
+-function collectFolders(nodes: FileTreeNode[], parent: string | null, out: string[] = []) {
+-  for (const node of nodes) {
+-    if (!node.children) continue
+-    const path = joinPath(parent, node.name)
+-    out.push(path)
+-    collectFolders(node.children, path, out)
+-  }
+-  return out
+-}
+-
+-/** Every path in the tree, folders included. */
+-function collectPaths(nodes: FileTreeNode[], parent: string | null, out: Set<string>) {
+-  for (const node of nodes) {
+-    const path = joinPath(parent, node.name)
+-    out.add(path)
+-    if (node.children) collectPaths(node.children, path, out)
+-  }
+-  return out
+-}
+-
+-/** Folders that contain changed files somewhere below. */
+-function collectChangedFolders(nodes: FileTreeNode[], parent: string | null, out: Set<string>) {
+-  let any = false
+-  for (const node of nodes) {
+-    const path = joinPath(parent, node.name)
+-    if (node.children) {
+-      if (collectChangedFolders(node.children, path, out)) {
+-        out.add(path)
+-        any = true
+-      }
+-    } else if (node.status) any = true
+-  }
+-  return any
+-}
+-
+-function sortNodes(nodes: FileTreeNode[]) {
+-  // Folders first, then files, each alphabetical, the way every editor lists them.
+-  return [...nodes].sort((a, b) => {
+-    const af = a.children ? 0 : 1
+-    const bf = b.children ? 0 : 1
+-    return af - bf || a.name.localeCompare(b.name, undefined, { numeric: true })
+-  })
+-}
+-
+-function useControllable<T>(prop: T | undefined, initial: () => T, onChange?: (value: T) => void) {
+-  const [state, setState] = React.useState(initial)
+-  const value = prop !== undefined ? prop : state
+-  const set = React.useCallback(
+-    (next: T) => {
+-      if (prop === undefined) setState(next)
+-      onChange?.(next)
+-    },
+-    [prop, onChange],
+-  )
+-  return [value, set] as const
+-}
+-
+-function useCoarsePointer() {
+-  const [coarse, setCoarse] = React.useState(false)
+-  React.useEffect(() => {
+-    const mq = window.matchMedia?.("(pointer: coarse)")
+-    if (!mq) return
+-    setCoarse(mq.matches)
+-    const on = () => setCoarse(mq.matches)
+-    mq.addEventListener("change", on)
+-    return () => mq.removeEventListener("change", on)
+-  }, [])
+-  return coarse
+-}
+-
+-/** Paths that appeared after mount, held for a moment so new files flash once. */
+-function useFreshPaths(nodes: FileTreeNode[]) {
+-  const known = React.useRef<Set<string> | null>(null)
+-  const [fresh, setFresh] = React.useState<ReadonlySet<string>>(new Set())
+-  // Each flash owns its timer. They are not cleared when `nodes` changes again, or a tree that
+-  // updates faster than the flash (a streaming agent) would leave rows stuck highlighted.
+-  const timers = React.useRef(new Set<number>())
+-  React.useEffect(() => {
+-    const pending = timers.current
+-    return () => {
+-      for (const id of pending) window.clearTimeout(id)
+-      pending.clear()
+-    }
+-  }, [])
+-  React.useEffect(() => {
+-    const all = collectPaths(nodes, null, new Set())
+-    const prev = known.current
+-    known.current = all
+-    if (!prev) return
+-    const added = [...all].filter((p) => !prev.has(p))
+-    if (added.length === 0) return
+-    setFresh((f) => new Set([...f, ...added]))
+-    const id = window.setTimeout(() => {
+-      timers.current.delete(id)
+-      setFresh((f) => {
+-        const next = new Set(f)
+-        for (const p of added) next.delete(p)
+-        return next
+-      })
+-    }, 900)
+-    timers.current.add(id)
+-  }, [nodes])
+-  return fresh
+-}
+-
+-/* -------------------------------------------------------------------------------------------------
+- * Row
+- * -----------------------------------------------------------------------------------------------*/
+-
+-interface RowProps {
+-  row: ChatcnTreeRow<FileTreeNode>
+-  selected: boolean
+-  tabIndex: number
+-  changedFolder: boolean
+-  fresh: boolean
+-  strongGuide: string | null
+-  markers: "letter" | "dot"
+-  showChurn: boolean
+-  onRowClick: (row: ChatcnTreeRow<FileTreeNode>) => void
+-  onRowFocus: (id: string) => void
+-  style?: React.CSSProperties
+-  index?: number
+-}
+-
+-const FileTreeRow = React.memo(function FileTreeRow({
+-  row,
+-  selected,
+-  tabIndex,
+-  changedFolder,
+-  fresh,
+-  strongGuide,
+-  markers,
+-  showChurn,
+-  onRowClick,
+-  onRowFocus,
+-  style,
+-  index,
+-}: RowProps) {
+-  const { node } = row
+-  const status = node.status
+-  const depth = row.level - 1
+-  const icon =
+-    node.icon ??
+-    (row.isGroup ? row.expanded ? <FolderOpenIcon /> : <FolderIcon /> : fileIconFor(node.name))
+-
+-  return (
+-    // Keys are handled once on the tree container (roving tabindex), not per row.
+-    // biome-ignore lint/a11y/useKeyWithClickEvents: keyboard lives on role="tree"
+-    <div
+-      role="treeitem"
+-      data-slot="file-tree-item"
+-      data-tree-id={row.id}
+-      data-index={index}
+-      data-status={status}
+-      data-fresh={fresh ? "" : undefined}
+-      aria-level={row.level}
+-      aria-posinset={row.posinset}
+-      aria-setsize={row.setsize}
+-      aria-expanded={row.isGroup ? row.expanded : undefined}
+-      aria-selected={selected}
+-      aria-disabled={row.disabled || undefined}
+-      tabIndex={tabIndex}
+-      onClick={() => onRowClick(row)}
+-      onFocus={() => onRowFocus(row.id)}
+-      style={{ ...style, paddingInlineStart: PAD + depth * INDENT }}
+-      className={cn(
+-        "group/row relative isolate flex h-7 cursor-default items-center gap-1.5 pe-3.5 outline-none select-none pointer-coarse:h-9",
+-        "chatcn-text-13 text-chatcn-fg-muted",
+-        // Hover is instant: this is clicked hundreds of times a day.
+-        "hover:bg-chatcn-fill-hover hover:text-chatcn-fg",
+-        "focus-visible:outline-chatcn-accent focus-visible:outline-2 focus-visible:-outline-offset-2",
+-        selected && "bg-chatcn-fill-active text-chatcn-fg hover:bg-chatcn-fill-active",
+-        row.disabled && "opacity-50",
+-      )}
+-    >
+-      {/* New files hold a fill, then fade it out once. Opacity only, so hover stays instant. */}
+-      <span
+-        aria-hidden="true"
+-        className={cn(
+-          "bg-chatcn-fill-active pointer-events-none absolute inset-0 -z-10 opacity-0",
+-          "ease-chatcn-standard transition-opacity duration-300",
+-          fresh && "opacity-100 duration-0",
+-        )}
+-      />
+-      {/* Indentation guides: one hairline per ancestor, the active folder's line drawn stronger. */}
+-      {row.ancestors.map((ancestor, d) => (
+-        <span
+-          key={ancestor}
+-          aria-hidden="true"
+-          className={cn(
+-            "pointer-events-none absolute inset-y-0 w-px",
+-            ancestor === strongGuide ? "bg-chatcn-border-strong" : "bg-chatcn-border",
+-          )}
+-          style={{ insetInlineStart: PAD + d * INDENT + 7.5 }}
+-        />
+-      ))}
+-
+-      <span className="text-chatcn-fg-subtle grid size-4 shrink-0 place-items-center [&_svg]:size-3.5">
+-        {row.isGroup ? (
+-          <ChevronRightIcon
+-            aria-hidden="true"
+-            className={cn(
+-              "ease-chatcn-out transition-transform duration-150 motion-reduce:transition-none rtl:-scale-x-100",
+-              "group-data-[keyboard]/tree:transition-none",
+-              row.expanded && "rotate-90 rtl:-rotate-90",
+-            )}
+-          />
+-        ) : null}
+-      </span>
+-
+-      <span
+-        aria-hidden="true"
+-        className={cn(
+-          "grid size-4 shrink-0 place-items-center [&_svg]:size-4",
+-          selected
+-            ? "text-chatcn-fg"
+-            : "text-chatcn-fg-subtle group-hover/row:text-chatcn-fg-muted",
+-        )}
+-      >
+-        {icon}
+-      </span>
+-
+-      <span
+-        className={cn(
+-          "min-w-0 flex-1 truncate",
+-          status === "deleted" &&
+-            "text-chatcn-fg-subtle decoration-chatcn-fg-faint line-through decoration-1",
+-        )}
+-      >
+-        {node.name}
+-      </span>
+-
+-      {showChurn && node.churn && !row.isGroup ? (
+-        <span
+-          data-slot="file-tree-churn"
+-          className="chatcn-text-12 flex shrink-0 gap-1 font-mono tabular-nums"
+-        >
+-          {node.churn.additions > 0 ? (
+-            <span className="text-chatcn-diff-add-fg">+{node.churn.additions}</span>
+-          ) : null}
+-          {node.churn.deletions > 0 ? (
+-            <span className="text-chatcn-diff-del-fg">
+-              {MINUS}
+-              {node.churn.deletions}
+-            </span>
+-          ) : null}
+-          <span className="sr-only">
+-            {`${node.churn.additions} ${node.churn.additions === 1 ? "line" : "lines"} added, ${node.churn.deletions} removed`}
+-          </span>
+-        </span>
+-      ) : null}
+-
+-      {status ? (
+-        markers === "letter" ? (
+-          <span
+-            data-slot="file-tree-marker"
+-            title={STATUS_LABEL[status]}
+-            className={cn(
+-              "chatcn-text-12 w-3 shrink-0 text-center font-mono font-medium",
+-              status === "added" && "text-chatcn-diff-add-fg",
+-              status === "modified" && "text-chatcn-amber",
+-              status === "renamed" && "text-chatcn-blue",
+-              status === "deleted" && "text-chatcn-diff-del-fg",
+-            )}
+-          >
+-            <span aria-hidden="true">{STATUS_LETTER[status]}</span>
+-            <span className="sr-only">{STATUS_LABEL[status]}</span>
+-          </span>
+-        ) : (
+-          <span
+-            data-slot="file-tree-marker"
+-            title={STATUS_LABEL[status]}
+-            className="grid w-3 shrink-0 place-items-center"
+-          >
+-            <span
+-              aria-hidden="true"
+-              className={cn(
+-                "size-1.5 rounded-full",
+-                status === "added" && "bg-chatcn-diff-add-fg",
+-                status === "modified" && "bg-chatcn-amber",
+-                status === "renamed" && "bg-chatcn-blue",
+-                status === "deleted" && "shadow-[inset_0_0_0_1.5px_var(--chatcn-diff-del-fg)]",
+-              )}
+-            />
+-            <span className="sr-only">{STATUS_LABEL[status]}</span>
+-          </span>
+-        )
+-      ) : changedFolder && !row.expanded ? (
+-        <span title="Contains changes" className="grid w-3 shrink-0 place-items-center">
+-          <span aria-hidden="true" className="bg-chatcn-fg-faint size-1 rounded-full" />
+-          <span className="sr-only">Contains changes</span>
+-        </span>
+-      ) : null}
+-    </div>
+-  )
+-})
+-
+-/* -------------------------------------------------------------------------------------------------
+- * FileTree
+- * -----------------------------------------------------------------------------------------------*/
+-
+-function FileTree({
+-  nodes,
+-  expanded: expandedProp,
+-  defaultExpanded,
+-  onExpandedChange,
+-  selected: selectedProp,
+-  defaultSelected = null,
+-  onSelectedChange,
+-  onOpen,
+-  markers = "letter",
+-  showChurn = true,
+-  virtualize = "auto",
+-  maxHeight,
+-  loading = false,
+-  emptyText = "No files",
+-  label = "Files",
+-  className,
+-  ...props
+-}: FileTreeProps) {
+-  const [expandedList, setExpandedList] = useControllable(
+-    expandedProp,
+-    () => (defaultExpanded === true ? collectFolders(nodes, null) : (defaultExpanded ?? [])),
+-    onExpandedChange,
+-  )
+-  const expandedSet = React.useMemo(() => new Set(expandedList), [expandedList])
+-
+-  const [selectedState, setSelectedState] = React.useState<string | null>(defaultSelected)
+-  const selected = selectedProp !== undefined ? selectedProp : selectedState
+-
+-  const sorted = React.useMemo(() => {
+-    const sortDeep = (list: FileTreeNode[]): FileTreeNode[] =>
+-      sortNodes(list).map((n) => (n.children ? { ...n, children: sortDeep(n.children) } : n))
+-    return sortDeep(nodes)
+-  }, [nodes])
+-
+-  const rows = React.useMemo(
+-    () =>
+-      flattenChatcnTree(sorted, {
+-        getId: (node, parentId) => joinPath(parentId, node.name),
+-        getChildren: (node) => node.children,
+-        getLabel: (node) => node.name,
+-        isExpanded: (id) => expandedSet.has(id),
+-        isDisabled: (node) => node.disabled === true,
+-      }),
+-    [sorted, expandedSet],
+-  )
+-  const rowIndex = React.useMemo(() => new Map(rows.map((r, i) => [r.id, i])), [rows])
+-  const changedFolders = React.useMemo(() => {
+-    const out = new Set<string>()
+-    collectChangedFolders(nodes, null, out)
+-    return out
+-  }, [nodes])
+-  const fresh = useFreshPaths(nodes)
+-
+-  const [focusedId, setFocusedId] = React.useState<string | null>(selected)
+-  const [keyboard, setKeyboard] = React.useState(false)
+-  const focusRequest = React.useRef<string | null>(null)
+-  const listRef = React.useRef<HTMLDivElement>(null)
+-  const scrollRef = React.useRef<HTMLDivElement>(null)
+-
+-  const setExpanded = React.useCallback(
+-    (id: string, open: boolean) => {
+-      const has = expandedSet.has(id)
+-      if (open === has) return
+-      setExpandedList(open ? [...expandedList, id] : expandedList.filter((p) => p !== id))
+-    },
+-    [expandedSet, expandedList, setExpandedList],
+-  )
+-
+-  const select = React.useCallback(
+-    (id: string) => {
+-      const row = rows[rowIndex.get(id) ?? -1]
+-      if (!row || row.disabled) return
+-      if (selectedProp === undefined) setSelectedState(id)
+-      onSelectedChange?.(id, row.node)
+-    },
+-    [rows, rowIndex, selectedProp, onSelectedChange],
+-  )
+-
+-  const activate = React.useCallback(
+-    (id: string) => {
+-      const row = rows[rowIndex.get(id) ?? -1]
+-      if (row && !row.isGroup && !row.disabled) onOpen?.(id, row.node)
+-    },
+-    [rows, rowIndex, onOpen],
+-  )
+-
+-  const focusRow = React.useCallback((id: string) => {
+-    focusRequest.current = id
+-    setFocusedId(id)
+-  }, [])
+-
+-  const { onKeyDown, getTabIndex, tabStop } = useChatcnTreeNavigation({
+-    rows,
+-    focusedId,
+-    onFocusChange: focusRow,
+-    onExpandedChange: setExpanded,
+-    onSelect: select,
+-    onActivate: activate,
+-  })
+-
+-  // When a folder above the focused row closes, the tab stop moves to the nearest visible
+-  // ancestor instead of jumping to the top.
+-  React.useEffect(() => {
+-    if (!focusedId || rowIndex.has(focusedId)) return
+-    const parts = focusedId.split("/")
+-    for (let i = parts.length - 1; i > 0; i--) {
+-      const ancestor = parts.slice(0, i).join("/")
+-      if (rowIndex.has(ancestor)) {
+-        const hadFocus = listRef.current?.contains(document.activeElement)
+-        if (hadFocus) focusRow(ancestor)
+-        else setFocusedId(ancestor)
+-        return
+-      }
+-    }
+-  }, [focusedId, rowIndex, focusRow])
+-
+-  const coarse = useCoarsePointer()
+-  const rowHeight = coarse ? 36 : 28
+-  const virtual = virtualize === "auto" ? rows.length > AUTO_VIRTUALIZE : virtualize
+-  const virtualizer = useVirtualizer({
+-    count: virtual ? rows.length : 0,
+-    getScrollElement: () => scrollRef.current,
+-    estimateSize: () => rowHeight,
+-    overscan: 12,
+-  })
+-
+-  // Moves DOM focus after the row exists. Virtualized rows may need a scroll first.
+-  React.useLayoutEffect(() => {
+-    const id = focusRequest.current
+-    if (!id) return
+-    const find = () =>
+-      listRef.current?.querySelector<HTMLElement>(`[data-tree-id="${CSS.escape(id)}"]`)
+-    const el = find()
+-    if (el) {
+-      focusRequest.current = null
+-      el.focus({ preventScroll: virtual })
+-      if (virtual) virtualizer.scrollToIndex(rowIndex.get(id) ?? 0, { align: "auto" })
+-      return
+-    }
+-    if (virtual) {
+-      virtualizer.scrollToIndex(rowIndex.get(id) ?? 0, { align: "auto" })
+-      const raf = requestAnimationFrame(() => {
+-        const later = find()
+-        if (later) {
+-          focusRequest.current = null
+-          later.focus({ preventScroll: true })
+-        }
+-      })
+-      return () => cancelAnimationFrame(raf)
+-    }
+-  })
+-
+-  const onRowClick = React.useCallback(
+-    (row: ChatcnTreeRow<FileTreeNode>) => {
+-      if (row.disabled) return
+-      setFocusedId(row.id)
+-      if (row.isGroup) setExpanded(row.id, !row.expanded)
+-      select(row.id)
+-      if (!row.isGroup) activate(row.id)
+-    },
+-    [setExpanded, select, activate],
+-  )
+-  const onRowFocus = React.useCallback((id: string) => setFocusedId(id), [])
+-
+-  // The guide under the focused row's parent folder is drawn stronger, like an editor does.
+-  const activeRow = rows[rowIndex.get(tabStop ?? "") ?? -1]
+-  const strongGuide = activeRow
+-    ? activeRow.isGroup && activeRow.expanded
+-      ? activeRow.id
+-      : activeRow.parentId
+-    : null
+-
+-  const renderRow = (
+-    row: ChatcnTreeRow<FileTreeNode>,
+-    style?: React.CSSProperties,
+-    index?: number,
+-  ) => (
+-    <FileTreeRow
+-      key={row.id}
+-      row={row}
+-      index={index}
+-      style={style}
+-      selected={row.id === selected}
+-      tabIndex={getTabIndex(row.id)}
+-      changedFolder={changedFolders.has(row.id)}
+-      fresh={fresh.has(row.id)}
+-      strongGuide={strongGuide}
+-      markers={markers}
+-      showChurn={showChurn}
+-      onRowClick={onRowClick}
+-      onRowFocus={onRowFocus}
+-    />
+-  )
+-
+-  const height = maxHeight ?? (virtual ? 480 : undefined)
+-
+-  return (
+-    <div
+-      ref={scrollRef}
+-      data-slot="file-tree"
+-      style={{ maxHeight: height, height: virtual ? height : undefined }}
+-      // Rows scrolled under the header fade out instead of being cut mid glyph.
+-      className={cn("chatcn-scroll chatcn-scroll-fade overflow-auto py-1", className)}
+-      {...props}
+-    >
+-      {loading ? (
+-        <div
+-          role="status"
+-          aria-busy="true"
+-          aria-label={`Loading ${label.toLowerCase()}`}
+-          className="flex flex-col"
+-        >
+-          {[64, 48, 56, 40, 72, 52].map((w, i) => (
+-            <div
+-              key={i}
+-              className="flex h-7 items-center gap-1.5 pe-3.5"
+-              style={{ paddingInlineStart: PAD + (i > 0 && i < 4 ? INDENT : 0) + 22 }}
+-            >
+-              <span className="bg-chatcn-fill rounded-chatcn-xs size-4" />
+-              <span className="bg-chatcn-fill rounded-chatcn-xs h-2.5" style={{ width: `${w}%` }} />
+-            </div>
+-          ))}
+-        </div>
+-      ) : rows.length === 0 ? (
+-        <p className="chatcn-text-13 text-chatcn-fg-subtle px-3.5 py-6 text-center text-balance">
+-          {emptyText}
+-        </p>
+-      ) : (
+-        <div
+-          ref={listRef}
+-          role="tree"
+-          aria-label={label}
+-          data-keyboard={keyboard ? "" : undefined}
+-          onKeyDown={(event) => {
+-            if (!keyboard) setKeyboard(true)
+-            onKeyDown(event)
+-          }}
+-          onPointerDown={() => {
+-            if (keyboard) setKeyboard(false)
+-          }}
+-          className="group/tree relative"
+-          style={virtual ? { height: virtualizer.getTotalSize() } : undefined}
+-        >
+-          {virtual
+-            ? virtualizer.getVirtualItems().map((item) => {
+-                const row = rows[item.index]
+-                if (!row) return null
+-                return renderRow(
+-                  row,
+-                  {
+-                    position: "absolute",
+-                    insetInline: 0,
+-                    top: 0,
+-                    transform: `translateY(${item.start}px)`,
+-                  },
+-                  item.index,
+-                )
+-              })
+-            : rows.map((row) => renderRow(row))}
+-        </div>
+-      )}
+-    </div>
+-  )
+-}
+-
+-export type { FileTreeNode, FileTreeProps, FileTreeStatus }
+-export { FileTree, fileIconFor }
