@@ -31,6 +31,7 @@ use crate::bridge::{Bridge, SpawnReply};
 use crate::composer_view::{ComposerInput, Edited};
 use crate::keys::{self, ButtonKey, EscapeAction, ReturnAction};
 use crate::rows::{Rows, Source};
+use crate::store::{self, Cap, Job, SaveError, StoreWorker, Usage};
 use crate::theme::{self, Chrome};
 use crate::workspace::Workspace;
 use rf_display_options::{DisplayOptions, Watch};
@@ -77,6 +78,58 @@ enum Tone {
     Quiet,
     Busy,
     Danger,
+}
+
+/// A conversation-file problem the user should know about (non-modal card, dismissible).
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum StorageProblem {
+    /// Files at launch that are not readable conversations (skipped, left as they are).
+    Unreadable(usize),
+    /// A cap is reached: this save was refused (nothing is deleted on its own).
+    Full(Cap),
+    /// The disk refused a save.
+    SaveFailed(String),
+    /// The disk refused a delete.
+    DeleteFailed(String),
+    /// No conversation folder (no home folder) or no file thread: nothing is saved this launch.
+    Unavailable,
+}
+
+impl StorageProblem {
+    fn text(&self) -> String {
+        match self {
+            Self::Unreadable(1) => "1 saved conversation could not be read. It was skipped and left as it is.".into(),
+            Self::Unreadable(n) => {
+                format!("{n} saved conversations could not be read. They were skipped and left as they are.")
+            }
+            Self::Full(Cap::Count) => format!(
+                "Conversation storage is full ({} conversations). New messages are not saved until you delete some.",
+                store::COUNT_MAX
+            ),
+            Self::Full(Cap::Total) => format!(
+                "Conversation storage is full ({} MB). New messages are not saved until you delete some.",
+                store::TOTAL_MAX / (1024 * 1024)
+            ),
+            Self::Full(Cap::File) => format!(
+                "This conversation is too long to save (over {} MB). Its newest messages are not saved.",
+                store::FILE_MAX / (1024 * 1024)
+            ),
+            Self::SaveFailed(e) => format!("The conversation could not be saved: {e}."),
+            Self::DeleteFailed(e) => format!("The conversation file could not be deleted: {e}."),
+            Self::Unavailable => "Conversations are not saved: the storage folder is not available.".into(),
+        }
+    }
+}
+
+/// What `main` hands the window.
+pub struct Launch {
+    pub bridge: Bridge,
+    pub seed: AppState,
+    pub start: Input,
+    pub workspace: Workspace,
+    pub translucent: bool,
+    /// The conversation-file thread; `None` when there is no folder for it.
+    pub store: Option<StoreWorker>,
 }
 
 struct Status {
@@ -134,21 +187,21 @@ pub struct AppView {
     hidden_notice: Option<usize>,
     /// Last change to the transcript, for the session row's time.
     last_activity: Option<Instant>,
+    /// Conversation files (G4-A). Taken when the window closes, after the last save is queued.
+    store: Option<StoreWorker>,
+    /// Files and bytes on disk (Settings › Storage).
+    usage: Usage,
+    /// Files skipped at launch because they could not be read.
+    unreadable_files: usize,
+    storage_problem: Option<StorageProblem>,
     #[cfg(feature = "dev-frames")]
     frames: crate::frames::Frames,
     _subscriptions: Vec<Subscription>,
 }
 
 impl AppView {
-    pub fn new(
-        bridge: Bridge,
-        seed: AppState,
-        start: Input,
-        workspace: Workspace,
-        translucent: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub fn new(launch: Launch, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let Launch { bridge, seed, start, workspace, translucent, store } = launch;
         let composer = cx.new(ComposerInput::new);
         let subscriptions = vec![
             cx.subscribe_in(&composer, window, |this, composer, _: &Edited, _, cx| {
@@ -259,6 +312,10 @@ impl AppView {
             copy_epoch: 0,
             hidden_notice: None,
             last_activity: None,
+            storage_problem: store.is_none().then_some(StorageProblem::Unavailable),
+            store,
+            usage: Usage::default(),
+            unreadable_files: 0,
             #[cfg(feature = "dev-frames")]
             frames: crate::frames::Frames::new(),
             _subscriptions: subscriptions,
@@ -266,6 +323,8 @@ impl AppView {
         this.apply_chrome(window, cx);
         this.update_menus(cx);
         this.apply(start, window, cx);
+        // Saved titles after the first frame: the window never waits for the disk (§1-2).
+        cx.on_next_frame(window, |this, window, cx| this.list_saved(window, cx));
         this
     }
 
@@ -333,7 +392,7 @@ impl AppView {
         for command in commands {
             if command.generation().is_none() {
                 // Files, not the engine: never sent to the worker.
-                self.app_command(command);
+                self.app_command(command, window, cx);
                 continue;
             }
             let spawn = match command {
@@ -346,8 +405,99 @@ impl AppView {
         }
     }
 
-    /// Conversation files (G4-A store).
-    fn app_command(&mut self, _command: Command) {}
+    // ── conversation files (G4-A §1-2) ──────────────────────────────────────────────────────
+
+    /// Ask the file thread for the saved titles and times; the reducer adds them to the list.
+    fn list_saved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(store) = &self.store else { return };
+        let answer = store.request(Job::List);
+        self.await_store(answer, window, cx, |this, listing, window, cx| {
+            this.usage = listing.usage;
+            this.unreadable_files = listing.unreadable;
+            if let Some(cap) = listing.usage.full() {
+                this.storage_problem = Some(StorageProblem::Full(cap));
+            } else if listing.unreadable > 0 {
+                this.storage_problem = Some(StorageProblem::Unreadable(listing.unreadable));
+            }
+            this.apply(Input::Restored(listing.metas), window, cx);
+        });
+    }
+
+    /// Queue one file job for an app command. The answer, if any, is awaited by the caller.
+    fn queue_store(&self, command: &Command) -> Option<StoreAnswer> {
+        let store = self.store.as_ref()?;
+        Some(match *command {
+            Command::SaveConversation(id) => {
+                // Encoded here, so the file thread never sees the state; only at turn end and close.
+                let bytes = store::encode(self.state.conversation(id)?);
+                StoreAnswer::Saved(store.request(|reply| Job::Save(id, bytes, reply)))
+            }
+            Command::LoadConversation(id) => StoreAnswer::Loaded(id, store.request(|reply| Job::Load(id, reply))),
+            Command::DeleteStored(id) => StoreAnswer::Deleted(store.request(|reply| Job::Delete(id, reply))),
+            Command::DeleteAllStored => StoreAnswer::Deleted(store.request(Job::DeleteAll)),
+            _ => return None,
+        })
+    }
+
+    /// Conversation files: never sent to the engine worker, never awaited on the UI thread.
+    fn app_command(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(answer) = self.queue_store(&command) else {
+            if let Command::LoadConversation(id) = command {
+                // No file thread: the conversation cannot be read.
+                self.apply(Input::Loaded { id, messages: None }, window, cx);
+            }
+            return;
+        };
+        match answer {
+            StoreAnswer::Saved(answer) => self.await_store(answer, window, cx, |this, result, _, cx| {
+                match result {
+                    Ok(usage) => this.usage = usage,
+                    Err(SaveError::Full(cap)) => this.storage_problem = Some(StorageProblem::Full(cap)),
+                    Err(SaveError::Io(e)) => this.storage_problem = Some(StorageProblem::SaveFailed(e)),
+                }
+                cx.notify();
+            }),
+            StoreAnswer::Loaded(id, answer) => {
+                self.await_store(answer, window, cx, move |this, messages, window, cx| {
+                    this.apply(Input::Loaded { id, messages }, window, cx);
+                })
+            }
+            StoreAnswer::Deleted(answer) => self.await_store(answer, window, cx, |this, result, _, cx| {
+                match result {
+                    Ok(usage) => {
+                        this.usage = usage;
+                        if matches!(this.storage_problem, Some(StorageProblem::Full(_))) && usage.full().is_none() {
+                            this.storage_problem = None;
+                        }
+                    }
+                    Err(e) => this.storage_problem = Some(StorageProblem::DeleteFailed(e)),
+                }
+                cx.notify();
+            }),
+        }
+    }
+
+    /// Wait for a file answer on a background thread, then hand it to `then` on the UI thread.
+    fn await_store<T: Send + 'static>(
+        &self,
+        answer: Receiver<T>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let background = cx.background_executor().clone();
+        cx.spawn_in(window, async move |this, cx| {
+            // The thread stopped (window closing): nothing to show.
+            let Ok(value) = background.spawn(async move { answer.recv() }).await else { return };
+            let _ = this.update_in(cx, |this, window, cx| then(this, value, window, cx));
+        })
+        .detach();
+    }
+
+    fn dismiss_storage_problem(&mut self, cx: &mut Context<Self>) {
+        self.storage_problem = None;
+        cx.notify();
+    }
 
     /// Deliver one generation's events. Each wait is a blocking `recv` on a background-executor
     /// thread; the foreground task sleeps until it returns. Everything already queued is taken in
@@ -606,11 +756,21 @@ impl AppView {
             return;
         }
         self.close = Close::Closing;
+        // Queues the last saves (only conversations that changed) before the file thread stops.
         self.apply(Input::WindowClosing, window, cx);
         let done = self.bridge.finish();
+        // No more file jobs; the queued saves finish while the engine stops.
+        let store = self.store.as_mut().map(StoreWorker::close);
         let background = cx.background_executor().clone();
         cx.spawn(async move |this, cx| {
-            let _ = background.spawn(async move { done.recv() }).await;
+            let _ = background
+                .spawn(async move {
+                    let _ = done.recv();
+                    if let Some(store) = store {
+                        store.wait(QUIT_WAIT);
+                    }
+                })
+                .await;
             let _ = this.update(cx, |this, cx| {
                 this.close = Close::Done;
                 this.bridge.join();
@@ -630,12 +790,22 @@ impl AppView {
         if self.close == Close::Open {
             self.close = Close::Closing;
             for command in self.state.reduce(Input::WindowClosing) {
-                self.bridge.dispatch(command);
+                if command.generation().is_none() {
+                    // Queued only: the file thread finishes it below.
+                    drop(self.queue_store(&command));
+                } else {
+                    self.bridge.dispatch(command);
+                }
             }
         }
         // A second finish still waits for the worker: its reply sender is dropped only when the
         // worker exits.
+        let started = Instant::now();
         let _ = self.bridge.finish().recv_timeout(QUIT_WAIT);
+        // Also after `begin_close`: its saves may still be running when the app terminates.
+        if let Some(store) = self.store.as_mut() {
+            store.finish(QUIT_WAIT.saturating_sub(started.elapsed()).max(Duration::from_millis(500)));
+        }
         self.close = Close::Done;
     }
 
@@ -777,6 +947,13 @@ impl AppView {
         }
         self.worked.iter().rev().find(|(n, _)| *n == turn).map(|(_, d)| format!("Worked {}", duration_text(*d)))
     }
+}
+
+/// A queued file job's answer.
+enum StoreAnswer {
+    Saved(Receiver<Result<Usage, SaveError>>),
+    Loaded(rf_code_state::ConvId, Receiver<Option<Vec<Message>>>),
+    Deleted(Receiver<Result<Usage, String>>),
 }
 
 /// Rows source for message `ix`: agent text is Markdown, everything else is shown as typed.

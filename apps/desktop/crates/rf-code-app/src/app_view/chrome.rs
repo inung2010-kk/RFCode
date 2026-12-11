@@ -238,6 +238,9 @@ impl AppView {
                                 .flex_col()
                                 .gap(theme::SP2)
                                 .when(self.failed(), |d| d.child(self.error_card(window, cx)))
+                                .when_some(self.storage_problem.as_ref().map(|p| p.text()), |d, text| {
+                                    d.child(self.storage_card(text, cx))
+                                })
                                 .when(self.state.pending_approval().is_some(), |d| {
                                     d.child(self.approval_card(window, cx))
                                 })
@@ -420,6 +423,28 @@ impl AppView {
                                 })),
                         )),
                     ),
+            )
+    }
+
+    /// A conversation-file problem: non-modal, kept until dismissed or solved (G4-A §1-2).
+    fn storage_card(&self, text: String, cx: &mut Context<Self>) -> Stateful<Div> {
+        div()
+            .id("storage-problem")
+            .role(Role::Group)
+            .accessibility_id("storage-problem")
+            .aria_label(SharedString::from(text.clone()))
+            .p(theme::SP3)
+            .rounded(theme::R_CARD)
+            .bg(theme::bg_panel())
+            .border_1()
+            .border_color(theme::border_subtle())
+            .flex()
+            .items_center()
+            .gap(theme::SP2)
+            .child(div().flex_1().min_w_0().text_color(theme::text_primary()).child(text))
+            .child(
+                neutral_button("storage-dismiss", "Dismiss")
+                    .on_click(cx.listener(|this, _, _, cx| this.dismiss_storage_problem(cx))),
             )
     }
 

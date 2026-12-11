@@ -26,10 +26,8 @@ rf-code-state = { path = "../rf-code-state" }
 rf-engine-client = { path = "../rf-engine-client" }
 # G3-2: the one internal crate allowed `unsafe` (display options); this crate stays forbid.
 rf-display-options = { path = "../rf-display-options" }
-
-[dev-dependencies]
-# The development fake engine (examples/fake_engine.rs) speaks JSON-RPC; serde_json is already a
-# pinned workspace dependency, so nothing new enters Cargo.lock.
+# G4-A conversation files (serde_json::Value only, no derive). Already a pinned workspace
+# dependency used by rf-engine-client, so nothing new enters Cargo.lock.
 serde_json.workspace = true
 
 [lints]

@@ -17,6 +17,7 @@ mod keys;
 mod markdown;
 mod menus;
 mod rows;
+mod store;
 mod theme;
 mod workspace;
 
@@ -41,16 +42,22 @@ struct Options {
     translucent: bool,
     #[cfg_attr(not(feature = "dev-seed"), allow(dead_code))]
     seed_messages: usize,
+    /// `--data-dir PATH`: keep conversations and settings under PATH instead of
+    /// `~/Library/Application Support/RF Code` (measurements and tests; an absolute path only).
+    data_dir: Option<std::path::PathBuf>,
 }
 
 fn options() -> Options {
-    let mut options = Options { log_startup_timing: false, translucent: true, seed_messages: 0 };
+    let mut options = Options { log_startup_timing: false, translucent: true, seed_messages: 0, data_dir: None };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--log-startup-timing" => options.log_startup_timing = true,
             "--opaque" => options.translucent = false,
             "--seed-messages" => options.seed_messages = args.next().and_then(|n| n.parse().ok()).unwrap_or(0),
+            "--data-dir" => {
+                options.data_dir = args.next().map(std::path::PathBuf::from).filter(|p| p.is_absolute());
+            }
             _ => {}
         }
     }
@@ -161,6 +168,10 @@ fn main() {
         let seed = seeded_state(options.seed_messages);
         let log_timing = options.log_startup_timing;
         let translucent = options.translucent;
+        // Conversation files: their own thread, started now, asked for the list after the first
+        // frame. No folder (no home) or no thread: the app runs and says nothing is saved.
+        let root = options.data_dir.clone().or_else(store::Store::data_root);
+        let store = root.and_then(|root| store::StoreWorker::start(store::Store::in_root(&root)).ok());
 
         let bounds = Bounds::centered(None, size(px(theme::WINDOW_W), px(theme::WINDOW_H)), cx);
         let (lights_x, lights_y) = theme::TRAFFIC_LIGHTS;
@@ -184,7 +195,8 @@ fn main() {
                 } else {
                     Input::StartEngine
                 };
-                cx.new(|cx| AppView::new(bridge, seed, start, workspace, translucent, window, cx))
+                let launch = app_view::Launch { bridge, seed, start, workspace, translucent, store };
+                cx.new(|cx| AppView::new(launch, window, cx))
             },
         );
         cx.spawn(async move |cx| {
