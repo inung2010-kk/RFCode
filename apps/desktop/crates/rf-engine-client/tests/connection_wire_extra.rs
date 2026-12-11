@@ -777,7 +777,6 @@ fn unsupported_capability_version_and_missing_can_chat_fail_closed() {
 }
 
 #[test]
-#[ignore = "G4C1-SWIFT4-2: duplicate error.data.code keys are collapsed before connection validation"]
 fn duplicate_error_data_codes_must_fail_closed_instead_of_last_key_winning() {
     let raw = r#"{"code":-32004,"message":"Connection unavailable","data":{"code":"connection_locked","code":"unsupported"}}"#;
     let mut probe = Probe::new(&[error_line(raw)]);

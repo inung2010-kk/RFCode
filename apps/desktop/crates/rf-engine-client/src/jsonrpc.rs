@@ -80,14 +80,17 @@ struct Envelope<'a> {
     params: Option<&'a RawValue>,
     #[serde(borrow)]
     result: Option<&'a RawValue>,
-    error: Option<ErrorBody>,
+    #[serde(borrow)]
+    error: Option<ErrorBody<'a>>,
 }
 
 #[derive(Deserialize)]
-struct ErrorBody {
+struct ErrorBody<'a> {
     code: i64,
     message: Option<String>,
-    data: Option<Value>,
+    /// Raw so a repeated key is seen before `Value` keeps only the last one (G4C1-SWIFT4-2).
+    #[serde(borrow)]
+    data: Option<&'a RawValue>,
 }
 
 fn parse_id(raw: &RawValue) -> Result<WireId, JsonRpcError> {
@@ -115,8 +118,13 @@ pub fn parse(line: &[u8]) -> Result<Incoming, JsonRpcError> {
         return Ok(Incoming::Response { id, result: result.get().to_owned() });
     }
     if let Some(error) = envelope.error {
-        let data_code =
-            error.data.as_ref().and_then(|data| data.get("code")).and_then(Value::as_str).map(str::to_owned);
+        let data: Option<Value> = match error.data {
+            // A repeated key in `error.data` is ambiguous (which `code` wins?): fail closed.
+            Some(raw) if !crate::connection::unique_keys(raw.get()) => return Err(JsonRpcError),
+            Some(raw) => Some(serde_json::from_str(raw.get()).map_err(|_| JsonRpcError)?),
+            None => None,
+        };
+        let data_code = data.as_ref().and_then(|data| data.get("code")).and_then(Value::as_str).map(str::to_owned);
         return Ok(Incoming::Error { id, code: error.code, message: error.message.unwrap_or_default(), data_code });
     }
     Err(JsonRpcError)
