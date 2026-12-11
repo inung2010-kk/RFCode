@@ -839,3 +839,43 @@ describe("ATLAS L-1/L-2: dropped and unapplied messages", () => {
     expect(client.getState().display).toBe("current");
   });
 });
+
+describe("GUARD v3-m L-1: a resync reply follows the same order and generation rule", () => {
+  it("an older resync reply does not turn a newer saturated back into ok", async () => {
+    const { transport, client, channel } = await attached();
+    channel.send(channelMsg("1", "10", snapEvent({ revision: "10" })));
+    channel.send(channelMsg("1", "12", { type: "operationSettled", ...settled("o1") }));
+    expect(transport.commands("rf_ui_resync")).toHaveLength(1);
+    channel.send(channelMsg("1", "13", snapEvent({ revision: "13" }), "saturated"));
+    expect(client.getState().channelState).toBe("saturated");
+    transport.last("rf_ui_resync").reply.resolve(controlOk("1", "12", snapEvent({ revision: "12" })));
+    await flush();
+    expect(client.getState()).toMatchObject({ channelState: "saturated", snapshot: { revision: "13" } });
+  });
+  it("a reply at or after lastSequence still sets its channelState", async () => {
+    const { transport, client, channel } = await attached();
+    channel.send(channelMsg("1", "1", { type: "operationSettled", ...settled("o1") }, "saturated"));
+    expect(client.refreshDisplay()).toBe(true);
+    transport.last("rf_ui_resync").reply.resolve(controlOk("1", "1", snapEvent({ revision: "11" })));
+    await flush();
+    expect(client.getState()).toMatchObject({ channelState: "ok", display: "current", snapshot: { revision: "11" } });
+  });
+  it("an older reply still takes the final replaceRequired", async () => {
+    const { transport, client, channel } = await attached();
+    channel.send(channelMsg("1", "3", snapEvent({ revision: "13" })));
+    client.refreshDisplay();
+    transport.last("rf_ui_resync").reply.resolve(controlOk("1", "2", snapEvent(), "replaceRequired"));
+    await flush();
+    expect(client.getState().channelState).toBe("replaceRequired");
+  });
+  it("a reply snapshot of another generation does not set the state, except replaceRequired", async () => {
+    for (const [state, expected] of [["saturated", "ok"], ["replaceRequired", "replaceRequired"]] as const) {
+      const { transport, client } = await attached(snapshot(), "5");
+      client.refreshDisplay();
+      transport.last("rf_ui_resync").reply.resolve(controlOk("4", "9", snapEvent(), state));
+      await flush();
+      expect(client.getState().channelState).toBe(expected);
+      expect(client.getState().snapshot?.revision).toBe("7");
+    }
+  });
+});

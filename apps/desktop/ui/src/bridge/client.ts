@@ -195,13 +195,21 @@ export class BridgeClient {
           return;
         }
         const envelope = reply?.envelope ?? null;
-        if (!reply || reply.code !== null || !envelope || envelope.event.type !== "snapshot"
-          || envelope.viewEpoch !== this.viewEpoch) {
+        if (reply && envelope && envelope.viewEpoch !== this.viewEpoch) {
+          // GUARD v3-m L-1: a snapshot of another generation carries no state for this one;
+          // only the final replaceRequired is taken.
+          this.controlFailed(reply.channelState === "replaceRequired" ? reply : null);
+          return;
+        }
+        if (!reply || reply.code !== null || !envelope || envelope.event.type !== "snapshot") {
           this.controlFailed(reply);
           return;
         }
-        this.setChannelState(reply.channelState);
-        if (this.lastSequence === null || decimalCompare(envelope.sequence, this.lastSequence) >= 0) {
+        const current = this.lastSequence === null || decimalCompare(envelope.sequence, this.lastSequence) >= 0;
+        // GUARD v3-m L-1: the same order rule as onMessage (M-1). A reply older than a pushed message
+        // carries a state that is already over (it must not turn a newer saturated back into ok).
+        if (current || reply.channelState === "replaceRequired") this.setChannelState(reply.channelState);
+        if (current) {
           this.lastSequence = envelope.sequence;
           this.applySnapshot(envelope.event.snapshot, "current");
         } else {
