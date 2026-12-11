@@ -93,6 +93,11 @@ fn opt_field(text: &Option<String>) -> bool {
     text.as_deref().is_none_or(field)
 }
 
+/// A key that must be present but may be `null`.
+fn nullable<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
+    Option::<String>::deserialize(deserializer)
+}
+
 // ── request params ──────────────────────────────────────────────────────────────────────────
 
 pub(crate) fn set_connection_params(target: &ConnectTarget) -> Value {
@@ -134,6 +139,9 @@ pub(crate) fn cancel_method(provider: Provider) -> &'static str {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct WireStatus {
     seq: u64,
+    /// Required key, `null` allowed (G4C1-SWIFT4-3): `deserialize_with` without `default` makes
+    /// serde refuse a missing key even for an `Option`.
+    #[serde(deserialize_with = "nullable")]
     kind: Option<String>,
     state: String,
     code: Option<String>,

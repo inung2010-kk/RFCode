@@ -217,7 +217,7 @@ impl Fake {
                 }
                 status
             }
-            None => json!({"seq": self.seq, "state": "none"}),
+            None => json!({"seq": self.seq, "kind": null, "state": "none"}),
         }
     }
 

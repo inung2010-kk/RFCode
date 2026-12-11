@@ -791,13 +791,11 @@ fn duplicate_error_data_codes_must_fail_closed_instead_of_last_key_winning() {
 }
 
 #[test]
-#[ignore = "G4C1-SWIFT4-3: Status.kind is nullable but its required field is accepted when omitted"]
 fn status_result_requires_kind_field_even_when_no_provider_is_active() {
     reject_results(vec![(ResultKind::Status, r#"{"seq":0,"state":"none"}"#.into())]);
 }
 
 #[test]
-#[ignore = "G4C1-SWIFT4-3: notification Status.kind is accepted when omitted"]
 fn status_notification_requires_kind_field_even_when_no_provider_is_active() {
     reject_notes(vec![("_rf/connection".into(), r#"{"seq":0,"state":"none"}"#.into())]);
 }
