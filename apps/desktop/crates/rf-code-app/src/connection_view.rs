@@ -2,10 +2,11 @@
 //!
 //! GPUI-free so the words and the enable rules are unit tested. The engine is the only source of
 //! truth: a provider is "Connected" only while the engine's active status is ready for it; a
-//! finished sign-in is not a connection. Nothing here is a secret: the app never receives one.
+//! finished sign-in or a Codex CLI check is not a connection. Codex signs in with the user's
+//! installed Codex CLI (r3 §1): RF Code has no account list, rename, sign-out or sign-in page.
 
 use rf_code_state::{
-    Account, AppState, Capabilities, ConnectionAction, ConnectionFailure, ConnectionOutcome, ConnectionState,
+    AppState, Capabilities, CodexAuth, ConnectionAction, ConnectionFailure, ConnectionOutcome, ConnectionState,
     ConnectionStatus, ConnectionTask, ExecutionPolicy, KindCapability, KindInfo, Provider, is_known_code,
 };
 
@@ -21,7 +22,8 @@ pub struct ConnectionInfo {
     pub active: Option<ConnectionStatus>,
     pub capabilities: Capabilities,
     pub kinds: Vec<KindInfo>,
-    pub accounts: Option<Vec<Account>>,
+    /// The last Codex CLI check of this engine generation (never a connection, never polled).
+    pub codex: CodexAuth,
     pub outcome: Option<ConnectionOutcome>,
 }
 
@@ -34,13 +36,18 @@ impl ConnectionInfo {
             active: state.connection().cloned(),
             capabilities: state.capabilities().clone(),
             kinds: state.connection_kinds().to_vec(),
-            accounts: state.accounts().map(<[_]>::to_vec),
+            codex: state.codex_auth(),
             outcome: state.connection_outcome().cloned(),
         }
     }
 
     pub fn capability(&self, provider: Provider) -> Option<&KindCapability> {
         self.capabilities.of(provider.wire())
+    }
+
+    /// r3 §3.1: capabilities other than v2, or a deprecated `_rf/chatgpt/*` notification.
+    pub fn incompatible(&self) -> bool {
+        self.capabilities == Capabilities::Incompatible
     }
 
     /// The engine's active status is for this provider.
@@ -53,7 +60,7 @@ impl ConnectionInfo {
         self.kinds.iter().any(|k| k.kind == provider.wire() && !k.available)
     }
 
-    /// Start a sign-in, check or switch: nothing else runs, the engine has the provider and it is
+    /// Start a sign-in or check: nothing else runs, the engine has the provider (v2) and it is
     /// not locked (BUG-G4C1-4: a locked provider's Check connection only fails).
     pub fn can_start(&self, provider: Provider) -> bool {
         self.can_change
@@ -62,8 +69,16 @@ impl ConnectionInfo {
             && !self.locked(provider)
     }
 
+    /// "Check connection": Claude Code switches to it; Codex only asks `_rf/codex/status`.
+    pub fn can_check(&self, provider: Provider) -> bool {
+        self.can_start(provider)
+    }
+
     /// Why the provider's buttons are off, for `AXHelp` (only the reason the window can name).
     pub fn start_help(&self, provider: Provider) -> Option<&'static str> {
+        if self.incompatible() {
+            return Some(INCOMPATIBLE);
+        }
         self.locked(provider).then_some(LOCKED)
     }
 
@@ -88,6 +103,8 @@ impl ConnectionInfo {
         self.task == ConnectionTask::SigningIn(provider)
     }
 
+    /// Disconnect ends RF's own connection only (never a CLI logout). Shown while the engine's
+    /// active status is this provider's.
     pub fn can_disconnect(&self, provider: Provider) -> bool {
         self.can_change
             && self.task == ConnectionTask::Idle
@@ -95,25 +112,35 @@ impl ConnectionInfo {
             && self.active.as_ref().is_some_and(|s| s.state != ConnectionState::None)
     }
 
-    /// The account rows may act (rename does not wait for the connection task).
-    pub fn can_manage_accounts(&self) -> bool {
-        self.can_change && self.task == ConnectionTask::Idle
+    /// Fixed notes under the provider's name (r3 §1.2, §3.2).
+    pub fn notes(&self, provider: Provider) -> Vec<&'static str> {
+        match provider {
+            Provider::ClaudeCode => vec![CLAUDE_NOTE],
+            Provider::Codex => {
+                let mut notes = vec![CODEX_NOTE, CODEX_MANAGE, CODEX_DEFAULT_HOME];
+                if self.capability(provider).is_some_and(|c| !c.can_chat) {
+                    notes.push(CODEX_CHAT_UNSUPPORTED);
+                }
+                notes
+            }
+        }
     }
 
     /// One line under the provider's name.
     pub fn status_text(&self, provider: Provider) -> String {
         if !self.folder {
-            return "Open a folder to connect a provider".into();
+            return NO_FOLDER.into();
         }
         if self.signing_in(provider) {
             return match provider {
                 Provider::ClaudeCode => "Signing in with Claude Code\u{2026}".into(),
-                Provider::ChatGpt => "Finish signing in in your browser\u{2026}".into(),
+                Provider::Codex => "Signing in with the Codex CLI\u{2026}".into(),
             };
         }
         match &self.capabilities {
             Capabilities::Unknown => return "Checking\u{2026}".into(),
             Capabilities::Unavailable => return "Not available with this engine".into(),
+            Capabilities::Incompatible => return INCOMPATIBLE.into(),
             Capabilities::Known(_) if self.capability(provider).is_none() => {
                 return "Not available with this engine".into();
             }
@@ -122,38 +149,65 @@ impl ConnectionInfo {
         let Some(status) = self.active.as_ref().filter(|_| self.is_active(provider)) else {
             return match self.kinds.iter().find(|k| k.kind == provider.wire()) {
                 Some(kind) if !kind.available => LOCKED.into(),
+                _ if provider == Provider::Codex => codex_text(self.codex).into(),
                 _ => "Not connected".into(),
             };
         };
         let test = self.capability(provider).is_some_and(|c| c.policy == ExecutionPolicy::Fixture);
-        let chat = self.capability(provider).is_some_and(|c| c.can_chat && c.policy != ExecutionPolicy::Disabled);
+        // Codex chat needs the C2 consent this build does not have (r3 §3.2): never "Connected".
+        let chat = provider != Provider::Codex
+            && self.capability(provider).is_some_and(|c| {
+                c.can_chat && matches!(c.policy, ExecutionPolicy::Fixture | ExecutionPolicy::TextOnly)
+            });
         match status.state {
             ConnectionState::Ready if !chat => "Connected, but this build cannot send messages with it".into(),
             ConnectionState::Ready => {
                 let mut text = String::from(if test { "Test connection" } else { "Connected" });
-                if let Some(account) = &status.account {
-                    text.push_str(&format!(" \u{b7} {account}"));
-                }
                 if let Some(model) = &status.model {
                     text.push_str(&format!(" \u{b7} {model}"));
                 }
                 text
             }
             ConnectionState::Error => format!("Not connected: {}", code_text(status.code.as_deref())),
+            ConnectionState::None if provider == Provider::Codex => codex_text(self.codex).into(),
             ConnectionState::None => "Not connected".into(),
         }
     }
 }
 
-/// How the two providers differ (contract §1: shown in Settings).
+/// The Codex CLI check result in words. A check is not a connection and says nothing about
+/// plan, model access or the network (r3 §3.2).
+fn codex_text(auth: CodexAuth) -> &'static str {
+    match auth {
+        CodexAuth::Unchecked => "Not checked",
+        CodexAuth::SignedOut => "Not signed in to the Codex CLI",
+        CodexAuth::SignedIn => "Signed in to the Codex CLI",
+    }
+}
+
+/// How the providers differ (contract §1: shown in Settings).
 pub const CLAUDE_NOTE: &str = "Uses the Claude Code app installed on this Mac. Claude Code signs in with its own \
                                account and keeps its own sign-in; RF Code never sees it.";
-pub const CHATGPT_NOTE: &str = "Signs in through your browser. The RF Code engine keeps the sign-in on this Mac; \
-                                this window never sees it.";
+pub const CODEX_NOTE: &str = "Uses the Codex CLI installed on this Mac. The Codex CLI signs in with ChatGPT and \
+                              keeps its own sign-in; RF Code never sees it.";
+/// r3 §1.2 fixed texts.
+pub const CODEX_SIGN_IN_IN_CLI: &str = "Sign in using the installed Codex CLI, then choose Check connection.";
+pub const CODEX_MANAGE: &str = "Manage this sign-in in the installed Codex CLI.";
+pub const CODEX_DEFAULT_HOME: &str =
+    "RF Code checks the default Codex CLI sign-in location. Custom CODEX_HOME locations are not supported.";
+pub const CODEX_INSTALL: &str = "RF Code supports Codex CLI installed with Homebrew or npm.";
+pub const CODEX_CHAT_UNSUPPORTED: &str = "This Codex CLI version is not supported for chat yet. Sign-in checks still \
+                                          work. Update RF Code when support is available.";
+/// RF stops its own attempt; a sign-in the CLI already saved stays (r3 §3.1).
+pub const CODEX_CANCELLED: &str = "Sign-in cancelled. If the Codex CLI already finished signing in, it keeps that \
+                                   sign-in; choose Check connection to see it.";
+pub const INCOMPATIBLE: &str = "This engine uses a connection protocol this version of RF Code does not support. \
+                                Connection features are off.";
 pub const NO_FOLDER: &str = "Open a folder to connect a provider";
 pub const LOCKED: &str = "Locked in this version";
 
-/// A fixed engine code in words. Unknown codes are a general error, never ready.
+/// A fixed engine code in words. Unknown codes (the old `chatgpt_*` too) are a general error,
+/// never ready.
 pub fn code_text(code: Option<&str>) -> String {
     let Some(code) = code.filter(|c| is_known_code(c)) else { return "the connection failed".into() };
     let text = match code {
@@ -164,68 +218,80 @@ pub fn code_text(code: Option<&str>) -> String {
         "no_connection" => "no provider is connected",
         "storage_failed" => "the sign-in could not be stored",
         "tools_not_isolated" | "tool_execution_unavailable" => "tools are not available in this version",
-        "chatgpt_signin_required" | "chatgpt_auth_expired" => "sign in to ChatGPT again",
-        "chatgpt_consent_declined" => "the sign-in was declined",
-        "chatgpt_plan_disabled" | "chatgpt_not_eligible" => "this ChatGPT plan cannot be used here",
-        "chatgpt_account_mismatch" => "a different account signed in",
-        "chatgpt_usage_limit" => "the ChatGPT usage limit is reached",
-        "chatgpt_login_cancelled" | "claude_code_login_cancelled" => "the sign-in was cancelled",
-        "chatgpt_login_timeout" | "claude_code_login_timeout" => "the sign-in took too long",
+        "codex_not_found" => "the Codex CLI was not found",
+        "codex_unsafe" => "the Codex CLI did not pass RF Code's checks",
+        "codex_version_unsupported" => "this Codex CLI version is not supported",
+        "codex_signin_required" => "the Codex CLI is not signed in",
+        "codex_auth_method_unsupported" => "the Codex CLI is signed in without ChatGPT",
+        "codex_login_interaction_required" => "the Codex CLI needs you to sign in there",
+        "codex_unavailable" => "the Codex CLI could not be checked",
+        "codex_auth_expired" => "the Codex CLI sign-in expired",
+        "codex_usage_limit" => "the ChatGPT usage limit is reached",
+        "codex_consent_required" => "chat with the Codex CLI needs your consent",
+        "codex_policy_overridden" => "the Codex CLI settings override RF Code's policy",
+        "codex_login_cancelled" | "claude_code_login_cancelled" => "the sign-in was cancelled",
+        "codex_login_timeout" | "claude_code_login_timeout" => "the sign-in took too long",
         "claude_code_not_installed" => "Claude Code is not installed on this Mac",
         "claude_code_signin_required" | "claude_code_not_signed_in" => "sign in to Claude Code first",
         c if c.starts_with("claude_code_") => return format!("Claude Code reported a problem ({c})"),
-        c => return format!("ChatGPT reported a problem ({c})"),
+        _ => "the connection failed",
     };
     text.into()
+}
+
+/// The fixed next step for a Codex code (r3 §1.2), shown after the failure.
+pub fn code_guidance(code: &str) -> Option<&'static str> {
+    match code {
+        "codex_not_found" => Some(CODEX_INSTALL),
+        "codex_login_interaction_required" | "codex_login_timeout" | "codex_signin_required" => {
+            Some(CODEX_SIGN_IN_IN_CLI)
+        }
+        "codex_auth_method_unsupported" => Some(CODEX_MANAGE),
+        _ => None,
+    }
 }
 
 fn action_text(action: ConnectionAction) -> &'static str {
     match action {
         ConnectionAction::Check => "Checking the connection failed",
+        ConnectionAction::CheckCodex => "Checking the Codex CLI sign-in failed",
         ConnectionAction::SignIn(Provider::ClaudeCode) => "Signing in to Claude Code failed",
-        ConnectionAction::SignIn(Provider::ChatGpt) => "Signing in with ChatGPT failed",
+        ConnectionAction::SignIn(Provider::Codex) => "Signing in with the Codex CLI failed",
         ConnectionAction::Connect(_) => "Connecting failed",
-        ConnectionAction::UseAccount => "Switching the account failed",
-        ConnectionAction::Rename => "Renaming failed",
-        ConnectionAction::SignOut => "Signing out failed",
         ConnectionAction::Disconnect(_) => "Disconnecting failed",
-        ConnectionAction::Accounts => "Listing the accounts failed",
     }
 }
 
-/// The last action's result, shown as the engine said it. `local_deleted == false` is never
-/// "Signed out".
+/// The last action's result, shown as the engine said it.
 pub fn outcome_text(outcome: &ConnectionOutcome) -> String {
     match outcome {
         ConnectionOutcome::Failed { action, failure } => {
             let why = match failure {
                 ConnectionFailure::Code(code) => code_text(Some(code)),
-                ConnectionFailure::BadSignInLink => "the sign-in page was not the expected ChatGPT page".into(),
                 ConnectionFailure::Timeout => "the engine did not answer in time".into(),
                 ConnectionFailure::Closed => "the engine stopped".into(),
                 ConnectionFailure::General => "the connection failed".into(),
             };
-            format!("{}: {why}.", action_text(*action))
+            let mut text = format!("{}: {why}.", action_text(*action));
+            if let Some(next) = failure.known_code().and_then(code_guidance) {
+                text.push(' ');
+                text.push_str(next);
+            }
+            text
         }
         ConnectionOutcome::SignedIn(provider) => {
             format!("Signed in to {}. Checking the connection\u{2026}", provider_name(*provider))
         }
+        ConnectionOutcome::SignInCancelled(Provider::Codex) => CODEX_CANCELLED.into(),
         ConnectionOutcome::SignInCancelled(_) => "Sign-in cancelled.".into(),
-        ConnectionOutcome::SignedOut { remote_revoked, local_deleted } => match (remote_revoked, local_deleted) {
-            (true, true) => "Signed out.".into(),
-            (false, true) => "Signed out on this Mac. The account could not be signed out on the server.".into(),
-            (_, false) => "Sign-out did not finish: the sign-in could not be removed from this Mac. \
-                           This account cannot be used until it is."
-                .into(),
-        },
-        ConnectionOutcome::Renamed => "Renamed.".into(),
+        ConnectionOutcome::CodexChecked => "Checked the Codex CLI sign-in.".into(),
     }
 }
 
 pub fn provider_name(provider: Provider) -> &'static str {
     match provider {
         Provider::ClaudeCode => "Claude Code",
-        Provider::ChatGpt => "ChatGPT",
+        Provider::Codex => "Codex CLI (ChatGPT)",
     }
 }
 
@@ -251,7 +317,6 @@ pub(crate) fn connect_for_tests(
                         code: None,
                         model: None,
                         key_hint: None,
-                        account: None,
                     },
                 },
             ),
@@ -274,20 +339,16 @@ pub(crate) fn connect_for_tests(
 mod tests {
     use super::*;
 
+    fn status(kind: Option<&str>, state: ConnectionState) -> ConnectionStatus {
+        ConnectionStatus { seq: 0, kind: kind.map(Into::into), state, code: None, model: None, key_hint: None }
+    }
+
     fn info() -> ConnectionInfo {
         ConnectionInfo {
             folder: true,
             can_change: true,
             task: ConnectionTask::Idle,
-            active: Some(ConnectionStatus {
-                seq: 0,
-                kind: Some("claude_code".into()),
-                state: ConnectionState::Ready,
-                code: None,
-                model: None,
-                key_hint: None,
-                account: None,
-            }),
+            active: Some(status(Some("claude_code"), ConnectionState::Ready)),
             capabilities: Capabilities::Known(vec![
                 KindCapability {
                     kind: "claude_code".into(),
@@ -298,12 +359,12 @@ mod tests {
                 KindCapability {
                     kind: "codex_app_server".into(),
                     can_login: true,
-                    can_chat: true,
-                    policy: ExecutionPolicy::TextOnly,
+                    can_chat: false,
+                    policy: ExecutionPolicy::Disabled,
                 },
             ]),
             kinds: vec![],
-            accounts: None,
+            codex: CodexAuth::Unchecked,
             outcome: None,
         }
     }
@@ -315,7 +376,7 @@ mod tests {
         i.can_change = false;
         for p in Provider::ALL {
             assert_eq!(i.status_text(p), NO_FOLDER);
-            assert!(!i.can_start(p) && !i.can_sign_in(p) && !i.can_disconnect(p));
+            assert!(!i.can_start(p) && !i.can_sign_in(p) && !i.can_check(p) && !i.can_disconnect(p));
         }
     }
 
@@ -323,20 +384,68 @@ mod tests {
     fn g4c_fixture_policy_is_a_test_connection() {
         let i = info();
         assert_eq!(i.status_text(Provider::ClaudeCode), "Test connection");
-        assert_eq!(i.status_text(Provider::ChatGpt), "Not connected");
+        assert_eq!(i.status_text(Provider::Codex), "Not checked");
         assert!(i.can_disconnect(Provider::ClaudeCode));
-        assert!(!i.can_disconnect(Provider::ChatGpt));
+        assert!(!i.can_disconnect(Provider::Codex));
+    }
+
+    #[test]
+    fn g4c1r1_codex_is_named_for_the_cli_and_shows_the_fixed_notes() {
+        let i = info();
+        assert_eq!(provider_name(Provider::Codex), "Codex CLI (ChatGPT)");
+        let notes = i.notes(Provider::Codex);
+        assert!(notes.contains(&"Manage this sign-in in the installed Codex CLI."));
+        assert!(notes.contains(
+            &"RF Code checks the default Codex CLI sign-in location. Custom CODEX_HOME locations are not supported."
+        ));
+        assert!(notes.contains(
+            &"This Codex CLI version is not supported for chat yet. Sign-in checks still work. Update RF Code when \
+              support is available."
+        ));
+        for note in notes {
+            for gone in ["browser", "account list", "Rename", "Sign Out", "auth.openai.com"] {
+                assert!(!note.contains(gone), "{note}");
+            }
+        }
+    }
+
+    #[test]
+    fn g4c1r1_codex_check_result_is_never_a_connection() {
+        let mut i = info();
+        assert!(i.can_check(Provider::Codex) && i.can_sign_in(Provider::Codex));
+        i.codex = CodexAuth::SignedIn;
+        assert_eq!(i.status_text(Provider::Codex), "Signed in to the Codex CLI");
+        assert!(!i.can_disconnect(Provider::Codex), "a check is not an RF connection");
+        i.codex = CodexAuth::SignedOut;
+        assert_eq!(i.status_text(Provider::Codex), "Not signed in to the Codex CLI");
+        // Even a (C1-impossible) ready Codex status never says Connected: chat needs C2.
+        i.active = Some(status(Some("codex_app_server"), ConnectionState::Ready));
+        for (can_chat, policy) in [(true, ExecutionPolicy::UserCodex), (true, ExecutionPolicy::TextOnly)] {
+            i.capabilities = Capabilities::Known(vec![KindCapability {
+                kind: "codex_app_server".into(),
+                can_login: true,
+                can_chat,
+                policy,
+            }]);
+            assert_eq!(i.status_text(Provider::Codex), "Connected, but this build cannot send messages with it");
+        }
+        assert!(i.can_disconnect(Provider::Codex), "Disconnect only ends RF's connection");
+        i.active = Some(status(Some("codex_app_server"), ConnectionState::None));
+        assert_eq!(i.status_text(Provider::Codex), "Not signed in to the Codex CLI");
+        assert!(!i.can_disconnect(Provider::Codex));
     }
 
     #[test]
     fn g4c_a_task_disables_starting_another() {
         let mut i = info();
-        i.task = ConnectionTask::SigningIn(Provider::ChatGpt);
-        assert!(i.signing_in(Provider::ChatGpt) && !i.signing_in(Provider::ClaudeCode));
+        i.task = ConnectionTask::SigningIn(Provider::Codex);
+        assert!(i.signing_in(Provider::Codex) && !i.signing_in(Provider::ClaudeCode));
         for p in Provider::ALL {
-            assert!(!i.can_start(p) && !i.can_disconnect(p));
+            assert!(!i.can_start(p) && !i.can_check(p) && !i.can_disconnect(p));
         }
-        assert_eq!(i.status_text(Provider::ChatGpt), "Finish signing in in your browser\u{2026}");
+        assert_eq!(i.status_text(Provider::Codex), "Signing in with the Codex CLI\u{2026}");
+        i.task = ConnectionTask::Checking;
+        assert!(!i.can_check(Provider::Codex) && !i.can_sign_in(Provider::Codex));
     }
 
     #[test]
@@ -350,43 +459,65 @@ mod tests {
     }
 
     #[test]
-    fn g4c_sign_out_words_follow_the_engine() {
-        let text = |r, l| outcome_text(&ConnectionOutcome::SignedOut { remote_revoked: r, local_deleted: l });
-        assert_eq!(text(true, true), "Signed out.");
-        assert!(text(false, true).contains("could not be signed out on the server"));
-        for remote in [true, false] {
-            let t = text(remote, false);
-            assert!(!t.starts_with("Signed out"), "{t}");
-            assert!(t.contains("did not finish"), "{t}");
+    fn g4c1r1_incompatible_engine_turns_every_connection_button_off_and_says_why() {
+        let mut i = info();
+        i.capabilities = Capabilities::Incompatible;
+        for p in Provider::ALL {
+            assert!(!i.can_start(p) && !i.can_sign_in(p) && !i.can_check(p), "{p:?}");
+            assert_eq!(i.status_text(p), INCOMPATIBLE);
+            assert_eq!(i.start_help(p), Some(INCOMPATIBLE));
         }
     }
 
     #[test]
-    fn g4c_unknown_codes_are_a_general_error() {
+    fn g4c1r1_cancel_never_claims_to_undo_a_cli_sign_in() {
+        let text = outcome_text(&ConnectionOutcome::SignInCancelled(Provider::Codex));
+        assert_eq!(text, CODEX_CANCELLED);
+        for claim in ["signed out", "Signed out", "removed", "undone", "reverted"] {
+            assert!(!text.contains(claim), "{text}");
+        }
+        assert!(text.contains("keeps that sign-in") && text.contains("Check connection"));
+        assert_eq!(outcome_text(&ConnectionOutcome::SignInCancelled(Provider::ClaudeCode)), "Sign-in cancelled.");
+    }
+
+    #[test]
+    fn g4c1r1_codex_codes_carry_their_fixed_guidance() {
+        let failed = |action, code: &str| {
+            outcome_text(&ConnectionOutcome::Failed { action, failure: ConnectionFailure::Code(code.into()) })
+        };
+        let sign_in = ConnectionAction::SignIn(Provider::Codex);
+        assert_eq!(
+            failed(sign_in, "codex_not_found"),
+            "Signing in with the Codex CLI failed: the Codex CLI was not found. RF Code supports Codex CLI \
+             installed with Homebrew or npm."
+        );
+        for code in ["codex_login_interaction_required", "codex_login_timeout"] {
+            assert!(failed(sign_in, code).ends_with(CODEX_SIGN_IN_IN_CLI), "{code}");
+        }
+        assert!(failed(ConnectionAction::CheckCodex, "codex_auth_method_unsupported").ends_with(CODEX_MANAGE));
+        for code in rf_code_state::CODEX_CODES {
+            assert_ne!(code_text(Some(code)), "the connection failed", "{code} has words");
+        }
+    }
+
+    #[test]
+    fn g4c_unknown_and_retired_codes_are_a_general_error() {
         assert_eq!(code_text(Some("made_up")), "the connection failed");
         assert_eq!(code_text(None), "the connection failed");
+        for old in ["chatgpt_login_timeout", "chatgpt_signin_required", "chatgpt_usage_limit"] {
+            assert_eq!(code_text(Some(old)), "the connection failed", "{old}");
+            let text = outcome_text(&ConnectionOutcome::Failed {
+                action: ConnectionAction::SignIn(Provider::Codex),
+                failure: ConnectionFailure::Code(old.into()),
+            });
+            assert_eq!(text, "Signing in with the Codex CLI failed: the connection failed.");
+        }
         assert_eq!(code_text(Some("claude_code_not_installed")), "Claude Code is not installed on this Mac");
-        let failed = ConnectionOutcome::Failed {
-            action: ConnectionAction::SignIn(Provider::ChatGpt),
-            failure: ConnectionFailure::BadSignInLink,
-        };
-        assert_eq!(
-            outcome_text(&failed),
-            "Signing in with ChatGPT failed: the sign-in page was not the expected ChatGPT page."
-        );
     }
 
     fn locked_claude() -> ConnectionInfo {
         let mut i = info();
-        i.active = Some(ConnectionStatus {
-            seq: 0,
-            kind: None,
-            state: ConnectionState::None,
-            code: None,
-            model: None,
-            key_hint: None,
-            account: None,
-        });
+        i.active = Some(status(None, ConnectionState::None));
         i.kinds = vec![KindInfo {
             kind: "claude_code".into(),
             label: "Claude Code".into(),
@@ -407,8 +538,8 @@ mod tests {
         assert!(!i.can_sign_in(Provider::ClaudeCode));
         assert_eq!(i.start_help(Provider::ClaudeCode), Some(LOCKED));
         // The other, unlocked provider is not affected.
-        assert!(i.can_start(Provider::ChatGpt));
-        assert_eq!(i.start_help(Provider::ChatGpt), None);
+        assert!(i.can_start(Provider::Codex));
+        assert_eq!(i.start_help(Provider::Codex), None);
     }
 
     #[test]
@@ -419,10 +550,10 @@ mod tests {
         assert_eq!(i.outcome_line().unwrap(), "Signed in to Claude Code. Checking the connection\u{2026}");
         i.task = ConnectionTask::Idle;
         assert_eq!(i.outcome_line().unwrap(), "Signed in to Claude Code.");
-        i.outcome = Some(ConnectionOutcome::SignedIn(Provider::ChatGpt));
-        assert_eq!(i.outcome_line().unwrap(), "Signed in to ChatGPT.");
-        i.outcome = Some(ConnectionOutcome::SignInCancelled(Provider::ChatGpt));
-        assert_eq!(i.outcome_line().unwrap(), "Sign-in cancelled.");
+        i.outcome = Some(ConnectionOutcome::SignedIn(Provider::Codex));
+        assert_eq!(i.outcome_line().unwrap(), "Signed in to Codex CLI (ChatGPT).");
+        i.outcome = Some(ConnectionOutcome::CodexChecked);
+        assert_eq!(i.outcome_line().unwrap(), "Checked the Codex CLI sign-in.");
         i.outcome = None;
         assert_eq!(i.outcome_line(), None);
     }

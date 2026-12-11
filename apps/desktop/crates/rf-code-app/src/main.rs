@@ -20,7 +20,6 @@ mod icons;
 mod keys;
 mod markdown;
 mod menus;
-mod open_url;
 mod rows;
 mod settings_view;
 mod store;

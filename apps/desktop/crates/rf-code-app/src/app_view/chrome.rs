@@ -416,7 +416,7 @@ impl AppView {
                                     theme::META
                                         .on(div())
                                         .text_color(theme::text_secondary())
-                                        .child("Connect Claude Code or ChatGPT in Settings."),
+                                        .child("Connect Claude Code in Settings."),
                                 ),
                         ),
                 )

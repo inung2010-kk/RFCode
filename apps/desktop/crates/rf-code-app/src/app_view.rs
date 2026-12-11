@@ -546,12 +546,6 @@ impl AppView {
             self.flush_saves(window, cx);
             return;
         }
-        if let Command::OpenSignInPage { attempt, url } = command {
-            if open_sign_in_page(&self.state, &attempt, &url, cx) == crate::open_url::OpenUrlDecision::Reject {
-                self.apply(Input::RejectSignInLink { attempt }, window, cx);
-            }
-            return;
-        }
         let Some(answer) = self.queue_store(&command) else {
             match command {
                 // No file thread: the conversation cannot be read.
@@ -1465,17 +1459,6 @@ fn failure_text(f: &Failure) -> String {
             EngineStop::SpawnFailed => "could not start".into(),
         },
     }
-}
-
-/// Execute the reducer's current, one-shot sign-in command immediately. The module revalidates
-/// the URL with the real parser and blocks fixture browsers. No URL is logged or stored.
-fn open_sign_in_page(
-    state: &AppState,
-    attempt: &rf_code_state::AttemptId,
-    url: &rf_code_state::SignInUrl,
-    cx: &mut App,
-) -> crate::open_url::OpenUrlDecision {
-    crate::open_url::open_reduced_sign_in_page_with(state, attempt, url, |url| cx.open_url(url))
 }
 
 fn reply_error_text(e: &ReplyError) -> String {

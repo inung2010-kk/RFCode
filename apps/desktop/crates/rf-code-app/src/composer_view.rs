@@ -33,7 +33,7 @@ pub struct ComposerInput {
     last_bounds: Option<Bounds<Pixels>>,
     line_height: Pixels,
     selecting: bool,
-    /// Accessibility id and name: the composer's, or another one-line field's (G4-C rename).
+    /// Accessibility id and name.
     name: (&'static str, &'static str),
 }
 
@@ -50,11 +50,6 @@ impl ComposerInput {
             selecting: false,
             name: ("composer", LABEL),
         }
-    }
-
-    /// The same text field under another accessibility id and name (Settings › Rename).
-    pub fn named(id: &'static str, label: &'static str, cx: &mut Context<Self>) -> Self {
-        Self { name: (id, label), ..Self::new(cx) }
     }
 
     pub fn text(&self) -> &str {
