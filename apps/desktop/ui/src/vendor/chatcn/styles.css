@@ -32,6 +32,7 @@
 .rf-italic { font-style: italic; }
 .rf-underline { text-decoration: underline; }
 .rf-strike { text-decoration: line-through; }
+.rf-match { color: inherit; background: transparent; outline: 1px solid var(--chatcn-accent, #6E9BFF); }
 .rf-spinner, .rf-caret { animation: none; }
 [data-slot="thinking-indicator"][data-motion="running"] .rf-spinner { animation: rf-pulse 1s ease-in-out infinite; }
 [data-slot="streaming-caret"][data-motion="running"] { animation: rf-pulse 1s ease-in-out infinite; }

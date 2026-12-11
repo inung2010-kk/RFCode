@@ -17,10 +17,10 @@ export interface LinkProps {
 }
 export type DisplayJson = null | boolean | number | string | readonly DisplayJson[] |
   { readonly [key: string]: DisplayJson };
-export type ItemStatus = "running" | "completed" | "failed" | "stopped" | "waiting";
+export type ItemStatus = "running" | "completed" | "failed" | "stopped" | "waiting" | "declined";
 export const statusLabels: Record<ItemStatus, string> = {
   running: "Running", completed: "Done", failed: "Failed",
-  stopped: "Stopped", waiting: "Waiting for your approval",
+  stopped: "Stopped", waiting: "Waiting for your approval", declined: "Declined",
 };
 export interface DisplayItem {
   handle: string;

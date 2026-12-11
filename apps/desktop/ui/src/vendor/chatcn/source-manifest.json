@@ -56,9 +56,14 @@
       "status": "rf-read-only-subset"
     },
     {
+      "path": "lib/literal-match.tsx",
+      "tier": "RF-owned",
+      "finalSha256": "bddd349b7660d7814ffb0f3b76bee78a6c697fae22e7ad2b19a68ba651e97017"
+    },
+    {
       "path": "lib/rf-contract.ts",
       "tier": "RF-owned",
-      "finalSha256": "92b2f1647e3035407fb49a00269b20fe27f73bbe772ff5139cc8c6e59f7d39b5"
+      "finalSha256": "26ea07888e9d3acea7162dda863d238ca25c3f4868ff81c3eb75b639f328e7ca"
     },
     {
       "path": "lib/utils.ts",
@@ -68,7 +73,7 @@
     {
       "path": "styles.css",
       "tier": "RF-owned",
-      "finalSha256": "7d0538ae7347f31be5e267c8824e4e1590c07e3a83dafa536abbb69b905b91ce"
+      "finalSha256": "b305f55c8da6b511e13617658a38ddfb40070407e08d9eef1779cef1ed466da7"
     },
     {
       "item": "agent-notification",
@@ -96,8 +101,8 @@
       "upstreamSha256": "695395b986c07c6ced48d1f9d7da8880d5bbf636e343811bbe2c5966433bcd96",
       "registrySha256": "c7675deb0fee4182329e9d6d31b35a47554d8b85097be5331359b7ce4e832136",
       "patchPath": "patches/ansi-output.patch",
-      "patchSha256": "b456681f785c7d4b4b2445d7481868482ea3790b20d2c1e3db25622a00476845",
-      "finalSha256": "d747cca6db81ad86eb0226c6963bb2a9066e1c5b621c3a0ca57b7448c5573a2e",
+      "patchSha256": "11e9ea33ff9567bd6facae08fca1b27ffbe27fc5194693d202c126f128ba045c",
+      "finalSha256": "eae92d8885296d330d0a93fbacfae82f960a8e5f52e681a3dbb4f0a590ac0c2b",
       "status": "rf-read-only-subset"
     },
     {
@@ -276,8 +281,8 @@
       "upstreamSha256": "d5b0c385fb438a266223a17cf8670cd86ffcdc8be78e142bf8d0fe5428b193f9",
       "registrySha256": "cea4e1211883cbb0da311621eeb52427ff9ee8264417928e46e9395c6c626cbd",
       "patchPath": "patches/json-viewer.patch",
-      "patchSha256": "2498f1edc980762e6a00b567c42e6c1944dc66ccc7543c6aca31578ab88b7a6a",
-      "finalSha256": "f99a924e034fe171baf4f57432e7c4e6ccce7c784eaabb4805e79a369f26facb",
+      "patchSha256": "31440b22375a1871da9d93094a2f16f0ef36ba0b8cafeefeccc942350a448dbb",
+      "finalSha256": "602b0b70bbc2a255410e8f127eecbcf8753a79e5297e5c852f4b4ae6df830736",
       "status": "rf-read-only-subset"
     },
     {
@@ -291,8 +296,8 @@
       "upstreamSha256": "8a42fa99b32a837f8113a54c5cd72febaa93cad9735152326b2f56549885ddb8",
       "registrySha256": "8b157e0b0cce4058b3d3602fbbfec58d098d55bbcb34962385b65a9bf9ab27a7",
       "patchPath": "patches/markdown.patch",
-      "patchSha256": "7436348316fadf216fc8e303c2cff499a0ed1be6e61a1b367dbe3c221153ed46",
-      "finalSha256": "95fe0abf4213c84887be90f62e483653cb09a5229216a4555459a61d0c328e3d",
+      "patchSha256": "62448b19bec2a65fea17383695059d6524233e38eadc263662af9d313721c595",
+      "finalSha256": "00c2a642731c83b26907c86e1c1f5f55da51c4f8db79a5a3c75227b9c2abfcbb",
       "status": "rf-read-only-subset"
     },
     {
@@ -621,8 +626,8 @@
       "upstreamSha256": "44f259d421af95cf2600b4c68c37b6c781fe634a6f8a2c22059ef8d06fca6d63",
       "registrySha256": "63dc0095bdc2fcd4bbc6365c388c4415a4157c9352ce3df28b8787b77113c352",
       "patchPath": "patches/terminal.patch",
-      "patchSha256": "26aceae073bd6ea3a95c8fe1d29f5f7e6e7721d818085b04e7700531ecfafdd9",
-      "finalSha256": "899c1d8b02c3caf918aab7fc43b3b4541fb1bd01b513ca4ada5468110bbe60a9",
+      "patchSha256": "4d776e8ee2b642c96246fa61f7d67345cc7fef4fe8555dbbcc2fdbc42fac98a8",
+      "finalSha256": "3c9465a29e85a9bbb3f0080473759386b5660e5d97b72bb30571ca28e07f0c3e",
       "status": "rf-read-only-subset"
     },
     {
@@ -801,8 +806,8 @@
       "upstreamSha256": "bc12ae3a6c31350620b78175be074fd7dccea06410d3bc55552d7a1bb3e4d727",
       "registrySha256": "a8289c61c4e3ef01a6e6b0ab864d79d5e40ed11268d637e3bebc5aa2268f8887",
       "patchPath": "patches/trace-group.patch",
-      "patchSha256": "11db67fd7c71f7acf4f23592c961de974042a5ec5659f0c92d84795ac68f24ca",
-      "finalSha256": "2318308909f95079fc0c0ff8a85b271194039223f2b0b5217ebe1678626df1ba",
+      "patchSha256": "97aeb5711c3f07bd58952d47840f01fa7ac113572daf7dd45edce61f733ea4b0",
+      "finalSha256": "6b44d8fc9b396fee9b05416e82d2696b2f904047d660b7bd1143b975d58e9d7c",
       "status": "rf-read-only-subset"
     },
     {

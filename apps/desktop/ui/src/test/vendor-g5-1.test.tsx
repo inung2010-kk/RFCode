@@ -54,6 +54,7 @@ import { TodoList } from "../vendor/chatcn/ui/todo-list";
 import { Subagent } from "../vendor/chatcn/ui/subagent";
 import { StepTimer } from "../vendor/chatcn/ui/step-timer";
 import { useChatcnElapsed } from "../vendor/chatcn/hooks/use-chatcn-elapsed";
+import { LiteralMatch } from "../vendor/chatcn/lib/literal-match";
 import type { DisplayItem } from "../vendor/chatcn/lib/rf-contract";
 
 const link = { handle: "opaque-link", host: "www.full.example.test", label: "Result" };
@@ -154,6 +155,19 @@ describe("closed content renderers", () => {
     expect(container.querySelector("button,a")).toBeNull();
     expect(open).toHaveBeenCalledTimes(0);
   });
+  it("large Markdown falls back to lossless plain text without parsing a hostile bracket stream", () => {
+    const text = "[".repeat(40000) + '<img onerror="bad()">';
+    const { container } = render(<Markdown text={text} />);
+    expect(container.querySelector("pre")?.textContent).toBe(text);
+    expect(container.textContent).toContain("Formatting stops here:");
+    expect(container.querySelector("img,script,iframe")).toBeNull();
+  });
+  it("inline Markdown bounds repeated openers and preserves the supplied text", () => {
+    const text = "[".repeat(100) + " **literal fallback**";
+    const { container } = render(<Markdown text={text} />);
+    expect(container.textContent).toBe(text);
+    expect(container.querySelector("strong,button,a")).toBeNull();
+  });
   it("CodeBlock uses literal React text and unsupported grammar is plain text", () => {
     const text = '<script>test()</script>\n<iframe srcdoc="bad">';
     const { container } = render(<CodeBlock code={text} language="not-a-grammar" />);
@@ -190,7 +204,7 @@ describe("closed content renderers", () => {
 describe("read-only display actions", () => {
   it.each([
     ["running", "Running"], ["completed", "Done"], ["failed", "Failed"],
-    ["stopped", "Stopped"], ["waiting", "Waiting for your approval"],
+    ["stopped", "Stopped"], ["waiting", "Waiting for your approval"], ["declined", "Declined"],
   ] as const)("RunStatus maps actual %s to %s", (status, label) => {
     const { container } = render(<RunStatus status={status} />);
     expect(container.textContent).toBe(label);
@@ -248,7 +262,7 @@ describe("read-only display actions", () => {
     rerender(<ToolMcp server="s" tool="t" arguments={null} result={{ value: "<script>literal</script>" }} />);
     expect(container.querySelectorAll("details").length).toBe(2);
     expect(container.textContent).toContain("null");
-    expect(container.querySelector("script,input,form")).toBeNull();
+    expect(container.querySelector('script,input:not([type="search"]),form')).toBeNull();
     expect(container.querySelectorAll("details[open]").length).toBe(0);
     rerender(<JsonViewer value={null} />);
     expect(container.querySelector("pre")?.textContent).toBe("null");
@@ -289,6 +303,7 @@ describe("read-only display actions", () => {
       { ...items[2]!, approval: true }, { ...items[2]!, error: true },
       { ...items[2]!, threadHandle: "other" }, { ...items[2]!, status: "waiting" as const },
       { ...items[2]!, status: "failed" as const },
+      { ...items[2]!, status: "declined" as const },
     ]) {
       rerender(<TraceGroup items={items.map((n, i) => i === 2 ? replacement : n)} label="Provided group" contiguous />);
       expect(container.querySelector("details")).toBeNull();
@@ -301,8 +316,36 @@ describe("read-only display actions", () => {
   it("Terminal mounts one viewer with no command input history or clock", () => {
     const { container } = render(<Terminal text="actual output" />);
     expect(container.querySelectorAll('[data-slot="ansi-output"]').length).toBe(1);
-    expect(container.querySelector("input,textarea,form")).toBeNull();
-    expect([...container.querySelectorAll("button")].map(n => n.textContent)).toEqual(["Copy"]);
+    expect(container.querySelector('input:not([type="search"]),textarea,form')).toBeNull();
+    expect([...container.querySelectorAll("button")].map(n => n.textContent)).toEqual(["Follow output", "Copy"]);
+  });
+  it("Terminal Find and Follow remain display-only and preserve detachment after hidden output", () => {
+    const { container, getByRole, rerender } = render(<Terminal text="one two one" />);
+    fireEvent.change(getByRole("searchbox", { name: "Find output" }), { target: { value: "one" } });
+    expect(container.querySelectorAll("mark").length).toBe(2);
+    expect(container.querySelector("pre")?.textContent).toBe("one two one");
+    const output = container.querySelector("pre")!;
+    Object.defineProperties(output, { scrollHeight: { configurable: true, value: 1000 }, clientHeight: { configurable: true, value: 200 } });
+    output.scrollTop = 100; fireEvent.scroll(output);
+    rerender(<Terminal text="one two one new" visible={false} />);
+    rerender(<Terminal text="one two one new" visible />);
+    expect(output.scrollTop).toBe(100);
+    fireEvent.click(getByRole("button", { name: "Follow output" }));
+    expect(output.scrollTop).toBe(1000);
+  });
+  it("JSON literal search never edits or hides supplied data", () => {
+    const { container, getByRole } = render(<JsonViewer value={{ actual: "<img>" }} />);
+    const original = container.querySelector("pre")!.textContent;
+    fireEvent.change(getByRole("searchbox", { hidden: true }), { target: { value: "<img>" } });
+    expect(container.querySelector("mark")?.textContent).toBe("<img>");
+    expect(container.querySelector("pre")?.textContent).toBe(original);
+    expect(container.querySelector("img,form,textarea")).toBeNull();
+  });
+  it("literal display search bounds markup while retaining every supplied character", () => {
+    const text = "a".repeat(10000);
+    const { container } = render(<LiteralMatch text={text} query="a" />);
+    expect(container.querySelectorAll("mark").length).toBe(200);
+    expect(container.textContent).toBe(text);
   });
   it("Snippet has one fixed Copy and no persistent storage or tab state", () => {
     const get = vi.spyOn(Storage.prototype, "getItem"), set = vi.spyOn(Storage.prototype, "setItem");

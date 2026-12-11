@@ -68,7 +68,7 @@ def reverse_patch(final, patch):
     return "".join(result).encode("utf-8")
 
 
-RF_OWNED = {"lib/rf-contract.ts", "lib/utils.ts", "hooks/use-renderer-activity.ts", "styles.css"}
+RF_OWNED = {"lib/rf-contract.ts", "lib/utils.ts", "lib/literal-match.tsx", "hooks/use-renderer-activity.ts", "styles.css"}
 
 
 def verify(root):
