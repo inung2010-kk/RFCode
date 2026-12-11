@@ -1,0 +1,81 @@
+//! RF-owned consent storage only. The caller supplies RF's private state directory, never CODEX_HOME.
+use super::{wire::parse_strict_value, ConsentTuple, Error};
+use serde::{Deserialize, Serialize};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::{
+    fs::{self, File, OpenOptions},
+    io::{Read, Write},
+    path::{Path, PathBuf},
+};
+const MAX_BYTES: u64 = 8192;
+const NAME: &str = "codex-c2-consent.json";
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Record {
+    tuple: ConsentTuple,
+    accepted: bool,
+}
+pub struct ConsentStore {
+    directory: PathBuf,
+}
+impl ConsentStore {
+    /// No fallback to HOME, no directory creation/search, no Codex settings or auth reads.
+    pub fn new(rf_state_directory: &Path) -> Result<Self, Error> {
+        let m = fs::symlink_metadata(rf_state_directory).map_err(|_| Error::ConsentRequired)?;
+        if !rf_state_directory.is_absolute() || !m.is_dir() || m.mode() & 0o077 != 0 {
+            return Err(Error::ConsentRequired);
+        }
+        Ok(Self { directory: rf_state_directory.into() })
+    }
+    pub fn accepted(&self, expected: &ConsentTuple) -> bool {
+        self.load().is_ok_and(|r| r.accepted && r.tuple == *expected)
+    }
+    fn load(&self) -> Result<Record, Error> {
+        let path = self.directory.join(NAME);
+        let before = fs::symlink_metadata(&path).map_err(|_| Error::ConsentRequired)?;
+        if !before.is_file() || before.len() > MAX_BYTES || before.mode() & 0o077 != 0 {
+            return Err(Error::ConsentRequired);
+        }
+        let f = File::open(&path).map_err(|_| Error::ConsentRequired)?;
+        let opened = f.metadata().map_err(|_| Error::ConsentRequired)?;
+        // Check opened identity before any contents are read; a raced symlink cannot substitute
+        // an unrelated file. No user-supplied path is interpreted as a consent path.
+        if !opened.is_file() || before.dev() != opened.dev() || before.ino() != opened.ino() {
+            return Err(Error::ConsentRequired);
+        }
+        let mut bytes = String::new();
+        f.take(MAX_BYTES + 1).read_to_string(&mut bytes).map_err(|_| Error::ConsentRequired)?;
+        if bytes.len() as u64 > MAX_BYTES {
+            return Err(Error::ConsentRequired);
+        }
+        let v = parse_strict_value(&bytes).map_err(|_| Error::ConsentRequired)?;
+        serde_json::from_value(v).map_err(|_| Error::ConsentRequired)
+    }
+    /// Explicit Continue / Keep disabled, or revocation. Commit by sync + atomic rename; a
+    /// failed/partial write never becomes acceptance. Does not persist environment/config bytes.
+    pub fn set(&self, tuple: &ConsentTuple, accepted: bool) -> Result<(), Error> {
+        let mut nonce = [0u8; 16];
+        getrandom::fill(&mut nonce).map_err(|_| Error::ConsentRequired)?;
+        let temp = self.directory.join(format!(".consent-{:x}", u128::from_ne_bytes(nonce)));
+        let record = Record { tuple: tuple.clone(), accepted };
+        let bytes = serde_json::to_vec(&record).map_err(|_| Error::ConsentRequired)?;
+        let result = (|| {
+            let mut f = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&temp)
+                .map_err(|_| Error::ConsentRequired)?;
+            f.write_all(&bytes)
+                .and_then(|()| f.write_all(b"\n"))
+                .and_then(|()| f.sync_all())
+                .map_err(|_| Error::ConsentRequired)?;
+            fs::rename(&temp, self.directory.join(NAME)).map_err(|_| Error::ConsentRequired)?;
+            File::open(&self.directory).and_then(|f| f.sync_all()).map_err(|_| Error::ConsentRequired)
+        })();
+        if result.is_err() {
+            let _ = fs::remove_file(&temp);
+        }
+        result
+    }
+}

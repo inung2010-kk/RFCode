@@ -62,13 +62,14 @@ fn the_direct_test_path_is_compiled_only_for_tests() {
 
 /// #107 L2: the env names the engine reads, from the source. A new switch has to be added here on purpose.
 /// `RF_ENGINE_DEV_UNLOCK` only inside the `dev-unlock` + debug assertions item; the bridge pair only in the
-/// Claude Code child; `vars_os` (the codex child's environment) is not read by name.
+/// Claude Code child; r8.3 permits one opaque vars_os capture, only in LauncherEnvironment::capture.
 #[test]
 fn the_engine_reads_only_known_env_names() {
     let mut files = Vec::new();
     rust_files(std::path::Path::new(SRC), &mut files);
     let consts = [("ENV_BRIDGE_SOCKET", "RF_BRIDGE_SOCKET"), ("ENV_BRIDGE_KEY", "RF_BRIDGE_KEY")];
     let mut seen = std::collections::BTreeSet::new();
+    let mut c2_captures = 0;
     for f in &files {
         let name = f.strip_prefix(SRC).unwrap().display().to_string().trim_start_matches('/').to_string();
         if name.ends_with("_tests.rs") {
@@ -80,7 +81,17 @@ fn the_engine_reads_only_known_env_names() {
             let code = l.split("//").next().unwrap();
             assert!(!code.contains("use std::env"), "{name}:{}: read env through std::env:: in full", i + 1);
             assert!(!code.contains("option_env!") && !code.contains("vars("), "{name}:{}: {l}", i + 1);
-            assert!(!code.contains("vars_os("), "{name}:{}: {l}", i + 1);
+            if code.contains("vars_os(") {
+                assert_eq!(name, "provider/codex_c2/mod.rs", "vars_os outside the reviewed C2 capture");
+                let before = lines[..i].join("\n");
+                let function = before.rsplit("pub fn ").next().unwrap();
+                assert!(
+                    function.starts_with("capture(generation: u64) -> Self {"),
+                    "vars_os outside LauncherEnvironment::capture"
+                );
+                assert_eq!(code.trim(), "Self { generation, values: std::env::vars_os().collect() }");
+                c2_captures += 1;
+            }
             for call in ["env::var(", "env::var_os("] {
                 let Some(at) = code.find(call) else { continue };
                 let arg = code[at + call.len()..].split(')').next().unwrap().trim();
@@ -97,6 +108,7 @@ fn the_engine_reads_only_known_env_names() {
             }
         }
     }
+    assert_eq!(c2_captures, 1, "exactly one opaque C2 launcher capture");
     let want = [
         "connection.rs:HOME",
         "connection.rs:RF_ENGINE_DEV_UNLOCK",

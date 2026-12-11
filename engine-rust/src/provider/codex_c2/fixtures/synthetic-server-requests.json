@@ -1,0 +1,100 @@
+[
+  {
+    "id": 0,
+    "method": "item/commandExecution/requestApproval",
+    "params": {
+      "itemId": "synthetic",
+      "startedAtMs": 0,
+      "threadId": "root",
+      "turnId": "synthetic"
+    }
+  },
+  {
+    "id": 1,
+    "method": "item/fileChange/requestApproval",
+    "params": {
+      "itemId": "synthetic",
+      "startedAtMs": 0,
+      "threadId": "root",
+      "turnId": "synthetic"
+    }
+  },
+  {
+    "id": 2,
+    "method": "item/tool/requestUserInput",
+    "params": {
+      "isBlocking": false,
+      "itemId": "synthetic",
+      "questions": [],
+      "threadId": "root",
+      "turnId": "synthetic"
+    }
+  },
+  {
+    "id": 3,
+    "method": "mcpServer/elicitation/request",
+    "params": {
+      "challenge": "synthetic",
+      "description": "synthetic",
+      "mode": "openai/userVerification",
+      "title": "synthetic",
+      "serverName": "synthetic",
+      "threadId": "root"
+    }
+  },
+  {
+    "id": 4,
+    "method": "item/permissions/requestApproval",
+    "params": {
+      "cwd": "synthetic",
+      "itemId": "synthetic",
+      "permissions": {},
+      "startedAtMs": 0,
+      "threadId": "root",
+      "turnId": "synthetic"
+    }
+  },
+  {
+    "id": 5,
+    "method": "item/tool/call",
+    "params": {
+      "arguments": null,
+      "callId": "synthetic",
+      "threadId": "root",
+      "tool": "synthetic",
+      "turnId": "synthetic"
+    }
+  },
+  {
+    "id": 6,
+    "method": "account/chatgptAuthTokens/refresh",
+    "params": {
+      "reason": "unauthorized"
+    }
+  },
+  {
+    "id": 7,
+    "method": "attestation/generate",
+    "params": {}
+  },
+  {
+    "id": 8,
+    "method": "applyPatchApproval",
+    "params": {
+      "callId": "synthetic",
+      "conversationId": "synthetic",
+      "fileChanges": {}
+    }
+  },
+  {
+    "id": 9,
+    "method": "execCommandApproval",
+    "params": {
+      "callId": "synthetic",
+      "command": [],
+      "conversationId": "synthetic",
+      "cwd": "synthetic",
+      "parsedCmd": []
+    }
+  }
+]

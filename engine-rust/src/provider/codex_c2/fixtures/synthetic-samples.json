@@ -1,0 +1,42 @@
+{
+  "InitializeResponse": {
+    "codexHome": "synthetic",
+    "platformFamily": "synthetic",
+    "platformOs": "synthetic",
+    "userAgent": "synthetic"
+  },
+  "ThreadStartResponse": {
+    "approvalPolicy": "never",
+    "approvalsReviewer": "user",
+    "cwd": "synthetic",
+    "model": "synthetic",
+    "modelProvider": "synthetic",
+    "sandbox": {
+      "type": "dangerFullAccess"
+    },
+    "thread": {
+      "cliVersion": "synthetic",
+      "createdAt": 0,
+      "cwd": "synthetic",
+      "ephemeral": false,
+      "id": "root",
+      "modelProvider": "synthetic",
+      "preview": "synthetic",
+      "projectId": "synthetic",
+      "sessionId": "synthetic",
+      "source": "cli",
+      "status": {
+        "type": "notLoaded"
+      },
+      "turns": [],
+      "updatedAt": 0
+    }
+  },
+  "TurnStartResponse": {
+    "turn": {
+      "id": "turn-root",
+      "items": [],
+      "status": "inProgress"
+    }
+  }
+}

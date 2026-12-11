@@ -201,12 +201,76 @@ fn a_turn_leaves_claude_home_alone_and_no_secret_comes_out() {
 #[test]
 fn only_write_scope_names_claude_home() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    // ATLAS 2026-12-11: immutable public source data only, exact paths + SHA-256.
+    // Production Rust and *_tests.rs continue through all of the original checks.
+    use sha2::{Digest, Sha256};
+    let public_fixtures = [
+        (
+            "provider/codex_c2/fixtures/ClientRequest.json",
+            "d95e705d7bc7e9b32a56d100e560224c3dd5e93f73f23cbdcceb57dcf52db38e",
+        ),
+        (
+            "provider/codex_c2/fixtures/CommandExecutionRequestApprovalResponse.json",
+            "6d0767113e22f311381809b6b236b0dde2b99b01992879c26bf7b1ea0e003cb7",
+        ),
+        (
+            "provider/codex_c2/fixtures/FileChangeRequestApprovalResponse.json",
+            "b95b03ee6be674e25cee2e863cc135a28620e1070addd2f34685aadee27cde08",
+        ),
+        (
+            "provider/codex_c2/fixtures/InitializeResponse.json",
+            "62ad689c2cb6379913c1d72749cfd8de5089d35760214123518eb92eef11acc9",
+        ),
+        (
+            "provider/codex_c2/fixtures/McpServerElicitationRequestResponse.json",
+            "792a012fdfe53ac211575a6c37ffbd492be848d15cb313d1bb4b534ade1f54ac",
+        ),
+        (
+            "provider/codex_c2/fixtures/PermissionsRequestApprovalResponse.json",
+            "23f3f24e9dbf35db3e0b85703f0d934da5a1cff3cbb611fba8bcd41f3b4a04b0",
+        ),
+        (
+            "provider/codex_c2/fixtures/ServerNotification.json",
+            "ce1a52302e6d04969c99d4bc8753ed3c3f790578964e50bed209cc7932302b4e",
+        ),
+        (
+            "provider/codex_c2/fixtures/ServerRequest.json",
+            "8cf863718afe9559acf41efc16c62b641231d411a20b99d6785ab03c82850db2",
+        ),
+        (
+            "provider/codex_c2/fixtures/ThreadStartResponse.json",
+            "9faf240aa726a8401e6d9f3ceba4061ab4ee05f97fe51959e87acc8b2cf04104",
+        ),
+        (
+            "provider/codex_c2/fixtures/ToolRequestUserInputResponse.json",
+            "5073b245f741fa8ce62ec52e4dd1809b7831f9c4284c279a78abc9b171f8e3f2",
+        ),
+        (
+            "provider/codex_c2/fixtures/TurnStartResponse.json",
+            "09d4f0161412b914ccb5a5f96db2fc9446222242a56ada66b479f6ceb1ee1df3",
+        ),
+        (
+            "provider/codex_c2/fixtures/LICENSE.codex",
+            "d17f227e4df5da1600391338865ce0f3055211760a36688f816941d58232d8dc",
+        ),
+    ];
+    let mut seen_fixtures = std::collections::BTreeSet::new();
     let mut stack = vec![src.clone()];
     while let Some(d) = stack.pop() {
         for e in fs::read_dir(d).unwrap().map(Result::unwrap) {
             let p = e.path();
             if p.is_dir() {
                 stack.push(p);
+                continue;
+            }
+            let relative = p.strip_prefix(&src).unwrap().to_str().unwrap();
+            if let Some((name, digest)) = public_fixtures.iter().find(|(name, _)| *name == relative) {
+                assert_eq!(
+                    format!("{:x}", Sha256::digest(fs::read(&p).unwrap())),
+                    *digest,
+                    "public source fixture changed: {relative}"
+                );
+                seen_fixtures.insert(*name);
                 continue;
             }
             let code = fs::read_to_string(&p).unwrap();
@@ -224,6 +288,7 @@ fn only_write_scope_names_claude_home() {
             }
         }
     }
+    assert_eq!(seen_fixtures.len(), public_fixtures.len(), "all exact pinned public fixtures present");
 }
 
 /// The real binary finding `claude` (dev builds only: elsewhere claude_code is locked before detect).
