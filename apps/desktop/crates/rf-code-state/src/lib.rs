@@ -40,7 +40,12 @@ mod input;
 mod state;
 
 pub use approval::{ApprovalRequest, Decision, OptionKind, PermissionOption, PermissionOutcome, choose_outcome};
-pub use connection::{ConnectionState, ConnectionStatus};
+pub use connection::{
+    Account, AttemptId, CHATGPT_CODES, COMMON_CODES, Capabilities, ConnectTarget, ConnectionAction, ConnectionBlock,
+    ConnectionFailure, ConnectionOutcome, ConnectionState, ConnectionStatus, ConnectionTask, ExecutionPolicy,
+    KindCapability, KindInfo, LABEL_MAX_BYTES, Provider, SIGN_IN_URL_MAX, SignInUrl, is_code_token, is_known_code,
+    is_label,
+};
 pub use conversation::{Conversation, Session, StoredMeta, TITLE_MAX_CHARS, title_of};
 pub use folder::{
     ActiveFolder, BIRTH_NSEC_MAX, Folder, FolderIdentity, FolderRunId, FolderStatus, PATH_MAX_BYTES, SendBlock,

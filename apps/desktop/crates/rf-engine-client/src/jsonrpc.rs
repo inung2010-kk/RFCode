@@ -3,9 +3,7 @@
 
 use std::borrow::Cow;
 
-use rf_code_state::{
-    ApprovalRequest, ConnectionState, ConnectionStatus, OptionKind, PermissionOption, RequestId, StopReason,
-};
+use rf_code_state::{ApprovalRequest, OptionKind, PermissionOption, RequestId, StopReason};
 use serde::Deserialize;
 use serde_json::{Value, json, value::RawValue};
 
@@ -41,9 +39,11 @@ impl WireId {
 
 #[derive(Debug)]
 pub enum Incoming {
+    /// `result` is kept as its raw JSON text: connection results are read strictly from it
+    /// (duplicate keys), the others parse it as a value.
     Response {
         id: WireId,
-        result: Value,
+        result: String,
     },
     /// `data_code` is `error.data.code` when it is a string (G4-B workspace codes).
     Error {
@@ -112,8 +112,7 @@ pub fn parse(line: &[u8]) -> Result<Incoming, JsonRpcError> {
     }
     if let Some(result) = envelope.result {
         let id = id.ok_or(JsonRpcError)?;
-        let result: Value = serde_json::from_str(result.get()).map_err(|_| JsonRpcError)?;
-        return Ok(Incoming::Response { id, result });
+        return Ok(Incoming::Response { id, result: result.get().to_owned() });
     }
     if let Some(error) = envelope.error {
         let data_code =
@@ -188,25 +187,6 @@ pub fn chunk_from_params(params: Option<&str>) -> Option<(String, String)> {
     }
     let text = update.get("content")?.get("text")?.as_str()?.to_owned();
     Some((session_id, text))
-}
-
-pub fn status_from_params(params: Option<&str>) -> Option<ConnectionStatus> {
-    let value: Value = serde_json::from_str(params?).ok()?;
-    let seq = value.get("seq")?.as_u64()?;
-    let state = match value.get("state")?.as_str()? {
-        "none" => ConnectionState::None,
-        "ready" => ConnectionState::Ready,
-        "error" => ConnectionState::Error,
-        _ => return None,
-    };
-    Some(ConnectionStatus {
-        seq,
-        kind: value.get("kind").and_then(Value::as_str).map(str::to_owned),
-        state,
-        code: value.get("code").and_then(Value::as_str).map(str::to_owned),
-        model: value.get("model").and_then(Value::as_str).map(str::to_owned),
-        key_hint: value.get("keyHint").and_then(Value::as_str).map(str::to_owned),
-    })
 }
 
 /// Keep the engine's params text untouched. The display fields are only best-effort reads of
@@ -323,13 +303,7 @@ mod tests {
     }
 
     #[test]
-    fn parses_status_and_chunk() {
-        let status =
-            status_from_params(Some(r#"{"seq":3,"kind":"byok","state":"ready","model":"m","keyHint":"0005"}"#))
-                .unwrap();
-        assert_eq!(status.seq, 3);
-        assert_eq!(status.state, ConnectionState::Ready);
-        assert_eq!(status.key_hint.as_deref(), Some("0005"));
+    fn parses_chunk() {
         let chunk = chunk_from_params(Some(r#"{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"안녕"}}}"#)).unwrap();
         assert_eq!(chunk, ("s".to_owned(), "안녕".to_owned()));
         assert!(chunk_from_params(Some(r#"{"sessionId":"s","update":{"sessionUpdate":"tool_call"}}"#)).is_none());

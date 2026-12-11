@@ -62,7 +62,45 @@ fn initialized(state: &mut AppState, init: OpId) -> Vec<Command> {
             _ => None,
         })
         .expect("workspace/open after initialize");
-    reply(state, open, Ok(ReplyBody::WorkspaceOpened(WorkspaceInfo { folder: folder(), branch: Some("main".into()) })))
+    let out = reply(
+        state,
+        open,
+        Ok(ReplyBody::WorkspaceOpened(WorkspaceInfo { folder: folder(), branch: Some("main".into()) })),
+    );
+    connected(state, &out);
+    out
+}
+
+/// G4-C bootstrap: answer this engine's connection snapshot (Claude Code ready, seq 0) and its
+/// capabilities (chat allowed, test build), so Send depends only on what each test changes.
+fn connected(state: &mut AppState, out: &[Command]) {
+    use rf_code_state::{ConnectionState, ConnectionStatus, ExecutionPolicy, KindCapability};
+    for c in out {
+        match c {
+            Command::ListConnections { op, .. } => {
+                let active = ConnectionStatus {
+                    seq: 0,
+                    kind: Some("claude_code".into()),
+                    state: ConnectionState::Ready,
+                    code: None,
+                    model: None,
+                    key_hint: None,
+                    account: None,
+                };
+                reply(state, *op, Ok(ReplyBody::Connections { kinds: vec![], active }));
+            }
+            Command::ConnectionCapabilities { op, .. } => {
+                let kind = KindCapability {
+                    kind: "claude_code".into(),
+                    can_login: true,
+                    can_chat: true,
+                    policy: ExecutionPolicy::Fixture,
+                };
+                reply(state, *op, Ok(ReplyBody::Capabilities(vec![kind])));
+            }
+            _ => {}
+        }
+    }
 }
 
 fn op_of(commands: &[Command]) -> OpId {
@@ -445,6 +483,7 @@ fn stale_connection_status_is_ignored() {
         code: None,
         model: Some(model.into()),
         key_hint: Some("ab12".into()),
+        account: None,
     };
     engine(&mut state, EngineEvent::Connection(status(2, "new")));
     engine(&mut state, EngineEvent::Connection(status(2, "same-seq")));

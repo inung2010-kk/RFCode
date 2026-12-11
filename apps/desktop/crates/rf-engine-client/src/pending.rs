@@ -3,6 +3,8 @@ use std::sync::Mutex;
 
 use rf_code_state::OpId;
 
+use crate::connection::ConnReply;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PendingKind {
     Initialize,
@@ -16,6 +18,8 @@ pub enum PendingKind {
     OpenWorkspace,
     /// `_rf/workspace/refresh` (G4-B).
     RefreshWorkspace,
+    /// A G4-C connection request and the result it expects.
+    Connection(ConnReply),
 }
 
 #[derive(Clone, Copy, Debug)]

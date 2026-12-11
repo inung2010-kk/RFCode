@@ -1,7 +1,11 @@
 use std::collections::HashSet;
 
+mod connect;
+
+pub(crate) use connect::Conn;
+
 use crate::approval::{ApprovalRequest, Decision, PermissionOutcome, choose_outcome};
-use crate::connection::ConnectionStatus;
+use crate::connection::{AttemptId, ConnectTarget, ConnectionStatus, Provider, SignInUrl};
 use crate::conversation::{Conversation, Session, StoredMeta, title_of};
 use crate::folder::{ActiveFolder, Folder, FolderRunId, FolderStatus, SendBlock, WorkspaceError, WorkspaceInfo};
 use crate::ids::{ConvId, Generation, OpId, RequestId};
@@ -76,6 +80,66 @@ pub enum Command {
     ShutdownEngine {
         generation: Generation,
     },
+    /// `_rf/listConnections {}` (G4-C).
+    ListConnections {
+        generation: Generation,
+        op: OpId,
+    },
+    /// `_rf/connection/capabilities {}`.
+    ConnectionCapabilities {
+        generation: Generation,
+        op: OpId,
+    },
+    /// `_rf/setConnection`.
+    SetConnection {
+        generation: Generation,
+        op: OpId,
+        target: ConnectTarget,
+    },
+    /// `_rf/login {kind, localId?}`.
+    Login {
+        generation: Generation,
+        op: OpId,
+        provider: Provider,
+        local_id: Option<String>,
+    },
+    /// `_rf/chatgpt/login/cancel` or `_rf/claude/login/cancel {attemptId}`.
+    CancelLogin {
+        generation: Generation,
+        op: OpId,
+        provider: Provider,
+        attempt: AttemptId,
+    },
+    /// `_rf/chatgpt/accounts/list {}`.
+    ListAccounts {
+        generation: Generation,
+        op: OpId,
+    },
+    /// `_rf/chatgpt/accounts/setActive {localId}`.
+    SetActiveAccount {
+        generation: Generation,
+        op: OpId,
+        local_id: String,
+    },
+    /// `_rf/chatgpt/accounts/rename {localId, label}`.
+    RenameAccount {
+        generation: Generation,
+        op: OpId,
+        local_id: String,
+        label: String,
+    },
+    /// `_rf/chatgpt/accounts/signOut {localId}`.
+    SignOut {
+        generation: Generation,
+        op: OpId,
+        local_id: String,
+    },
+    /// `_rf/disconnect {kind}`.
+    Disconnect {
+        generation: Generation,
+        op: OpId,
+        provider: Provider,
+    },
     /// App: write this conversation's file (turn end, quit) and answer with
     /// [`Input::ConversationSaved`].
     SaveConversation(ConvId),
@@ -87,6 +151,9 @@ pub enum Command {
     DeleteAllStored,
     /// App: answer [`Input::SavesFlushed`] once every save queued before this one is done.
     FlushSaves,
+    /// App: open this checked ChatGPT sign-in page in the system browser, once. Nothing else
+    /// (no WebView, no callback, no log).
+    OpenSignInPage(SignInUrl),
 }
 
 impl Command {
@@ -103,12 +170,23 @@ impl Command {
             | Command::RespondPermission { generation, .. }
             | Command::CloseSession { generation, .. }
             | Command::ListSessions { generation, .. }
-            | Command::ShutdownEngine { generation } => Some(*generation),
+            | Command::ShutdownEngine { generation }
+            | Command::ListConnections { generation, .. }
+            | Command::ConnectionCapabilities { generation, .. }
+            | Command::SetConnection { generation, .. }
+            | Command::Login { generation, .. }
+            | Command::CancelLogin { generation, .. }
+            | Command::ListAccounts { generation, .. }
+            | Command::SetActiveAccount { generation, .. }
+            | Command::RenameAccount { generation, .. }
+            | Command::SignOut { generation, .. }
+            | Command::Disconnect { generation, .. } => Some(*generation),
             Command::SaveConversation(_)
             | Command::LoadConversation(_)
             | Command::DeleteStored(_)
             | Command::DeleteAllStored
-            | Command::FlushSaves => None,
+            | Command::FlushSaves
+            | Command::OpenSignInPage(_) => None,
         }
     }
 }
@@ -238,7 +316,9 @@ pub struct AppState {
     orphans: HashSet<OpId>,
     /// Engine request ids answered in this generation.
     answered: HashSet<RequestId>,
-    connection: Option<ConnectionStatus>,
+    /// G4-C: the engine's connection snapshot and the app's connection work, for this
+    /// generation only.
+    conn: Conn,
     /// The one open folder (G4-B); `None` on the first screen.
     folder: Option<ActiveFolder>,
     next_run: u64,
@@ -279,7 +359,7 @@ impl AppState {
             conversations: vec![first],
             orphans: HashSet::new(),
             answered: HashSet::new(),
-            connection: None,
+            conn: Conn::default(),
             folder: None,
             next_run: 0,
             switch: None,
@@ -388,7 +468,7 @@ impl AppState {
     }
 
     pub fn connection(&self) -> Option<&ConnectionStatus> {
-        self.connection.as_ref()
+        self.conn.status.as_ref()
     }
 
     /// The active conversation's approval, exactly as the engine sent it.
@@ -417,6 +497,7 @@ impl AppState {
             && !c.draft.trim().is_empty()
             && self.switch.is_none()
             && self.send_block().is_none()
+            && self.connection_block().is_none()
     }
 
     /// Apply one input and return the commands to run, in order.
@@ -470,6 +551,14 @@ impl AppState {
             }
             Input::ResolveApproval { request_id, decision } => self.resolve(&request_id, decision, &mut out),
             Input::WindowClosing => self.window_closing(&mut out),
+            Input::CheckConnections => self.check_connections(&mut out),
+            Input::SignIn { provider, local_id } => self.sign_in(provider, local_id, &mut out),
+            Input::CancelSignIn => self.cancel_sign_in(&mut out),
+            Input::Connect(target) => self.connect(target, &mut out),
+            Input::UseAccount(local_id) => self.use_account(local_id, &mut out),
+            Input::RenameAccount { local_id, label } => self.rename_account(local_id, label, &mut out),
+            Input::SignOutAccount(local_id) => self.sign_out(local_id, &mut out),
+            Input::Disconnect(provider) => self.disconnect(provider, &mut out),
             Input::Engine { generation, event } => {
                 if generation == self.generation && generation != Generation(0) {
                     self.engine(event, &mut out);
@@ -505,7 +594,9 @@ impl AppState {
         self.live = true;
         self.answered.clear();
         self.orphans.clear();
-        self.connection = None;
+        // A new engine: nothing of the old one's connection counts (Send stays off until this
+        // engine's own snapshot and capabilities arrived).
+        self.conn = Conn::default();
         self.checking = None;
         for c in &mut self.conversations {
             drop_session(c);
@@ -536,7 +627,9 @@ impl AppState {
             return;
         }
         // 1. Refuse every waiting approval and stop every turn of the old folder. Nothing moves
-        //    to the new folder: the turn ends here, its conversation keeps its folder.
+        //    to the new folder: the turn ends here, its conversation keeps its folder. A sign-in
+        //    of the old engine is cancelled first; its late end is ignored.
+        self.end_sign_in(out);
         let ids: Vec<ConvId> = self.conversations.iter().map(|c| c.id).collect();
         for &id in &ids {
             self.refuse_pending(id, out);
@@ -694,6 +787,8 @@ impl AppState {
                 }
                 let active = self.active;
                 self.ensure_session(active, out);
+                // G4-C bootstrap, once per engine: its connection snapshot and capabilities.
+                self.bootstrap_connection(out);
             }
             Ok(_) => self.fail(Failure::UnexpectedReply, out),
             Err(ReplyError::Workspace(error)) => self.lose(error, out),
@@ -996,8 +1091,9 @@ impl AppState {
         if self.closing() {
             return;
         }
-        // A folder switch ends here: nothing new starts.
+        // A folder switch ends here: nothing new starts. A sign-in is cancelled, not signed out.
         self.switch = None;
+        self.end_sign_in(out);
         let ids: Vec<ConvId> = self.conversations.iter().map(|c| c.id).collect();
         for &id in &ids {
             self.refuse_pending(id, out);
@@ -1042,10 +1138,10 @@ impl AppState {
             EngineEvent::Reply { op, result } => self.reply(op, result, out),
             EngineEvent::AgentChunk { session_id, text } => self.chunk(&session_id, text),
             EngineEvent::PermissionRequested(request) => self.permission(request, out),
-            EngineEvent::Connection(status) => {
-                if self.connection.as_ref().is_none_or(|seen| status.seq > seen.seq) {
-                    self.connection = Some(status);
-                }
+            EngineEvent::Connection(status) => self.accept_status(status),
+            EngineEvent::OpenUrl { attempt, url } => self.open_url(attempt, url, out),
+            EngineEvent::LoginEnded { provider, attempt, ok, local_id, code } => {
+                self.login_ended(provider, &attempt, ok, local_id, code, out)
             }
             EngineEvent::Stopped(stop) => {
                 // Contract with `rf-engine-client` (G1-H3): the client closes stdin and finishes
@@ -1095,6 +1191,10 @@ impl AppState {
         if self.checking == Some(op) {
             self.checking = None;
             self.workspace_reply(result, out);
+            return;
+        }
+        if let Some(kind) = self.conn.ops.remove(&op) {
+            self.connection_reply(op, kind, result, out);
             return;
         }
         if self.orphans.remove(&op) {
@@ -1226,6 +1326,8 @@ impl AppState {
         if self.live {
             out.push(Command::ShutdownEngine { generation: self.generation });
         }
+        // The run is over: its sign-in and connection work end with it (no ready from it).
+        self.conn.end_run();
         let active = self.active;
         for &id in &ids {
             let Some(c) = self.conv_mut(id) else { continue };

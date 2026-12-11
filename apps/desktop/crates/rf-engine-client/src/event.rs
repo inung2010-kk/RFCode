@@ -245,6 +245,13 @@ impl EventQueue {
 /// string, plus the struct of each approval option (a vector the engine sizes). The fixed part of
 /// each event is covered by the event-count ceiling. The UI batch counts with the same function,
 /// so both bounds agree (G2N-R3).
+fn status_bytes(status: &rf_code_state::ConnectionStatus) -> usize {
+    [&status.kind, &status.code, &status.model, &status.key_hint, &status.account]
+        .into_iter()
+        .map(|text| text.as_deref().map_or(0, str::len))
+        .fold(0usize, usize::saturating_add)
+}
+
 pub fn input_bytes(input: &Input) -> usize {
     let Input::Engine { event, .. } = input else {
         return 0;
@@ -292,10 +299,22 @@ pub fn input_bytes(input: &Input) -> usize {
         EngineEvent::Reply {
             result: Ok(ReplyBody::PromptFinished { stop_reason: StopReason::Other(text) }), ..
         } => text.len(),
-        EngineEvent::Connection(status) => opt(&status.kind)
-            .saturating_add(opt(&status.code))
-            .saturating_add(opt(&status.model))
-            .saturating_add(opt(&status.key_hint)),
+        EngineEvent::Connection(status) => status_bytes(status),
+        EngineEvent::OpenUrl { url, .. } => url.expose().len().saturating_add(34),
+        EngineEvent::LoginEnded { local_id, code, .. } => opt(local_id).saturating_add(opt(code)).saturating_add(34),
+        EngineEvent::Reply { result: Ok(ReplyBody::Connections { kinds, active }), .. } => kinds
+            .iter()
+            .map(|k| k.kind.len().saturating_add(k.label.len()).saturating_add(opt(&k.locked)).saturating_add(64))
+            .fold(status_bytes(active), usize::saturating_add),
+        EngineEvent::Reply { result: Ok(ReplyBody::ConnectionChanged(status)), .. } => status_bytes(status),
+        EngineEvent::Reply { result: Ok(ReplyBody::Capabilities(kinds)), .. } => {
+            kinds.iter().map(|k| k.kind.len().saturating_add(32)).fold(0usize, usize::saturating_add)
+        }
+        EngineEvent::Reply { result: Ok(ReplyBody::Accounts(accounts)), .. } => accounts
+            .iter()
+            .map(|a| a.local_id.len().saturating_add(a.label.len()).saturating_add(opt(&a.email)).saturating_add(32))
+            .fold(0usize, usize::saturating_add),
+        EngineEvent::Reply { result: Err(ReplyError::Connection { data, .. }), .. } => opt(data),
         _ => 0,
     }
 }

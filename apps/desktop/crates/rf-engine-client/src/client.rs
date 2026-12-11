@@ -5,11 +5,12 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use rf_code_state::{
-    Command, EngineEvent, EngineStop, Folder, FolderIdentity, Generation, OpId, ReplyBody, ReplyError, SessionActivity,
-    SessionInfo, WorkspaceError, WorkspaceInfo,
+    Command, EngineEvent, EngineStop, Folder, FolderIdentity, Generation, OpId, Provider, ReplyBody, ReplyError,
+    SessionActivity, SessionInfo, WorkspaceError, WorkspaceInfo,
 };
 use serde_json::json;
 
+use crate::connection::{self, ConnReply};
 use crate::error::ClientError;
 use crate::event::{Activity, EventQueue, EventReceiver, EventSink, SendResult, StopState};
 use crate::framing::{FrameError, LineFramer, LineQueue, QueueError, QueueStats};
@@ -204,11 +205,43 @@ impl EngineClient {
                 let _ = self.shutdown(self.limits.shutdown_grace);
                 Ok(())
             }
+            Command::ListConnections { op, .. } => self.control("_rf/listConnections", json!({}), op, ConnReply::List),
+            Command::ConnectionCapabilities { op, .. } => {
+                self.control("_rf/connection/capabilities", json!({}), op, ConnReply::Capabilities)
+            }
+            Command::SetConnection { op, target, .. } => {
+                self.control("_rf/setConnection", connection::set_connection_params(&target), op, ConnReply::Status)
+            }
+            Command::Login { op, provider, local_id, .. } => {
+                let params = connection::login_params(provider, local_id.as_deref());
+                self.control("_rf/login", params, op, ConnReply::LoginAck)
+            }
+            Command::CancelLogin { op, provider, attempt, .. } => {
+                let params = json!({"attemptId": attempt.as_str()});
+                self.control(connection::cancel_method(provider), params, op, ConnReply::LoginCancelled)
+            }
+            Command::ListAccounts { op, .. } => {
+                self.control("_rf/chatgpt/accounts/list", json!({}), op, ConnReply::Accounts)
+            }
+            Command::SetActiveAccount { op, local_id, .. } => {
+                self.control("_rf/chatgpt/accounts/setActive", json!({"localId": local_id}), op, ConnReply::Status)
+            }
+            Command::RenameAccount { op, local_id, label, .. } => {
+                let params = json!({"localId": local_id, "label": label});
+                self.control("_rf/chatgpt/accounts/rename", params, op, ConnReply::Renamed)
+            }
+            Command::SignOut { op, local_id, .. } => {
+                self.control("_rf/chatgpt/accounts/signOut", json!({"localId": local_id}), op, ConnReply::SignedOut)
+            }
+            Command::Disconnect { op, provider, .. } => {
+                self.control("_rf/disconnect", json!({"kind": provider.wire()}), op, ConnReply::Status)
+            }
             Command::SaveConversation(_)
             | Command::LoadConversation(_)
             | Command::DeleteStored(_)
             | Command::DeleteAllStored
-            | Command::FlushSaves => Err(ClientError::WrongGeneration),
+            | Command::FlushSaves
+            | Command::OpenSignInPage(_) => Err(ClientError::WrongGeneration),
         }
     }
 
@@ -239,6 +272,12 @@ impl EngineClient {
             return Err(ClientError::TimerClosed);
         }
         Ok(())
+    }
+
+    /// A G4-C connection request: the control timeout, its typed result.
+    fn control(&self, method: &str, params: serde_json::Value, op: OpId, reply: ConnReply) -> Result<(), ClientError> {
+        let deadline = Instant::now() + self.limits.request_timeout;
+        self.request(method, params, op, PendingKind::Connection(reply), Some(deadline))
     }
 
     fn notify(&self, method: &str, params: serde_json::Value) -> Result<(), ClientError> {
@@ -454,7 +493,7 @@ fn spawn_parser(
                 match incoming {
                     Incoming::Response { id: WireId::Int(id), result } => {
                         if let Some(entry) = u64::try_from(id).ok().and_then(|id| pending.remove(id)) {
-                            let reply = reply_for(entry.kind, result);
+                            let reply = reply_for(entry.kind, &result);
                             if !deliver(&sink, &lines, EngineEvent::Reply { op: entry.op, result: reply }) {
                                 return;
                             }
@@ -462,14 +501,14 @@ fn spawn_parser(
                     }
                     Incoming::Response { id: WireId::Str(_), .. } => {}
                     Incoming::Error { id: Some(WireId::Int(id)), code, message, data_code } => {
-                        if let Some(entry) = u64::try_from(id).ok().and_then(|id| pending.remove(id))
-                            && !deliver(
-                                &sink,
-                                &lines,
-                                EngineEvent::Reply { op: entry.op, result: Err(error_for(code, message, data_code)) },
-                            )
-                        {
-                            return;
+                        if let Some(entry) = u64::try_from(id).ok().and_then(|id| pending.remove(id)) {
+                            let error = match entry.kind {
+                                PendingKind::Connection(_) => connection::error(code, data_code),
+                                _ => error_for(code, message, data_code),
+                            };
+                            if !deliver(&sink, &lines, EngineEvent::Reply { op: entry.op, result: Err(error) }) {
+                                return;
+                            }
                         }
                     }
                     Incoming::Error { .. } => {}
@@ -480,11 +519,17 @@ fn spawn_parser(
                         {
                             return;
                         }
-                        if method == "_rf/connection"
-                            && let Some(status) = jsonrpc::status_from_params(params.as_deref())
-                            && !deliver(&sink, &lines, EngineEvent::Connection(status))
-                        {
-                            return;
+                        if let Some(event) = connection_event(&method, params.as_deref()) {
+                            // A malformed connection notification fails closed: the app must not
+                            // guess a status, a sign-in page or a login result.
+                            let Some(event) = event else {
+                                sink.stop(EngineStop::ProtocolViolation);
+                                lines.close();
+                                return;
+                            };
+                            if !deliver(&sink, &lines, event) {
+                                return;
+                            }
                         }
                     }
                     Incoming::Request { id, method, params } if method == "session/request_permission" => {
@@ -561,6 +606,29 @@ fn open_params(folder: &Folder) -> serde_json::Value {
     })
 }
 
+/// The G4-C notifications: `None` when `method` is not one of them, `Some(None)` when it is but
+/// its params are not exactly the contract's.
+fn connection_event(method: &str, params: Option<&str>) -> Option<Option<EngineEvent>> {
+    let params = params.unwrap_or("");
+    Some(match method {
+        "_rf/connection" => connection::status(params).map(EngineEvent::Connection),
+        "_rf/chatgpt/openUrl" => {
+            connection::open_url(params).map(|(attempt, url)| EngineEvent::OpenUrl { attempt, url })
+        }
+        "_rf/chatgpt/login/ended" | "_rf/claude/login/ended" => {
+            let provider = if method == "_rf/claude/login/ended" { Provider::ClaudeCode } else { Provider::ChatGpt };
+            connection::login_ended(provider, params).map(|end| EngineEvent::LoginEnded {
+                provider: end.provider,
+                attempt: end.attempt,
+                ok: end.ok,
+                local_id: end.local_id,
+                code: end.code,
+            })
+        }
+        _ => return None,
+    })
+}
+
 /// A workspace code is only trusted with its own JSON-RPC code; anything else stays `Remote`.
 fn error_for(code: i64, message: String, data_code: Option<String>) -> ReplyError {
     match data_code.as_deref().and_then(|data| WorkspaceError::from_wire(code, data)) {
@@ -610,7 +678,13 @@ fn workspace_of(result: &serde_json::Value) -> Option<WorkspaceInfo> {
     Some(WorkspaceInfo { folder, branch })
 }
 
-fn reply_for(kind: PendingKind, result: serde_json::Value) -> Result<ReplyBody, ReplyError> {
+fn reply_for(kind: PendingKind, raw: &str) -> Result<ReplyBody, ReplyError> {
+    if let PendingKind::Connection(reply) = kind {
+        return connection::reply(reply, raw);
+    }
+    let Ok(result) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return Err(ReplyError::Remote { code: -32603, message: "invalid result".into() });
+    };
     match kind {
         PendingKind::Initialize => {
             if result.is_object() {
@@ -642,6 +716,7 @@ fn reply_for(kind: PendingKind, result: serde_json::Value) -> Result<ReplyBody, 
         PendingKind::OpenWorkspace | PendingKind::RefreshWorkspace => workspace_of(&result)
             .map(ReplyBody::WorkspaceOpened)
             .ok_or_else(|| ReplyError::Remote { code: -32603, message: "invalid workspace result".into() }),
+        PendingKind::Connection(_) => Err(ReplyError::Remote { code: -32603, message: "invalid result".into() }),
     }
 }
 
@@ -673,15 +748,15 @@ mod tests {
 
     #[test]
     fn g4a_close_and_list_replies() {
-        assert_eq!(reply_for(PendingKind::CloseSession, json!({})), Ok(ReplyBody::SessionClosed));
-        assert!(reply_for(PendingKind::CloseSession, json!(null)).is_err());
+        assert_eq!(reply_for(PendingKind::CloseSession, &json!({}).to_string()), Ok(ReplyBody::SessionClosed));
+        assert!(reply_for(PendingKind::CloseSession, &json!(null).to_string()).is_err());
         let list = json!({"sessions": [
             {"sessionId": "s_1", "createdAt": 1765400000000u64, "state": "idle"},
             {"sessionId": "s_2", "createdAt": 1765400000001u64, "state": "running"},
             {"sessionId": "s_3", "createdAt": 1765400000002u64, "state": "awaiting_permission"},
         ]});
         assert_eq!(
-            reply_for(PendingKind::ListSessions, list),
+            reply_for(PendingKind::ListSessions, &list.to_string()),
             Ok(ReplyBody::Sessions(vec![
                 SessionInfo { session_id: "s_1".into(), created_ms: 1765400000000, activity: SessionActivity::Idle },
                 SessionInfo { session_id: "s_2".into(), created_ms: 1765400000001, activity: SessionActivity::Running },
@@ -692,9 +767,12 @@ mod tests {
                 },
             ]))
         );
-        assert_eq!(reply_for(PendingKind::ListSessions, json!({"sessions": []})), Ok(ReplyBody::Sessions(vec![])));
-        assert!(reply_for(PendingKind::ListSessions, json!({"sessions": [{"sessionId": 1}]})).is_err());
-        assert!(reply_for(PendingKind::ListSessions, json!({})).is_err());
+        assert_eq!(
+            reply_for(PendingKind::ListSessions, &json!({"sessions": []}).to_string()),
+            Ok(ReplyBody::Sessions(vec![]))
+        );
+        assert!(reply_for(PendingKind::ListSessions, &json!({"sessions": [{"sessionId": 1}]}).to_string()).is_err());
+        assert!(reply_for(PendingKind::ListSessions, &json!({}).to_string()).is_err());
     }
 
     fn a() -> Folder {
@@ -724,18 +802,24 @@ mod tests {
             "identity": {"dev": "1", "ino": "42", "birthSec": "1700000000", "birthNsec": 0}, "branch": "main"},
             "simulationOnly": true});
         let info = WorkspaceInfo { folder: a(), branch: Some("main".into()) };
-        assert_eq!(reply_for(PendingKind::OpenWorkspace, ok.clone()), Ok(ReplyBody::WorkspaceOpened(info.clone())));
-        assert_eq!(reply_for(PendingKind::RefreshWorkspace, ok.clone()), Ok(ReplyBody::WorkspaceOpened(info)));
+        assert_eq!(
+            reply_for(PendingKind::OpenWorkspace, &ok.clone().to_string()),
+            Ok(ReplyBody::WorkspaceOpened(info.clone()))
+        );
+        assert_eq!(
+            reply_for(PendingKind::RefreshWorkspace, &ok.clone().to_string()),
+            Ok(ReplyBody::WorkspaceOpened(info))
+        );
         let mut null_branch = ok.clone();
         null_branch["workspace"]["branch"] = json!(null);
         assert_eq!(
-            reply_for(PendingKind::OpenWorkspace, null_branch),
+            reply_for(PendingKind::OpenWorkspace, &null_branch.to_string()),
             Ok(ReplyBody::WorkspaceOpened(WorkspaceInfo { folder: a(), branch: None }))
         );
         let mut odd_branch = ok.clone();
         odd_branch["workspace"]["branch"] = json!("a b\n");
         assert_eq!(
-            reply_for(PendingKind::OpenWorkspace, odd_branch),
+            reply_for(PendingKind::OpenWorkspace, &odd_branch.to_string()),
             Ok(ReplyBody::WorkspaceOpened(WorkspaceInfo { folder: a(), branch: None })),
             "an unshowable branch hides the chip, the folder stays usable"
         );
@@ -752,7 +836,7 @@ mod tests {
         for (index, breaker) in broken.iter().enumerate() {
             let mut value = ok.clone();
             breaker(&mut value);
-            assert!(reply_for(PendingKind::OpenWorkspace, value).is_err(), "case {index} accepted");
+            assert!(reply_for(PendingKind::OpenWorkspace, &value.to_string()).is_err(), "case {index} accepted");
         }
     }
 

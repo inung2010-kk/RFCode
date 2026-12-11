@@ -78,7 +78,41 @@ fn opened(folder: &Folder) -> Result<ReplyBody, ReplyError> {
 fn bind(state: &mut AppState, start: &[Command], folder: &Folder) -> Vec<Command> {
     let out = reply(state, find_op(start, init_op), Ok(ReplyBody::Initialized));
     assert!(out.iter().all(|c| matches!(c, Command::OpenWorkspace { .. })), "only the bind before it matched: {out:?}");
-    reply(state, find_op(&out, open_op), opened(folder))
+    let out = reply(state, find_op(&out, open_op), opened(folder));
+    connected(state, &out);
+    out
+}
+
+/// G4-C bootstrap: answer this engine's connection snapshot (Claude Code ready, seq 0) and its
+/// capabilities (chat allowed, test build), so Send depends only on what each test changes.
+fn connected(state: &mut AppState, out: &[Command]) {
+    use rf_code_state::{ConnectionState, ConnectionStatus, ExecutionPolicy, KindCapability};
+    for c in out {
+        match c {
+            Command::ListConnections { op, .. } => {
+                let active = ConnectionStatus {
+                    seq: 0,
+                    kind: Some("claude_code".into()),
+                    state: ConnectionState::Ready,
+                    code: None,
+                    model: None,
+                    key_hint: None,
+                    account: None,
+                };
+                reply(state, *op, Ok(ReplyBody::Connections { kinds: vec![], active }));
+            }
+            Command::ConnectionCapabilities { op, .. } => {
+                let kind = KindCapability {
+                    kind: "claude_code".into(),
+                    can_login: true,
+                    can_chat: true,
+                    policy: ExecutionPolicy::Fixture,
+                };
+                reply(state, *op, Ok(ReplyBody::Capabilities(vec![kind])));
+            }
+            _ => {}
+        }
+    }
 }
 
 /// The engine ready in `folder`, the active conversation on session `session`.

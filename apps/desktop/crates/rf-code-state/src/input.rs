@@ -1,5 +1,7 @@
 use crate::approval::{ApprovalRequest, Decision};
-use crate::connection::ConnectionStatus;
+use crate::connection::{
+    Account, AttemptId, ConnectTarget, ConnectionStatus, KindCapability, KindInfo, Provider, SignInUrl,
+};
 use crate::conversation::StoredMeta;
 use crate::folder::{Folder, WorkspaceError, WorkspaceInfo};
 use crate::ids::{ConvId, Generation, OpId, RequestId};
@@ -80,6 +82,30 @@ pub enum Input {
     },
     /// Any window close path (close button, Cmd+W, Quit). Refuses, cancels, shuts down; final.
     WindowClosing,
+    /// Settings opened (G4-C): ask the engine for its connections, capabilities and ChatGPT
+    /// accounts once. No polling.
+    CheckConnections,
+    /// "Sign in to Claude Code" / "Sign in with ChatGPT": `_rf/login`. `local_id` signs in to that
+    /// ChatGPT account again (exactly one of the listed ones).
+    SignIn {
+        provider: Provider,
+        local_id: Option<String>,
+    },
+    /// Cancel the current sign-in attempt only (Cancel button, Settings closed). Not a sign-out.
+    CancelSignIn,
+    /// "Check connection" (Claude Code) or "Use" (ChatGPT account): `_rf/setConnection`.
+    Connect(ConnectTarget),
+    /// Make this listed ChatGPT account the active one: `accounts/setActive`.
+    UseAccount(String),
+    /// Rename a listed ChatGPT account (display label only).
+    RenameAccount {
+        local_id: String,
+        label: String,
+    },
+    /// Sign out of a listed ChatGPT account: `accounts/signOut`.
+    SignOutAccount(String),
+    /// Make no connection active (`_rf/disconnect`). Credentials stay.
+    Disconnect(Provider),
     Engine {
         generation: Generation,
         event: EngineEvent,
@@ -97,6 +123,11 @@ pub enum EngineEvent {
     PermissionRequested(ApprovalRequest),
     /// `_rf/connection` status.
     Connection(ConnectionStatus),
+    /// `_rf/chatgpt/openUrl` (G4-C §3.2): the sign-in page of this attempt. Not checked yet.
+    OpenUrl { attempt: AttemptId, url: SignInUrl },
+    /// `_rf/chatgpt/login/ended` or `_rf/claude/login/ended`. `ok` is a sign-in, never a ready
+    /// connection.
+    LoginEnded { provider: Provider, attempt: AttemptId, ok: bool, local_id: Option<String>, code: Option<String> },
     /// The connection ended (child exit, framing failure, full backlog, write error). No further
     /// writes are possible on this generation.
     Stopped(EngineStop),
@@ -118,6 +149,30 @@ pub enum ReplyBody {
     Sessions(Vec<SessionInfo>),
     /// `_rf/workspace/open` or `_rf/workspace/refresh` answered (G4-B).
     WorkspaceOpened(WorkspaceInfo),
+    /// `_rf/listConnections` (G4-C).
+    Connections {
+        kinds: Vec<KindInfo>,
+        active: ConnectionStatus,
+    },
+    /// `_rf/connection/capabilities` v1.
+    Capabilities(Vec<KindCapability>),
+    /// `_rf/setConnection`, `accounts/setActive` or `_rf/disconnect`: the Status after it.
+    ConnectionChanged(ConnectionStatus),
+    /// `_rf/login` accepted this attempt.
+    LoginStarted {
+        attempt: AttemptId,
+    },
+    /// `_rf/chatgpt/login/cancel` or `_rf/claude/login/cancel` answered `{}`.
+    LoginCancelled,
+    /// `_rf/chatgpt/accounts/list`.
+    Accounts(Vec<Account>),
+    /// `accounts/rename` answered `{}`.
+    AccountRenamed,
+    /// `accounts/signOut`: exactly what the engine managed.
+    SignedOut {
+        remote_revoked: bool,
+        local_deleted: bool,
+    },
 }
 
 /// One engine session as `_rf/session/list` reports it.
@@ -166,6 +221,12 @@ pub enum ReplyError {
     Closed,
     /// A workspace error the engine named in `error.data.code` (G4-B §5).
     Workspace(WorkspaceError),
+    /// A connection request was refused (G4-C §3.1): the JSON-RPC code and `error.data.code` when
+    /// it was a code token. The engine's message is not kept.
+    Connection {
+        code: i64,
+        data: Option<String>,
+    },
 }
 
 /// Why a connection ended (RFEngineKit `ConnectionError` closing reasons).
