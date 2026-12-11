@@ -4,6 +4,10 @@
 //! one in-memory "CLI signed in" flag, no CLI, browser, network, HOME, Keychain or account.
 //! The Codex sign-in has no page: RF Code opens nothing (the retired URL path is gone).
 //!
+//! `RF_C1_E2E_ENGINE` (set by the script) names the engine: `fake` is the app-side CLI fake,
+//! `real` is engine-rust `rf-engine-c1-test` (FORGE2's CLI runner fake). Where the two fakes model
+//! the CLI differently, the test states both expectations; everything else is asserted for both.
+//!
 //! Run with `crates/rf-code-app/tests/c1_e2e.sh`, which builds the engine, points HOME and the
 //! project folder at an empty work area outside the temp folder and copies the engine's stdin
 //! and stdout to logs. Without it these tests are ignored, like `real_engine.sh`.
@@ -15,8 +19,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use rf_code_state::{
-    AppState, Capabilities, CodexAuth, Command, ConnectTarget, ConnectionOutcome, ConnectionTask, ExecutionPolicy,
-    Input, Provider,
+    AppState, Capabilities, CodexAuth, Command, ConnectTarget, ConnectionAction, ConnectionFailure, ConnectionOutcome,
+    ConnectionTask, ExecutionPolicy, Input, Provider,
 };
 use rf_engine_client::{EngineClient, EngineConfig, EngineLimits, EventReceiver};
 
@@ -26,6 +30,25 @@ const CANARY: &str = "rfct_";
 const WAIT: Duration = Duration::from_secs(15);
 /// The fake's retired-notification trigger (`DEPRECATED_MODEL` in examples/fake_engine.rs).
 const DEPRECATED_MODEL: &str = "fake-deprecated-notice";
+
+/// Which C1 engine the script built.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Engine {
+    /// `examples/fake_engine.rs`: a Cancel comes after the CLI already saved its sign-in, and the
+    /// `DEPRECATED_MODEL` connect sends a retired `_rf/chatgpt/*` notification.
+    AppFake,
+    /// `rf-engine-c1-test`: a Cancel stops the CLI before it saves anything (r3 §3.1 R2-H1), and
+    /// the v2 engine has no retired notification at all.
+    Engine,
+}
+
+fn engine() -> Engine {
+    match env::var("RF_C1_E2E_ENGINE").as_deref() {
+        Ok("fake") => Engine::AppFake,
+        Ok("real") => Engine::Engine,
+        other => panic!("RF_C1_E2E_ENGINE is fake or real (set by tests/c1_e2e.sh), not {other:?}"),
+    }
+}
 
 fn var(name: &str) -> PathBuf {
     env::var_os(name).map(PathBuf::from).unwrap_or_else(|| panic!("{name} is set by tests/c1_e2e.sh"))
@@ -145,13 +168,13 @@ impl Harness {
         });
         let codex = self.state.capabilities().of(Provider::Codex.wire()).expect("Codex CLI capability");
         assert!(codex.can_login && !codex.can_chat, "C1 Codex never chats");
-        // The app-side fake says `disabled`; the engine's rf-engine-c1-test fake binary says
-        // `fixture` (FORGE2 wire appendix). Neither is a chat policy (never text_only/user_codex).
-        assert!(
-            matches!(codex.policy, ExecutionPolicy::Disabled | ExecutionPolicy::Fixture),
-            "C1 Codex policy {:?}",
-            codex.policy
-        );
+        // The app-side fake says `disabled`; rf-engine-c1-test says `fixture` (FORGE2 wire
+        // appendix). Neither is a chat policy (never text_only/user_codex).
+        let policy = match engine() {
+            Engine::AppFake => ExecutionPolicy::Disabled,
+            Engine::Engine => ExecutionPolicy::Fixture,
+        };
+        assert_eq!(codex.policy, policy, "C1 Codex policy");
         assert_eq!(self.state.codex_auth(), CodexAuth::Unchecked, "a new engine starts unchecked");
         assert!(!self.state.can_send());
     }
@@ -226,13 +249,19 @@ fn c1r1_codex_cancel_ignores_the_late_end_and_never_claims_to_undo_the_cli() {
     app.input(Input::CancelSignIn);
     app.until("the cancel to end RF's attempt", |s| s.signing_in().is_none());
     assert_eq!(app.outcome(), Some(ConnectionOutcome::SignInCancelled(Provider::Codex)));
-    // The fake CLI had already saved its sign-in and still ends the old attempt with ok:true.
+    // Whatever end the engine still sends for the old attempt (app fake: a late ok:true from a
+    // CLI that already saved; engine: the cancelled end) changes nothing.
     app.settle(Duration::from_millis(500));
     assert_eq!(app.outcome(), Some(ConnectionOutcome::SignInCancelled(Provider::Codex)), "late end ignored");
     assert_eq!(app.state.codex_auth(), CodexAuth::Unchecked, "a cancelled attempt commits nothing");
     assert_eq!(app.info().outcome_line().as_deref(), Some(CODEX_CANCELLED));
-    // Only a new Check observes what the CLI kept.
-    assert_eq!(app.check_codex(), CodexAuth::SignedIn);
+    // Only a new Check observes what the CLI kept: the app fake's CLI had saved its sign-in; the
+    // engine's runner was stopped before it saved anything.
+    let kept = match engine() {
+        Engine::AppFake => CodexAuth::SignedIn,
+        Engine::Engine => CodexAuth::SignedOut,
+    };
+    assert_eq!(app.check_codex(), kept);
     let stdin = stdin_log();
     assert!(stdin.contains(r#""method":"_rf/codex/login/cancel""#), "Codex cancel in its own namespace");
     assert!(!stdin.contains("_rf/claude/login/cancel"), "no cross-namespace cancel");
@@ -254,22 +283,56 @@ fn c1_claude_code_sign_in_has_no_page() {
     app.finish();
 }
 
+/// r3 §5.3-9. App fake: a retired `_rf/chatgpt/*` notification turns connection features off.
+/// Engine: the v2 engine never sends one, so the same steps end in its own fixed failure and the
+/// connection features stay on (the notification handling itself is covered by the app fake and
+/// the client's wire tests).
 #[test]
 #[ignore = "needs the built C1 engine; run crates/rf-code-app/tests/c1_e2e.sh"]
 fn c1r1_retired_chatgpt_notification_turns_connection_features_off() {
     let mut app = Harness::new();
     app.ready();
     app.input(Input::Connect(ConnectTarget::ClaudeCode { model: Some(DEPRECATED_MODEL.into()) }));
-    app.until("the incompatible engine", |s| s.capabilities() == &Capabilities::Incompatible);
-    app.settle(Duration::from_millis(200));
-    let info = app.info();
-    for p in Provider::ALL {
-        assert!(!info.can_sign_in(p) && !info.can_check(p), "{p:?}");
-        assert_eq!(info.status_text(p), INCOMPATIBLE);
+    match engine() {
+        Engine::AppFake => {
+            app.until("the incompatible engine", |s| s.capabilities() == &Capabilities::Incompatible);
+            app.settle(Duration::from_millis(200));
+            let info = app.info();
+            for p in Provider::ALL {
+                assert!(!info.can_sign_in(p) && !info.can_check(p), "{p:?}");
+                assert_eq!(info.status_text(p), INCOMPATIBLE);
+            }
+            app.input(Input::SignIn(Provider::Codex));
+            app.input(Input::CheckCodex);
+            assert_eq!(app.state.connection_task(), ConnectionTask::Idle, "nothing starts on this engine");
+        }
+        Engine::Engine => {
+            app.until("the connect to end", |s| s.connection_task() == ConnectionTask::Idle);
+            assert_eq!(
+                app.outcome(),
+                Some(ConnectionOutcome::Failed {
+                    action: ConnectionAction::Connect(Provider::ClaudeCode),
+                    failure: ConnectionFailure::Code("unsupported".into()),
+                }),
+                "the engine's own fixed failure, not an incompatible engine"
+            );
+            // Give the engine every C1 path a retired notification could follow: sign-in, cancel,
+            // a check, then a quiet wait.
+            app.input(Input::SignIn(Provider::Codex));
+            app.until("the sign-in ack", |s| s.current_login_attempt().is_some());
+            app.input(Input::CancelSignIn);
+            app.until("the cancel", |s| s.signing_in().is_none());
+            app.settle(Duration::from_millis(500));
+            assert_eq!(app.check_codex(), CodexAuth::SignedOut);
+            app.settle(Duration::from_millis(300));
+            assert!(matches!(app.state.capabilities(), Capabilities::Known(_)), "connection features stay on");
+            assert!(!app.seen.contains("ConnectionIncompatible"), "no incompatible event from a v2 engine");
+            let stdout = fs::read_to_string(var("RF_C1_E2E_STDOUT")).expect("engine stdout log");
+            assert!(!stdout.contains("_rf/chatgpt/"), "the v2 engine sends no retired notification");
+            let info = app.info();
+            assert!(info.can_sign_in(Provider::Codex) && info.can_check(Provider::Codex));
+        }
     }
-    app.input(Input::SignIn(Provider::Codex));
-    app.input(Input::CheckCodex);
-    assert_eq!(app.state.connection_task(), ConnectionTask::Idle, "nothing starts on this engine");
     assert!(!app.state.can_send(), "Send is blocked");
     app.finish();
 }

@@ -69,5 +69,6 @@ RF_C1_E2E_HOME="$WORK/home" \
 RF_C1_E2E_PROJECT="$WORK/project" \
 RF_C1_E2E_STDOUT="$WORK/stdout.log" \
 RF_C1_E2E_STDIN="$WORK/stdin.log" \
+RF_C1_E2E_ENGINE="${RF_C1_E2E_ENGINE:-fake}" \
 CARGO_HOME="$RF_CLIENT_CARGO_HOME" CARGO_TARGET_DIR="$CLIENT_TARGET" \
     cargo test --locked --offline -p rf-code-app --bin rf-code-app c1_e2e -- --ignored --test-threads=1
