@@ -116,12 +116,14 @@ general YAML parser. Install evidence is an exact-line allowlist:
   and headers with comments, tags or anchors) are findings. A `run: |` block
   under `with:`, an inline `run:` under `with:` and a folded block under
   `with:` are findings, because they are action inputs, not workflow steps.
-- Any YAML anchor (`&`), alias (`*`) or tag (`!`) outside block scalar
-  content in a scanned YAML file fails the whole file. Content lines of a
-  `run: |` or `run: >` block are plain text, so `&&`, `*.txt` and a leading
-  `!` there are allowed. Inline values still fail: the gate intentionally
-  rejects an inline `&&`, `*` globs and `!cancelled()`; remove or rewrite
-  those lines.
+- Any YAML anchor (`&`), alias (`*`) or tag (`!`) at a value start in a
+  scanned YAML file fails the whole file. A value start is line start after
+  indentation and list markers, after a mapping colon, or inside flow after
+  `[`, `{` or `,`. A `!` or `&` in the middle of a value is plain text, so
+  `github.event_name != 'pull_request'`, `make && test` and `${{ !cancelled() }}`
+  are allowed. Content lines of a `run: |` or `run: >` block are also plain
+  text, so `&&`, `*.txt` and a leading `!` there are allowed. A value that
+  starts with `&a`, `*a`, `!tag` or `!!str` still fails.
 - CR, NBSP, NEL, line separator, paragraph separator, vertical tab, form feed,
   other non-ASCII whitespace, NUL, ESC, DEL and other control characters
   (except space, tab and LF) fail the whole file. Unicode format characters
@@ -286,9 +288,11 @@ A one-line flow `with: { k: v }` is not part of this shape: write `with:` and
 an indented block mapping. A quoted scalar must close on its own line; use a
 `run: |` block for multi-line shell text. The quote rule is deliberately
 broader than YAML: a quote after line start, whitespace, `[`, `{`, `,`, `:` or
-`-` opens a scalar, so an unmatched quote in a plain value such as
-`run: echo "hi` also fails closed. Content lines of a `run: |` or `run: >`
-block are exempt and may contain unmatched quotes.
+`-` opens a scalar, so an unmatched quote in a plain value also fails closed.
+Examples: `run: echo "hi` and `name: Check 'em all`. Fix them by quoting the
+whole value (`run: 'echo "hi'`, `name: "Check 'em all"`) or by using a `run: |`
+block. Content lines of a `run: |` or `run: >` block are exempt and may
+contain unmatched quotes.
 
 ## desktop Cargo.lock gate
 

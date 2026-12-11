@@ -471,25 +471,88 @@ def _hidden_character(text):
     return None
 
 
+def _line_meta_character(raw):
+    """Return (char, column) for an anchor, alias or tag at a value start.
+
+    YAML meta characters are only special at the start of a value: line start
+    after indentation and list markers, after a mapping colon, or inside flow
+    after ``[``, ``{`` or ``,``. A ``!`` in ``x != y`` or an ``&`` in
+    ``make && test`` is ordinary text, not a tag or anchor.
+    """
+    text = raw.rstrip()
+    length = len(text)
+    index = 0
+    expect_value = True
+    flow_depth = 0
+    while index < length:
+        ch = text[index]
+        if expect_value:
+            if ch in " \t":
+                index += 1
+                continue
+            if ch == "#":
+                return None
+            if ch == "-" and (index + 1 >= length or text[index + 1] in " \t"):
+                index += 1
+                continue
+            if ch in "&*!":
+                return ch, index + 1
+            if ch in "\"'":
+                end = _quoted_token_end(text, index)
+                if end is None:
+                    return None
+                index = end
+                expect_value = False
+                continue
+            if ch in "[{":
+                flow_depth += 1
+                index += 1
+                continue
+            if ch in "]}":
+                flow_depth = max(0, flow_depth - 1)
+                index += 1
+                continue
+            if ch == ",":
+                index += 1
+                continue
+            expect_value = False
+            index += 1
+            continue
+        if ch == "#" and (index == 0 or text[index - 1] in " \t"):
+            return None
+        if ch == ":" and (index + 1 >= length or text[index + 1] in " \t"):
+            index += 1
+            expect_value = True
+            continue
+        if flow_depth:
+            if ch == ",":
+                index += 1
+                expect_value = True
+                continue
+            if ch in "]}":
+                flow_depth = max(0, flow_depth - 1)
+                index += 1
+                continue
+        index += 1
+    return None
+
+
 def _yaml_meta_character(text):
     """Return (char, line, column) for the first YAML anchor, alias or tag.
 
-    Lines inside a block scalar (``|`` or ``>``) are plain text. Shell
-    operators such as ``&&`` and globs such as ``*.txt`` are not YAML
-    anchors, aliases or tags there.
+    Only value-start positions count. Lines inside a block scalar (``|`` or
+    ``>``) are plain text. Shell operators such as ``&&`` and globs such as
+    ``*.txt`` are not YAML anchors, aliases or tags there.
     """
     lines = text.split("\n")
     content = _yaml_block_content(lines)
-    line = 1
-    column = 1
     for index, raw in enumerate(lines):
-        if not content[index]:
-            for ch in raw:
-                if ch in "&*!":
-                    return ch, line, column
-                column += 1
-        line += 1
-        column = 1
+        if content[index]:
+            continue
+        found = _line_meta_character(raw)
+        if found is not None:
+            ch, column = found
+            return ch, index + 1, column
     return None
 
 
@@ -718,7 +781,7 @@ def _line_has_open_quote(raw):
         ch = text[index]
         if ch in "\"'":
             previous = text[index - 1] if index else ""
-            if index == 0 or previous in " \t[{,:-":
+            if index == 0 or (previous and previous in " \t[{,:-"):
                 end = _quoted_token_end(text, index)
                 if end is None:
                     return True
@@ -2745,6 +2808,14 @@ def self_test():
                 "Q6 single-line flow then quote",
                 "jobs:\n  b:\n    runs-on: x\n    steps:\n      - run: npm ci --ignore-scripts\n    needs: [a, \"b\n   c: |\n      \"]\n    if: false\n",
             ),
+            (
+                "P12 JSON-style quote after colon",
+                "jobs:\n  b:\n    runs-on: x\n    steps:\n      - run: npm ci --ignore-scripts\n    env: {\"a\":\"b\n   c: |\n      \"}\n    if: false\n",
+            ),
+            (
+                "Q7 quote after tab-separated colon",
+                "jobs:\n  b:\n    runs-on: x\n    steps:\n      - run: npm ci --ignore-scripts\n    name:\t\"x\n   c: |\n      \"\n    if: false\n",
+            ),
         )
         for label, content in multiline_quote_cases:
             found = evidence_fixture({".github/workflows/ci.yml": content})
@@ -2817,6 +2888,9 @@ def self_test():
             ('{ a: "b" }', False),
             ('["x', True),
             ('{"x', True),
+            ('{"a":"b', True),
+            ('name:\t"x', True),
+            ('"x', True),
             ('a: -"x', True),
             ('a: x-"y', True),
         ):
@@ -2824,6 +2898,10 @@ def self_test():
                 _line_has_open_quote(raw) is expected,
                 "single-line quote scan: " + raw,
             )
+        expect(
+            _next_line_starts_flow(["steps:", "  - - ["], [False, False], 0) is True,
+            "next-line dash loop reaches a nested flow item",
+        )
 
         # L-2 r17: the documented normal Node CI example must stay valid.
         normal_node_ci = (
@@ -3311,22 +3389,48 @@ def self_test():
         expect_evidence(
             {".github/workflows/ci.yml": inline + "x: &a value\n"},
             "FAIL",
-            "anchor anywhere fails the file",
+            "anchor at a value start fails the file",
         )
         expect_evidence(
             {".github/workflows/ci.yml": inline + "x: *a\n"},
             "FAIL",
-            "alias anywhere fails the file",
+            "alias at a value start fails the file",
         )
         expect_evidence(
             {".github/workflows/ci.yml": inline + "x: !tag value\n"},
             "FAIL",
-            "tag anywhere fails the file",
+            "tag at a value start fails the file",
+        )
+        expect_evidence(
+            {".github/workflows/ci.yml": inline + "x: !!str value\n"},
+            "FAIL",
+            "double tag at a value start fails the file",
         )
         expect_evidence(
             {".github/workflows/ci.yml": inline + "if: ${{ !cancelled() }}\n"},
+            "PASS",
+            "a mid-value negation is not a YAML tag",
+        )
+        expect_evidence(
+            {
+                ".github/workflows/ci.yml": (
+                    inline
+                    + "      - run: make && make test\n"
+                    + "        env:\n          E: ${{ github.event_name != 'pull_request' }}\n"
+                )
+            },
+            "PASS",
+            "mid-value && and != are plain text",
+        )
+        expect_evidence(
+            {".github/workflows/ci.yml": inline + "      - run: echo '!not-a-tag'\n"},
+            "PASS",
+            "a quoted ! is not a YAML tag",
+        )
+        expect_evidence(
+            {".github/workflows/ci.yml": inline + "      - run: ! echo not-a-tag\n"},
             "FAIL",
-            "negation in an if expression fails the file",
+            "a value-start ! is still a tag",
         )
 
         # M-2: hidden and control characters fail the whole file.

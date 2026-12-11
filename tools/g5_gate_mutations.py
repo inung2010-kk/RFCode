@@ -857,20 +857,50 @@ MUTATIONS = [
     (
         "quote after flow comma not a start",
         HERE / "g5_npm_lock_check.py",
-        '''            if index == 0 or previous in " \\t[{,:-":''',
+        '''            if index == 0 or (previous and previous in " \\t[{,:-"):''',
         '''            if index == 0 or previous in " \\t[{:-":''',
     ),
     (
         "quote after dash not a start",
         HERE / "g5_npm_lock_check.py",
-        '''            if index == 0 or previous in " \\t[{,:-":''',
+        '''            if index == 0 or (previous and previous in " \\t[{,:-"):''',
         '''            if index == 0 or previous in " \\t[{,:":''',
     ),
     (
         "quote after flow bracket not a start",
         HERE / "g5_npm_lock_check.py",
-        '''            if index == 0 or previous in " \\t[{,:-":''',
+        '''            if index == 0 or (previous and previous in " \\t[{,:-"):''',
         '''            if index == 0 or previous in " \\t,:-":''',
+    ),
+    (
+        "quote after colon not a start",
+        HERE / "g5_npm_lock_check.py",
+        '''            if index == 0 or (previous and previous in " \\t[{,:-"):''',
+        '''            if index == 0 or previous in " \\t[{,-":''',
+    ),
+    (
+        "quote after tab not a start",
+        HERE / "g5_npm_lock_check.py",
+        '''            if index == 0 or (previous and previous in " \\t[{,:-"):''',
+        '''            if index == 0 or previous in " [{,:-":''',
+    ),
+    (
+        "quote at line start not a start",
+        HERE / "g5_npm_lock_check.py",
+        '''            if index == 0 or (previous and previous in " \\t[{,:-"):''',
+        '''            if index > 0 and previous in " \\t[{,:-":''',
+    ),
+    (
+        "next-line dash loop narrowed",
+        HERE / "g5_npm_lock_check.py",
+        '''        while text[:1] == "-" and (len(text) == 1 or text[1].isspace()):
+            text = text[1:].lstrip(" \\t")
+            if not text or text.startswith("#"):
+                return False''',
+        '''        if text[:1] == "-" and (len(text) == 1 or text[1].isspace()):
+            text = text[1:].lstrip(" \\t")
+            if not text or text.startswith("#"):
+                return False''',
     ),
     (
         "flow mid-key quote hides the flow start",
@@ -893,20 +923,22 @@ MUTATIONS = [
         '''        if ch == ":":''',
     ),
     (
+        "meta characters anywhere restored",
+        HERE / "g5_npm_lock_check.py",
+        '''        if expect_value:''',
+        '''        if True:''',
+    ),
+    (
         "block scalar content meta check restored",
         HERE / "g5_npm_lock_check.py",
         '''    for index, raw in enumerate(lines):
-        if not content[index]:
-            for ch in raw:
-                if ch in "&*!":
-                    return ch, line, column
-                column += 1''',
+        if content[index]:
+            continue
+        found = _line_meta_character(raw)''',
         '''    for index, raw in enumerate(lines):
-        if True:
-            for ch in raw:
-                if ch in "&*!":
-                    return ch, line, column
-                column += 1''',
+        if False:
+            continue
+        found = _line_meta_character(raw)''',
     ),
     (
         "cargo lock source comparison removed",
