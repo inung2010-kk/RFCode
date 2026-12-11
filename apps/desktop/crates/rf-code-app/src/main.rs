@@ -8,6 +8,8 @@ mod a11y;
 mod app_view;
 mod batch;
 mod bridge;
+#[cfg(test)]
+mod c1_e2e;
 mod composer;
 mod composer_view;
 mod connection_view;
