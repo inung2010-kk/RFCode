@@ -14,6 +14,10 @@ def check(root):
     for p in sources:
         text=p.read_text()
         if p.is_symlink():errors.append('source symlink')
+        if p.name=='macos_panel.rs':
+            start=text.find('    fn defer_dispose(');end=text.find('    fn dispose(')
+            retirement=text[start:end] if 0<=start<end else ''
+            if 'p.window.orderOut(None);' not in retirement or retirement.find('p.window.orderOut(None);') > retirement.find('let delegate'):errors.append('hide before deferred release')
         if re.search(r'new_unchecked|unsafe\s+impl[^\n]*(?:Send|Sync)|include!|no_mangle|export_name|link_section|#\s*\[\s*path\s*=|\bmod\s+\w+\s*;',text):errors.append('OS source escape')
     for p in pure.rglob('*.rs'):
         text=p.read_text()
@@ -30,9 +34,10 @@ def self_test(root):
         p=copy/OS/'src/macos_panel.rs';original=p.read_text()
         for extra in ['\nunsafe impl Send for Escape {}','\nfn f(){MainThreadMarker::new_unchecked();}','\ninclude!("generated.rs");','\n#[unsafe(no_mangle)] pub fn escaped(){}']:
             p.write_text(original+extra);assert check(copy)
+        p.write_text(original.replace('p.window.orderOut(None);','',1));assert check(copy)
         p.write_text(original)
         p=copy/PURE/'src/escape.rs';p.write_text('#![allow(unsafe_code)]\npub fn f(){unsafe{}}');assert check(copy)
-    return 6
+    return 7
 if __name__=='__main__':
     a=argparse.ArgumentParser();a.add_argument('root',nargs='?',default=str(Path(__file__).resolve().parents[1]));a.add_argument('--self-test',action='store_true');args=a.parse_args()
     errors=check(args.root);result={'status':'FAIL' if errors else 'PASS','errors':errors}

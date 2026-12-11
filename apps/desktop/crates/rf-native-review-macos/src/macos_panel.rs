@@ -17,9 +17,10 @@ mod macos {
     use std::{
         cell::{Cell, RefCell},
         panic::{AssertUnwindSafe, catch_unwind},
+        rc::Rc,
         time::Instant,
     };
-    type Callback = Box<dyn Fn(Result<Choice, ReviewError>)>;
+    type Callback = Rc<dyn Fn(Result<Choice, ReviewError>)>;
     struct State {
         presenter: Presenter,
         panel: Option<Panel>,
@@ -56,31 +57,37 @@ mod macos {
      // SAFETY: NSObjectProtocol has no additional requirements.
      unsafe impl NSObjectProtocol for Button {}
      impl Button{
+      // SAFETY: NSButton mouseDown: is void(NSEvent*) on main thread; boundary catches unwind.
       #[unsafe(method(mouseDown:))] fn mouse_down(&self,event:&NSEvent){boundary(||{
        let now=now();self.ivars().down.set(Some(now));
        // SAFETY: Forward the exact AppKit event to NSButton's matching selector on main thread.
        unsafe{let _:()=msg_send![super(self),mouseDown:event];}
        self.ivars().down.set(None);
       });}
+      // SAFETY: NSResponder becomeFirstResponder is BOOL(void); callback catches unwind.
       #[unsafe(method(becomeFirstResponder))] fn become_first(&self)->bool{
        // SAFETY: Superclass signature is BOOL and there are no arguments.
        catch_unwind(AssertUnwindSafe(||{let ok:bool=unsafe{msg_send![super(self),becomeFirstResponder]};self.ivars().focus.set(ok);ok})).unwrap_or_else(|_|{fail_current();false})
       }
+      // SAFETY: NSResponder resignFirstResponder is BOOL(void); callback catches unwind.
       #[unsafe(method(resignFirstResponder))] fn resign_first(&self)->bool{
        self.ivars().focus.set(false);
        // SAFETY: Superclass signature is BOOL and there are no arguments.
        catch_unwind(AssertUnwindSafe(||unsafe{msg_send![super(self),resignFirstResponder]})).unwrap_or_else(|_|{fail_current();false})
       }
+      // SAFETY: NSAccessibility setAccessibilityFocused: is void(BOOL); callback catches unwind.
       #[unsafe(method(setAccessibilityFocused:))] fn ax_focus(&self,focused:bool){boundary(||{
        self.ivars().focus.set(focused);
        // SAFETY: Forward BOOL to the inherited accessibility setter on this NSButton.
        unsafe{let _:()=msg_send![super(self),setAccessibilityFocused:focused];}
       });}
+      // SAFETY: NSAccessibility accessibilityPerformPress is BOOL(void); AX scope ends after super.
       #[unsafe(method(accessibilityPerformPress))] fn ax_press(&self)->bool{
        let previous=AX.with(|m|m.replace(Some((self.ivars().generation.get(),self.ivars().control.get()))));let _scope=AxScope(previous);
        // SAFETY: Matching inherited BOOL-returning accessibility selector. Scope clears after super.
        catch_unwind(AssertUnwindSafe(||unsafe{msg_send![super(self),accessibilityPerformPress]})).unwrap_or_else(|_|{fail_current();false})
       }
+      // SAFETY: Fixed target/action selector is void(nullable NSObject*); no unwind crosses AppKit.
       #[unsafe(method(rfReviewActivate:))] fn activate(&self,_sender:Option<&NSObject>){boundary(||activate(self));}
      }
     );
@@ -93,7 +100,8 @@ mod macos {
         // SAFETY: NSObjectProtocol imposes no additional requirements.
         unsafe impl NSObjectProtocol for Delegate {}
         impl Delegate {
-            #[unsafe(method(rfReviewDispose:))]
+            // SAFETY: Fixed delayed-perform selector is void(nullable NSObject*); run loop retains self.
+      #[unsafe(method(rfReviewDispose:))]
             fn dispose_after_action(&self, _sender: Option<&NSObject>) {
                 boundary(|| {
                     let panel = RETIRED.with(|p| p.borrow_mut().take());
@@ -103,15 +111,18 @@ mod macos {
         }
         // SAFETY: All delegate signatures match NSWindowDelegate and do not unwind through FFI.
         unsafe impl NSWindowDelegate for Delegate {
-            #[unsafe(method(windowDidBecomeKey:))]
+            // SAFETY: NSWindowDelegate windowDidBecomeKey: is void(NSNotification*); boundary catches unwind.
+      #[unsafe(method(windowDidBecomeKey:))]
             fn became_key(&self, _n: &NSNotification) {
                 boundary(|| observe(self.mtm()));
             }
-            #[unsafe(method(windowDidResignKey:))]
+            // SAFETY: NSWindowDelegate windowDidResignKey: is void(NSNotification*); boundary catches unwind.
+      #[unsafe(method(windowDidResignKey:))]
             fn resigned_key(&self, _n: &NSNotification) {
                 boundary(|| disarm(self.mtm()));
             }
-            #[unsafe(method(windowShouldClose:))]
+            // SAFETY: NSWindowDelegate windowShouldClose: is BOOL(NSWindow*); boundary catches unwind.
+      #[unsafe(method(windowShouldClose:))]
             fn should_close(&self, _window: &NSWindow) -> bool {
                 boundary(|| cancel_current(self.mtm()));
                 false
@@ -279,15 +290,29 @@ mod macos {
             if let Ok(choice) = result {
                 if matches!(choice, Choice::VisitRequestUrl) {
                     STATE.with(|s| {
-                        if let Some(p) = s.borrow().panel.as_ref() {
-                            (p.callback)(Ok(choice));
-                        }
+                        deliver_outside_borrow(s, |state| state.panel.as_ref().map(|p| p.callback.clone()), Ok(choice))
                     });
                 } else {
                     finish(mtm, Ok(choice));
                 }
             }
         }
+    }
+    fn deliver_outside_borrow<T>(
+        state: &RefCell<T>,
+        select: impl FnOnce(&T) -> Option<Callback>,
+        result: Result<Choice, ReviewError>,
+    ) {
+        let callback = {
+            let state = state.borrow();
+            select(&state)
+        };
+        if let Some(callback) = callback {
+            callback(result);
+        }
+    }
+    fn deliver_terminal(callback: &Callback, result: Result<Choice, ReviewError>) -> bool {
+        catch_unwind(AssertUnwindSafe(|| callback(result))).is_ok()
     }
     fn finish(mtm: MainThreadMarker, result: Result<Choice, ReviewError>) {
         let p = STATE.with(|s| {
@@ -297,10 +322,8 @@ mod macos {
             s.panel.take()
         });
         if let Some(p) = p {
-            let delivered = catch_unwind(AssertUnwindSafe(|| (p.callback)(result)));
-            if delivered.is_err() {
-                let _ = catch_unwind(AssertUnwindSafe(|| (p.callback)(Err(ReviewError::Stale))));
-            }
+            // Never invoke a terminal callback twice, even when it panics after delivery.
+            deliver_terminal(&p.callback, result);
             defer_dispose(mtm, p);
         }
     }
@@ -312,6 +335,9 @@ mod macos {
         }
     }
     fn defer_dispose(_mtm: MainThreadMarker, p: Panel) {
+        // Hide immediately in any run-loop mode. Only ownership release is delayed.
+        p.window.setDelegate(None);
+        p.window.orderOut(None);
         let delegate = p.delegate.clone();
         RETIRED.with(|retired| {
             let mut retired = retired.borrow_mut();
@@ -352,7 +378,7 @@ mod macos {
         NSRect::new(NSPoint::new(x, y), NSSize::new(w, h))
     }
     fn add(parent: &NSView, child: &NSView) {
-        // SAFETY: Both retained views are main-thread-owned for at least the insertion lifetime.
+        // Both retained views are main-thread-owned for at least the insertion lifetime.
         parent.addSubview(child);
     }
     fn button(mtm: MainThreadMarker, label: &str, generation: u64, control: u64, frame: NSRect) -> Retained<Button> {
@@ -377,7 +403,7 @@ mod macos {
         mtm: MainThreadMarker,
         binding: Binding,
         content: Content,
-        callback: Callback,
+        callback: Box<dyn Fn(Result<Choice, ReviewError>)>,
     ) -> Result<bool, ReviewError> {
         if RETIRED.with(|p| p.borrow().is_some()) {
             return Err(ReviewError::Busy);
@@ -398,7 +424,7 @@ mod macos {
             Ok(s.next)
         })?;
         let result = catch_unwind(AssertUnwindSafe(|| {
-            // SAFETY: MainThreadMarker and NSPanel retain ownership; releasedWhenClosed is disabled next.
+            // MainThreadMarker and NSPanel retain ownership; releasedWhenClosed is disabled next.
             let window = NSPanel::initWithContentRect_styleMask_backing_defer(
                 NSPanel::alloc(mtm),
                 rect(0., 0., 760., 680.),
@@ -492,7 +518,7 @@ mod macos {
                 inputs,
                 binding,
                 owner_number: owner.windowNumber(),
-                callback,
+                callback: Rc::from(callback),
                 generation,
             };
             let w = panel.window.clone();
@@ -506,6 +532,28 @@ mod macos {
             return Err(ReviewError::Stale);
         }
         Ok(true)
+    }
+    /// Native recovery changes only the actual owner, not request identity or deadline.
+    pub fn rebind_owner(mtm: MainThreadMarker) -> bool {
+        let app = NSApplication::sharedApplication(mtm);
+        let owner = app.mainWindow().filter(|w| w.isVisible() && w.isKeyWindow());
+        let Some(owner) = owner else {
+            fail_current();
+            return false;
+        };
+        let window = STATE.with(|state| {
+            let mut state = state.borrow_mut();
+            state.presenter.owner_replaced();
+            state.panel.as_mut().map(|p| {
+                p.owner_number = owner.windowNumber();
+                p.window.clone()
+            })
+        });
+        if let Some(window) = window {
+            window.makeKeyAndOrderFront(None);
+            observe(mtm); // New 600ms interval, same binding/content and original deadline.
+        }
+        true
     }
     pub fn close(mtm: MainThreadMarker, binding: &Binding) {
         let matches = STATE.with(|s| s.borrow().panel.as_ref().is_some_and(|p| &p.binding == binding));
@@ -522,9 +570,34 @@ mod macos {
             }
         }
     }
+    #[cfg(test)]
+    mod callback_tests {
+        use super::*;
+        #[test]
+        fn a_panicking_terminal_callback_is_not_invoked_again() {
+            let count = Rc::new(Cell::new(0));
+            let calls = count.clone();
+            let callback: Callback = Rc::new(move |_| {
+                calls.set(calls.get() + 1);
+                panic!("synthetic callback panic")
+            });
+            assert!(!deliver_terminal(&callback, Err(ReviewError::Stale)));
+            assert_eq!(count.get(), 1);
+        }
+        #[test]
+        fn visit_callback_can_reenter_and_mutably_borrow_state() {
+            let state = Rc::new(RefCell::new(0));
+            let target = state.clone();
+            let callback: Callback = Rc::new(move |_| {
+                *target.borrow_mut() += 1;
+            });
+            deliver_outside_borrow(&state, |_| Some(callback.clone()), Ok(Choice::VisitRequestUrl));
+            assert_eq!(*state.borrow(), 1);
+        }
+    }
 }
 #[cfg(target_os = "macos")]
-pub use macos::{close, open};
+pub use macos::{close, open, rebind_owner};
 #[cfg(target_os = "macos")]
 pub use objc2_foundation::MainThreadMarker;
 

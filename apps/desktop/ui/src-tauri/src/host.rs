@@ -40,16 +40,24 @@ impl NativeHost for Host {
                     };
                     let owner = runtime.clone();
                     let b = binding.clone();
+                    let gate = Arc::new(rf_native_review::CompletionGate::default());
+                    let callback_gate = gate.clone();
                     if rf_native_review_macos::open(
                         mtm,
                         binding,
                         content,
-                        Box::new(move |result| match result {
-                            Ok(choice) => owner.native_answer(operation, b.clone(), choice),
-                            Err(_) => owner.native_failed(operation),
+                        Box::new(move |result| {
+                            let terminal = !matches!(&result, Ok(rf_native_review::Choice::VisitRequestUrl));
+                            if callback_gate.claim(terminal) {
+                                match result {
+                                    Ok(choice) => owner.native_answer(operation, b.clone(), choice),
+                                    Err(_) => owner.native_failed(operation),
+                                }
+                            }
                         }),
                     )
                     .is_err()
+                        && gate.claim(true)
                     {
                         runtime.native_failed(operation);
                     }

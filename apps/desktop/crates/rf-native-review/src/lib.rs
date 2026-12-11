@@ -134,6 +134,12 @@ impl Presenter {
             review.armed_at = now.checked_add(ARM_MS);
         }
     }
+    /// Changing the actual owner preserves the request but requires a new full arming interval.
+    pub fn owner_replaced(&mut self) {
+        if let Some(review) = self.current.as_mut() {
+            review.armed_at = None;
+        }
+    }
     pub fn choose(&mut self, binding: &Binding, choice: Choice, f: Facts, now: u64) -> Result<Choice, ReviewError> {
         if self.submitting {
             return Err(ReviewError::Stale);
@@ -415,6 +421,16 @@ mod tests {
         p
     }
     #[test]
+    fn owner_replacement_keeps_binding_and_requires_a_new_600ms_interval() {
+        let mut p = ready();
+        let original = p.current().unwrap().binding.clone();
+        p.owner_replaced();
+        assert!(p.choose(&original, Choice::Continue, facts(), 700).is_err());
+        assert!(p.choose(&original, Choice::Continue, facts(), 1299).is_err());
+        assert_eq!(p.current().unwrap().binding, original);
+        assert!(p.choose(&original, Choice::Continue, facts(), 1300).is_ok());
+    }
+    #[test]
     fn arming_599_600_and_terminal_once() {
         let mut p = ready();
         assert!(p.choose(&binding(), Choice::Continue, facts(), 599).is_err());
@@ -610,5 +626,31 @@ mod tests {
             }));
             assert!(parse_fields(&c, &[("s".into(), "\"123\"".into())]).is_err());
         }
+    }
+}
+
+/// One terminal delivery for a native presentation, including synchronous/async open failure.
+#[derive(Default)]
+pub struct CompletionGate(std::sync::atomic::AtomicBool);
+impl CompletionGate {
+    pub fn claim(&self, terminal: bool) -> bool {
+        use std::sync::atomic::Ordering;
+        if terminal {
+            self.0.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_ok()
+        } else {
+            !self.0.load(Ordering::Acquire)
+        }
+    }
+}
+#[cfg(test)]
+mod delivery_tests {
+    #[test]
+    fn presentation_failure_and_duplicate_terminal_deliver_once() {
+        let gate = super::CompletionGate::default();
+        assert!(gate.claim(false));
+        assert!(gate.claim(false));
+        assert!(gate.claim(true));
+        assert!(!gate.claim(true));
+        assert!(!gate.claim(false));
     }
 }
