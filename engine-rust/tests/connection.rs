@@ -116,6 +116,58 @@ fn refusals_never_echo_request_text() {
     std::fs::remove_dir_all(&h).unwrap();
 }
 
+#[test]
+fn capabilities_and_list_accept_only_an_empty_object() {
+    let h = home("strict-read");
+    let methods = ["_rf/listConnections", "_rf/connection/capabilities"];
+    let mut calls = Vec::new();
+    let mut want = Vec::new();
+    for method in methods {
+        // Structured params reach the method's exact validator. `null` and scalars are already
+        // refused by the JSON-RPC framing layer (`-32600`) and never reach the handler.
+        for (bad, code, data) in [
+            (json!({"extra": 1}), -32602, Some("invalid_params")),
+            (json!([1]), -32602, Some("invalid_params")),
+            (Value::Null, -32600, None),
+            (json!("x"), -32600, None),
+        ] {
+            calls.push((method, bad));
+            want.push((code, data));
+        }
+    }
+    let (r, _) = run(&h, None, &calls);
+    assert_eq!(r.len(), calls.len());
+    for (i, (res, (code, data))) in r.iter().zip(want).enumerate() {
+        assert_eq!((res["code"].as_i64(), res["data"]["code"].as_str()), (Some(code), data), "call {i}: {res}");
+        assert!(res.get("result").is_none(), "call {i} must not return a result: {res}");
+    }
+    let (ok, _) = run(&h, None, &[("_rf/listConnections", json!({})), ("_rf/connection/capabilities", json!({}))]);
+    assert_eq!(ok[0]["active"], json!({"seq": 0, "kind": null, "state": "none"}));
+    assert_eq!(ok[1]["version"], 1);
+    std::fs::remove_dir_all(&h).unwrap();
+}
+
+#[test]
+fn l2_disconnect_of_a_non_active_kind_is_a_no_op_on_an_error_status() {
+    let h = home("l2");
+    let (r, text) = run(
+        &h,
+        None,
+        &[
+            (
+                "_rf/setConnection",
+                json!({"kind": "byok", "params": {"baseUrl": "https://synthetic.invalid/v1", "model": "m"}}),
+            ),
+            ("_rf/disconnect", json!({"kind": "preset"})),
+        ],
+    );
+    assert_eq!((r[0]["state"].as_str(), r[0]["code"].as_str()), (Some("error"), Some("unsupported")), "{r:?}");
+    assert_eq!(r[1], r[0], "the unchanged Status is returned, not a refusal");
+    assert!(r[1].get("error").is_none());
+    assert_eq!(text.matches("_rf/connection\"").count(), 1, "only the set change notifies: {text}");
+    std::fs::remove_dir_all(&h).unwrap();
+}
+
 #[cfg(feature = "dev-unlock")]
 #[test]
 fn l3_the_dev_unlock_env_opens_that_kind_only() {

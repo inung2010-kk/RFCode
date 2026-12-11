@@ -170,6 +170,10 @@ pub fn default_store() -> Option<PathBuf> {
     Some(PathBuf::from(home).join("Library/Application Support/RF Code/engine/connection.json"))
 }
 
+/// `(Status, changed, refusal)`: the refusal code is `Some` only when nothing ran. A no-op
+/// (unchanged Status) is not a refusal even if the Status carries an `error` code.
+pub type Change = (Value, bool, Option<&'static str>);
+
 impl Connections {
     /// Restores the saved active connection through `open_kind` (§5.1): a locked kind starts as `none`
     /// and the saved value stays, so a build where it is unlocked restores it again.
@@ -296,41 +300,49 @@ impl Connections {
         json!({"kinds": kinds, "active": self.status()})
     }
 
-    /// `_rf/setConnection {kind, params}`. Returns the Status and whether it changed.
-    pub fn set(&self, p: Option<Value>) -> (Value, bool) {
-        let Some((kind, params)) = parse_set(p) else { return (self.refusal(None, "invalid_params"), false) };
+    /// `_rf/setConnection {kind, params}`. Returns the Status, whether it changed, and the refusal
+    /// code when nothing ran. A legitimate no-op (unchanged Status) has no refusal even if the
+    /// current active connection is in an `error` state and its Status carries a `code`.
+    pub fn set(&self, p: Option<Value>) -> Change {
+        let Some((kind, params)) = parse_set(p) else {
+            return (self.refusal(None, "invalid_params"), false, Some("invalid_params"));
+        };
         let opened = match self.open_kind(kind) {
             Ok(o) => o,
-            Err(code) => return (self.refusal(Some(kind), code), false),
+            Err(code) => return (self.refusal(Some(kind), code), false, Some(code)),
         };
         let Some(params) = check_params(kind, params) else {
-            return (self.refusal(Some(kind), "invalid_params"), false);
+            return (self.refusal(Some(kind), "invalid_params"), false, Some("invalid_params"));
         };
         // A preset that is unknown or fails the integrity check refuses the request: nothing saved or changed.
         let resolved = match self.resolve(kind, &params) {
             Ok(r) => r,
-            Err(code) => return (self.refusal(Some(kind), code), false),
+            Err(code) => return (self.refusal(Some(kind), code), false, Some(code)),
         };
         let mut state = opened.model(&resolved).map(drop);
         if state.is_ok() && !self.save(Some((kind, &params))) {
             state = Err("storage_failed");
         }
-        (self.change(Some(Active { kind, params, state })), true)
+        (self.change(Some(Active { kind, params, state })), true, None)
     }
 
-    /// `_rf/disconnect {kind}`: drops the active connection if it is that kind.
-    pub fn disconnect(&self, p: Option<Value>) -> (Value, bool) {
-        let Some(kind) = only_kind(p.as_ref(), &["kind"]) else { return (self.refusal(None, "invalid_params"), false) };
+    /// `_rf/disconnect {kind}`: drops the active connection if it is that kind. Disconnecting a kind
+    /// that is not active is a no-op: it returns the unchanged Status with no refusal, even when that
+    /// Status is an `error` with a `code`.
+    pub fn disconnect(&self, p: Option<Value>) -> Change {
+        let Some(kind) = only_kind(p.as_ref(), &["kind"]) else {
+            return (self.refusal(None, "invalid_params"), false, Some("invalid_params"));
+        };
         if let Err(code) = self.open_kind(kind) {
-            return (self.refusal(Some(kind), code), false);
+            return (self.refusal(Some(kind), code), false, Some(code));
         }
         if self.active.borrow().as_ref().map(|a| a.kind) != Some(kind) {
-            return (self.status(), false);
+            return (self.status(), false, None);
         }
         if !self.save(None) {
-            return (self.refusal(Some(kind), "storage_failed"), false);
+            return (self.refusal(Some(kind), "storage_failed"), false, Some("storage_failed"));
         }
-        (self.change(None), true)
+        (self.change(None), true, None)
     }
 
     /// `_rf/login` and `_rf/chatgpt/*`: the codex kind's account store. Not wired until E-C3.
@@ -619,6 +631,15 @@ pub fn register_with_sessions(
     register_inner(engine, c, Some(sessions), workspace);
 }
 
+/// `{}` only: `_rf/listConnections` and `_rf/connection/capabilities` take no parameters
+/// (G4-C contract §3.1). Missing params, null, arrays, strings and unknown fields are refused.
+fn exact_empty(p: Option<Value>) -> Result<(), HandlerError> {
+    match p {
+        Some(Value::Object(map)) if map.is_empty() => Ok(()),
+        _ => Err(HandlerError::InvalidParamsCode("invalid_params")),
+    }
+}
+
 fn register_inner(
     engine: &mut Engine,
     c: &Rc<Connections>,
@@ -626,15 +647,13 @@ fn register_inner(
     workspace: Option<Rc<WorkspaceState>>,
 ) {
     engine.register("session/prompt", handler_from(c.picker(), sessions, workspace));
-    let h = |f: fn(&Connections, Option<Value>) -> (Value, bool)| -> AsyncHandler {
+    let h = |f: fn(&Connections, Option<Value>) -> Change| -> AsyncHandler {
         let c = c.clone();
         Rc::new(move |p, ctx| {
-            let (v, changed) = f(&c, p);
+            let (v, changed, refused) = f(&c, p);
             Box::pin(async move {
-                if !changed {
-                    if let Some(code) = v.get("code").and_then(Value::as_str) {
-                        return Err(control_error(code));
-                    }
+                if let Some(code) = refused {
+                    return Err(control_error(code));
                 }
                 if changed {
                     let _ = ctx.notify("_rf/connection", &v).await;
@@ -643,8 +662,28 @@ fn register_inner(
             })
         })
     };
-    engine.register("_rf/listConnections", h(|c, _| (c.list(), false)));
-    engine.register("_rf/connection/capabilities", h(|c, _| (c.capabilities(), false)));
+    let list_conn = c.clone();
+    engine.register(
+        "_rf/listConnections",
+        Rc::new(move |p, _ctx| {
+            let c = list_conn.clone();
+            Box::pin(async move {
+                exact_empty(p)?;
+                Ok(c.list())
+            })
+        }),
+    );
+    let cap_conn = c.clone();
+    engine.register(
+        "_rf/connection/capabilities",
+        Rc::new(move |p, _ctx| {
+            let c = cap_conn.clone();
+            Box::pin(async move {
+                exact_empty(p)?;
+                Ok(c.capabilities())
+            })
+        }),
+    );
     engine.register("_rf/setConnection", h(Connections::set));
     engine.register("_rf/disconnect", h(Connections::disconnect));
 

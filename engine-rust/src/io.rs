@@ -140,7 +140,7 @@ pub struct Ctx {
 }
 impl Ctx {
     /// G4-C1 fixture tests: a standalone context with no outstanding request.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "test-provider"))]
     pub(crate) fn fixture_test_ctx(out: mpsc::Sender<String>) -> Self {
         let (fire, cancel) = watch::channel(false);
         // Keep the sender alive for the test process: a closed channel looks like shutdown to

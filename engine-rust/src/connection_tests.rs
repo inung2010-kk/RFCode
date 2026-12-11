@@ -70,9 +70,9 @@ fn l1c_a_turn_on_a_locked_active_kind_is_refused_without_building() {
 fn every_locked_path_refuses_before_the_opener() {
     let (c, built) = conns(None);
     for k in ["claude_code", "codex_app_server"] {
-        let (s, changed) = c.set(Some(json!({"kind": k, "params": {}})));
-        assert_eq!((s["code"].as_str(), changed), (Some(LOCKED), false));
-        assert_eq!(c.disconnect(Some(json!({"kind": k}))).0["code"], LOCKED);
+        let (s, changed, refused) = c.set(Some(json!({"kind": k, "params": {}})));
+        assert_eq!((s["code"].as_str(), changed, refused), (Some(LOCKED), false, Some(LOCKED)));
+        assert_eq!(c.disconnect(Some(json!({"kind": k}))).2, Some(LOCKED));
     }
     assert_eq!(c.chatgpt(Some(Kind::CodexAppServer))["code"], LOCKED);
     assert_eq!(built.get(), 0);
@@ -82,14 +82,14 @@ fn every_locked_path_refuses_before_the_opener() {
 #[test]
 fn an_unlocked_kind_is_built_on_set_and_on_every_turn() {
     let (c, built) = conns(None);
-    let (s, changed) = c.set(Some(json!({"kind": "preset", "params": {"presetId": "openai", "model": "m"}})));
-    assert!(changed);
+    let (s, changed, refused) = c.set(Some(json!({"kind": "preset", "params": {"presetId": "openai", "model": "m"}})));
+    assert!(changed && refused.is_none());
     assert_eq!(s, json!({"seq": 1, "kind": "preset", "state": "ready", "model": "m"}));
     assert!(c.picker()().is_ok());
     assert!(c.picker()().is_ok());
     assert_eq!(built.get(), 3);
-    let (s, changed) = c.disconnect(Some(json!({"kind": "preset"})));
-    assert_eq!((s, changed), (json!({"seq": 2, "kind": null, "state": "none"}), true));
+    let (s, changed, refused) = c.disconnect(Some(json!({"kind": "preset"})));
+    assert_eq!((s, changed, refused), (json!({"seq": 2, "kind": null, "state": "none"}), true, None));
     assert_eq!(c.picker()().err(), Some("no_connection"));
 }
 
@@ -111,8 +111,12 @@ fn bad_params_are_refused_and_change_nothing() {
         json!({"kind": "nope", "params": {}}),
         json!([]),
     ] {
-        let (s, changed) = c.set(Some(p.clone()));
-        assert_eq!((s["code"].as_str(), changed), (Some("invalid_params"), false), "{p}");
+        let (s, changed, refused) = c.set(Some(p.clone()));
+        assert_eq!(
+            (s["code"].as_str(), changed, refused),
+            (Some("invalid_params"), false, Some("invalid_params")),
+            "{p}"
+        );
     }
     assert_eq!(built.get(), 0);
 }
@@ -151,16 +155,19 @@ fn a_failed_save_is_storage_failed() {
     let d = tmp("save");
     std::fs::write(d.join("blocker"), "").unwrap();
     let (c, _) = conns(Some(d.join("blocker/engine/connection.json")));
-    let (s, changed) = c.set(serde_json::from_str(BYOK).ok());
-    assert_eq!((s["state"].as_str(), s["code"].as_str(), changed), (Some("error"), Some("storage_failed"), true));
+    let (s, changed, refused) = c.set(serde_json::from_str(BYOK).ok());
+    assert_eq!(
+        (s["state"].as_str(), s["code"].as_str(), changed, refused),
+        (Some("error"), Some("storage_failed"), true, None)
+    );
 
     let path = d.join("engine/connection.json");
     let (c, _) = conns(Some(path.clone()));
     assert_eq!(c.set(serde_json::from_str(BYOK).ok()).0["state"], "ready");
     std::fs::remove_file(&path).unwrap();
     std::fs::create_dir(&path).unwrap(); // remove_file now fails with something other than NotFound
-    let (s, changed) = c.disconnect(Some(json!({"kind": "byok"})));
-    assert_eq!((s["code"].as_str(), changed), (Some("storage_failed"), false));
+    let (s, changed, refused) = c.disconnect(Some(json!({"kind": "byok"})));
+    assert_eq!((s["code"].as_str(), changed, refused), (Some("storage_failed"), false, Some("storage_failed")));
     assert_eq!(c.status(), json!({"seq": 1, "kind": "byok", "state": "ready", "model": "m"}));
     std::fs::remove_dir_all(&d).unwrap();
 }
@@ -206,12 +213,17 @@ fn a_base_url_with_userinfo_or_a_query_is_refused() {
     let path = d.join("engine/connection.json");
     let (c, built) = conns(Some(path.clone()));
     for url in ["https://u:p@api.example.com/v1", "https://api.example.com/v1?key=k", "ftp://api.example.com"] {
-        let (s, changed) = c.set(Some(json!({"kind": "byok", "params": {"baseUrl": url, "model": "m"}})));
-        assert_eq!((s["code"].as_str(), changed, built.get()), (Some("invalid_params"), false, 0), "{url}");
+        let (s, changed, refused) = c.set(Some(json!({"kind": "byok", "params": {"baseUrl": url, "model": "m"}})));
+        assert_eq!(
+            (s["code"].as_str(), changed, refused, built.get()),
+            (Some("invalid_params"), false, Some("invalid_params"), 0),
+            "{url}"
+        );
         assert!(!path.exists() && s.to_string().find(url).is_none());
     }
-    let (s, _) = c.set(Some(json!({"kind": "byok", "params": {"baseUrl": "http://127.0.0.1:8080/v1", "model": "m"}})));
-    assert_eq!(s["state"], "ready");
+    let (s, _, refused) =
+        c.set(Some(json!({"kind": "byok", "params": {"baseUrl": "http://127.0.0.1:8080/v1", "model": "m"}})));
+    assert_eq!((s["state"].as_str(), refused), (Some("ready"), None));
     std::fs::remove_dir_all(&d).unwrap();
 }
 
@@ -328,12 +340,15 @@ fn a_preset_is_kept_by_id_and_its_address_is_looked_up_on_every_build() {
     let c = Connections::with_presets(Box::new(seen), Some(path.clone()), Some(presets.clone()));
     let set = |id: &str| c.set(Some(json!({"kind": "preset", "params": {"presetId": id, "model": "m"}})));
     for (id, code) in [("nope", "invalid_params"), ("OpenAI", "invalid_params")] {
-        assert_eq!((set(id).0["code"].as_str(), set(id).1), (Some(code), false), "{id}");
+        assert_eq!((set(id).2, set(id).1), (Some(code), false), "{id}");
     }
     assert!(log.borrow().is_empty() && !path.exists());
 
-    let (s, changed) = set("openai");
-    assert_eq!((s, changed), (json!({"seq": 1, "kind": "preset", "state": "ready", "model": "m"}), true));
+    let (s, changed, refused) = set("openai");
+    assert_eq!(
+        (s, changed, refused),
+        (json!({"seq": 1, "kind": "preset", "state": "ready", "model": "m"}), true, None)
+    );
     assert!(c.picker()().is_ok());
     let want = json!({"baseUrl": "https://api.openai.com/v1", "model": "m"});
     assert_eq!(log.borrow().iter().map(|m| Value::Object(m.clone())).collect::<Vec<_>>(), [want.clone(), want]);
@@ -344,7 +359,7 @@ fn a_preset_is_kept_by_id_and_its_address_is_looked_up_on_every_build() {
     // The file changes under a running engine: the next turn and the next start refuse; the choice is kept.
     std::fs::write(&presets, [SHIPPED, b"\n"].concat()).unwrap();
     assert_eq!(c.picker()().err(), Some("preset_integrity_failed"));
-    assert_eq!(set("openrouter").0["code"], "preset_integrity_failed");
+    assert_eq!(set("openrouter").2, Some("preset_integrity_failed"));
     let (again, built) =
         (Connections::with_presets(Box::new(Counting::default()), Some(path.clone()), Some(presets)), 0);
     assert_eq!((again.status()["code"].as_str(), built), (Some("preset_integrity_failed"), 0));
@@ -352,7 +367,7 @@ fn a_preset_is_kept_by_id_and_its_address_is_looked_up_on_every_build() {
     // Outside a `.app` there are no presets at all; a direct base URL still works.
     let bare = Connections::with_presets(Box::new(Counting::default()), None, None);
     let preset = json!({"kind": "preset", "params": {"presetId": "openai", "model": "m"}});
-    assert_eq!(bare.set(Some(preset)).0["code"], "preset_integrity_failed");
+    assert_eq!(bare.set(Some(preset)).2, Some("preset_integrity_failed"));
     let direct = json!({"kind": "byok", "params": {"baseUrl": "https://api.example.com/v1", "model": "m"}});
     assert_eq!(bare.set(Some(direct)).0["state"], "ready");
     std::fs::remove_dir_all(&d).unwrap();

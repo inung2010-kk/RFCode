@@ -94,7 +94,7 @@ async fn talk(model: Option<Rc<Fake>>, lines: &[String], cancel_after: Option<us
     let fake = model.clone().unwrap_or_else(|| Rc::new(Fake { reply: Reply::Silent, seen: RefCell::default() }));
     let c = Connections::new(Box::new(FakeOpener(fake)), None);
     if model.is_some() {
-        let (s, _) =
+        let (s, _, _) =
             c.set(Some(json!({"kind": "byok", "params": {"baseUrl": "https://api.example.com/v1", "model": "m"}})));
         assert_eq!(s["state"], "ready");
     }

@@ -20,7 +20,7 @@ fn main() {
     use rf_engine::test_provider::TestOpener;
 
     let connections = Connections::with_presets(Box::new(TestOpener), None, None);
-    let (status, _) = connections.set(Some(json!({
+    let (status, _, _) = connections.set(Some(json!({
         "kind": "byok",
         "params": {"baseUrl": "https://synthetic.invalid/v1", "model": "g2-synthetic"}
     })));

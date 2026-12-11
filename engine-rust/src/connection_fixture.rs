@@ -158,11 +158,9 @@ impl Fixture {
         let (kind, params) = parse_set(p).ok_or(HandlerError::InvalidParamsCode("invalid_params"))?;
         match kind {
             Kind::Byok | Kind::Preset => {
-                let (value, changed) = self.inner.set(original);
-                if !changed {
-                    if let Some(code) = value.get("code").and_then(Value::as_str) {
-                        return Err(control_error(code));
-                    }
+                let (value, changed, refused) = self.inner.set(original);
+                if let Some(code) = refused {
+                    return Err(control_error(code));
                 }
                 if changed {
                     self.cancel_turns(ctx);
@@ -199,11 +197,9 @@ impl Fixture {
             .ok_or(HandlerError::InvalidParamsCode("invalid_params"))?;
         match kind {
             Kind::Byok | Kind::Preset => {
-                let (value, changed) = self.inner.disconnect(Some(json!({"kind": kind.name()})));
-                if !changed {
-                    if let Some(code) = value.get("code").and_then(Value::as_str) {
-                        return Err(control_error(code));
-                    }
+                let (value, changed, refused) = self.inner.disconnect(Some(json!({"kind": kind.name()})));
+                if let Some(code) = refused {
+                    return Err(control_error(code));
                 }
                 if changed {
                     self.cancel_turns(ctx);
