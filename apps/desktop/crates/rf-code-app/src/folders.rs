@@ -6,7 +6,7 @@
 //! recent entry is only a name to show: clicking it opens the same folder chooser, and only the
 //! folder the user picks there is used.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use rf_code_state::{Folder, FolderIdentity, WorkspaceError};
 use serde_json::Value;
@@ -163,6 +163,12 @@ fn same(a: &Folder, b: &Folder) -> bool {
 
 /// Check a folder the user chose (blocking file-system calls: run it off the UI thread). The
 /// result is the canonical path and identity the engine must find again.
+/// The chooser's answer: exactly one folder, else none (G4B-L3). It is opened with
+/// `multiple: false`; more than one path is refused rather than picking one.
+pub fn single_path(mut paths: Vec<PathBuf>) -> Option<PathBuf> {
+    if paths.len() == 1 { paths.pop() } else { None }
+}
+
 pub fn validate(path: &Path, home: &Path) -> Result<Folder, WorkspaceError> {
     let selected = rf_path_policy::validate_selection(path, home).map_err(error_of)?;
     let path = selected.path().to_str().ok_or(WorkspaceError::PathInvalid)?.to_owned();
@@ -206,6 +212,13 @@ pub fn refusal_text(error: WorkspaceError) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn g4b1_chooser_answer_must_be_exactly_one_folder() {
+        assert_eq!(single_path(vec![PathBuf::from("/Users/example/A")]), Some(PathBuf::from("/Users/example/A")));
+        assert_eq!(single_path(Vec::new()), None);
+        assert_eq!(single_path(vec![PathBuf::from("/Users/example/A"), PathBuf::from("/Users/example/B")]), None);
+    }
 
     fn folder(path: &str, ino: &str) -> Folder {
         Folder {

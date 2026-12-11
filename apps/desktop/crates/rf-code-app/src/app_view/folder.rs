@@ -42,7 +42,7 @@ impl AppView {
         });
         let background = cx.background_executor().clone();
         cx.spawn_in(window, async move |this, cx| {
-            let picked = paths.await.ok().and_then(Result::ok).flatten().and_then(|mut paths| paths.pop());
+            let picked = paths.await.ok().and_then(Result::ok).flatten().and_then(folders::single_path);
             let checked = match picked {
                 // Blocking file-system calls: on a background thread.
                 Some(path) => Some(
