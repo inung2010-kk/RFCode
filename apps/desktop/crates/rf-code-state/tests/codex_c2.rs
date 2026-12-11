@@ -1190,3 +1190,21 @@ fn m1_a_stop_in_one_conversation_never_retires_another_running_turns_generation(
     state.reduce(Input::SelectConversation(b));
     assert_eq!(state.codex_pending().map(|p| p.request.key.generation), Some(GEN + 1));
 }
+
+#[test]
+fn m1_a_generation_held_for_another_running_turn_never_claims_a_new_turn() {
+    // GEN talks unbound (held only, no root) while A and B run. A is stopped and starts again;
+    // B still waits, so GEN stays held. Held output seen before the new A turn is retired for it.
+    let mut state = started();
+    let b = second(&mut state, "s_b");
+    codex(&mut state, delta("held before"));
+    let a = state.conversations().iter().map(|c| c.id()).find(|id| *id != b).unwrap();
+    state.reduce(Input::SelectConversation(a));
+    let op = state.conversation(a).unwrap().turn().unwrap().op;
+    state.reduce(Input::StopTurn);
+    finish(&mut state, op, StopReason::Cancelled);
+    submit(&mut state, 20);
+    bind(&mut state, GEN, SESSION);
+    codex(&mut state, delta("after"));
+    assert!(agent_texts(&state, a).is_empty(), "a held generation from before never claims the new A turn");
+}

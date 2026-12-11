@@ -138,15 +138,10 @@ impl CodexBook {
         held
     }
 
-    /// Generations seen (held, spilled, or with a root thread) but bound to no session yet.
+    /// Generations seen so far (held, spilled, or with a root thread). Only unbound ones matter:
+    /// a generation claims only when it first binds, so a bound or discarded one never claims again.
     fn unbound_seen(&self) -> HashSet<u64> {
-        self.held
-            .keys()
-            .chain(self.spilled.iter())
-            .chain(self.roots.keys())
-            .filter(|g| !self.sessions.contains_key(g) && !self.dead.contains(g))
-            .copied()
-            .collect()
+        self.held.keys().chain(self.spilled.iter()).chain(self.roots.keys()).copied().collect()
     }
 }
 
