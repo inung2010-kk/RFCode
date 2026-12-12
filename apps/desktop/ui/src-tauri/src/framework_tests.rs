@@ -138,7 +138,10 @@ fn bug_g51_1_isolation_pattern_is_pinned() {
         }
         other => panic!("tauri.conf.json must use the isolation pattern, found {other:?}"),
     }
-    assert_eq!(super::transport::ISOLATION_ENVELOPE_CONTENT_TYPE, "application/json");
+    // GUARD m2 L-2: the header value itself is not pinned here (that was a constant compared with
+    // itself). A Tauri update that changes the envelope header is caught only by the real-app
+    // attach smoke, which the release checklist requires on every Tauri bump
+    // (docs/release/desktop-ui-checklist.md).
 }
 
 #[test]

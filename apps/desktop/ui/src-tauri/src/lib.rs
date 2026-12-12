@@ -170,6 +170,13 @@ pub fn app_menu<R: tauri::Runtime, M: Manager<R>>(app: &M) -> tauri::Result<taur
     Menu::with_items(app, &[&actions, &edit, &view])
 }
 
+/// Installs [`app_menu`] as the app's menu bar. `run()` calls only this, so the menu test that
+/// installs it and reads `menu()` back checks what the app really shows (GUARD g51-2 L-1).
+pub fn install_menu<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result<()> {
+    app.set_menu(app_menu(app)?)?;
+    Ok(())
+}
+
 pub fn run(context: tauri::Context<tauri::Wry>) {
     let builder = tauri::Builder::default()
         .invoke_handler(handler())
@@ -196,7 +203,7 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
                 state.host.watch(&window, identity);
             }
             window.show()?;
-            app.set_menu(app_menu(app)?)?;
+            install_menu(app.handle())?;
             Ok(())
         })
         .on_menu_event(|app, event| {
