@@ -27,23 +27,56 @@ fn submenu<R: tauri::Runtime>(menu: &tauri::menu::Menu<R>, name: &str) -> Vec<St
     found.iter().map(title).collect()
 }
 
-/// GUARD g51-2 L-1: `run()` must install exactly this menu. The setup closure calls `install_menu`,
-/// and nothing else in the app sets a menu, so the check above covers the menu the app shows.
+/// Source text with line comments and all whitespace removed, so a reformatted call
+/// (`app.set_menu (…)`, GUARD g51-3 R3) or a comment cannot change what is counted.
+fn code_tokens(text: &str) -> String {
+    text.lines()
+        .map(|line| line.split_once("//").map_or(line, |(code, _)| code))
+        .flat_map(str::chars)
+        .filter(|c| !c.is_whitespace())
+        .collect()
+}
+
+/// GUARD g51-2 L-1 / g51-3 L-3: `run()` must install exactly this menu. `install_menu` itself is
+/// checked by behaviour above. `run()`'s setup cannot run here: it starts the real Runtime (app data
+/// folder, engine launcher) and the native Host, which are tied to the Wry runtime and AppKit
+/// windows, so making it run under MockRuntime would mean changing the IPC host path. Instead the
+/// setup closure must call `install_menu` once, and no other code in the app may set, replace or
+/// remove a menu by any of Tauri's menu APIs.
 fn run_installs_this_menu() {
     let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let lib = std::fs::read_to_string(src.join("lib.rs")).expect("lib.rs");
-    let setup = lib.split_once(".setup(|app| {").expect("run() has a setup closure").1;
+    let lib = code_tokens(&std::fs::read_to_string(src.join("lib.rs")).expect("lib.rs"));
+    let setup = lib.split_once(".setup(|app|{").expect("run() has a setup closure").1;
     let setup = setup.split_once(".on_menu_event(").expect("setup ends before on_menu_event").0;
     assert_eq!(setup.matches("install_menu(app.handle())?;").count(), 1, "setup installs the menu once");
-    let mut setters = 0;
+    const MENU_SETTERS: [&str; 7] = [
+        "set_menu(",
+        "remove_menu(",
+        "set_as_app_menu(",
+        "set_as_window_menu(",
+        "set_as_windows_menu_for_nsapp(",
+        "set_as_help_menu_for_nsapp(",
+        ".menu(|",
+    ];
+    let mut setters = Vec::new();
     for entry in std::fs::read_dir(&src).expect("src") {
         let path = entry.expect("entry").path();
         if path.extension().is_some_and(|e| e == "rs") {
-            let text = std::fs::read_to_string(&path).expect("source");
-            setters += text.matches("set_menu(").count() + text.matches(".menu(").count();
+            let text = code_tokens(&std::fs::read_to_string(&path).expect("source"));
+            for api in MENU_SETTERS {
+                for _ in text.matches(api) {
+                    setters.push(format!("{}: {api}", path.file_name().unwrap().to_string_lossy()));
+                }
+            }
+            // Builder::menu with a function value instead of a closure.
+            let builder_menu =
+                text.matches(".menu(").count() - text.matches(".menu()").count() - text.matches(".menu(|").count();
+            for _ in 0..builder_menu {
+                setters.push(format!("{}: .menu(", path.file_name().unwrap().to_string_lossy()));
+            }
         }
     }
-    assert_eq!(setters, 1, "the only menu setter is install_menu");
+    assert_eq!(setters, ["lib.rs: set_menu("], "the only menu setter is install_menu");
 }
 
 fn main() {
