@@ -27,8 +27,10 @@
 
 ## 2. 구조
 
+[정정: 앱↔엔진 이름공간은 `_rfcode/chatgpt/*`가 아니라 `_rf/chatgpt/*`다. 이름·params는 `docs/design/chatgpt-plan-gaps.md` §5가 우선한다]
+
 ```
-SwiftUI 앱 ──stdio JSON-RPC(ACP + _rfcode/chatgpt/*)── rf-engine (Rust)
+SwiftUI 앱 ──stdio JSON-RPC(ACP + _rf/chatgpt/*)── rf-engine (Rust)
                                                           ├─ auth/chatgpt: PKCE·루프백·등록·ID 토큰 검증·갱신·폐기·키체인
                                                           └─ provider/codex_app_server ──stdio NDJSON── codex-app-server (Helpers, OpenAI 서명)
                                                                                                          └─ HTTPS → api.openai.com/v1 (Responses)
@@ -60,7 +62,7 @@ SwiftUI 앱 ──stdio JSON-RPC(ACP + _rfcode/chatgpt/*)── rf-engine (Rust)
 - 받아들이는 요청: `GET /auth/callback` 하나. 그 외 경로·메서드는 404 후 계속 대기. 요청 줄·헤더 상한 8 KiB.
 - `state`를 상수 시간 비교로 확인한다. 다르면 400, 시도 유지(다른 탭 공격 대비). 맞으면 리스너를 즉시 닫는다(한 번만).
 - `error=access_denied`: `state` 확인 뒤 시도 종료, 코드 교환 안 함 → `chatgpt_consent_declined`.
-- 시간 제한 5분, 사용자 취소(`_rf/chatgpt/login/cancel {attemptId}`) 시 즉시 닫는다. 끝은 `_rf/chatgpt/login/ended`로 알린다(design gaps §6.3).
+- 시간 제한 5분, 사용자 취소(`_rf/chatgpt/login/cancel {attemptId}`) 시 즉시 닫는다. 끝은 `_rf/chatgpt/login/ended`로 알린다(design gaps §5.3).
 - 응답 HTML은 고정 문구("RF Code로 돌아가세요")만. 쿼리 값을 되비추지 않는다.
 
 ### 3.4 코드 교환과 검증
@@ -185,9 +187,9 @@ SwiftUI 앱 ──stdio JSON-RPC(ACP + _rfcode/chatgpt/*)── rf-engine (Rust)
 
 ## 9. 앱↔엔진 계약 추가 (SWIFT·PIXEL 영향)
 
-- ACP 확장 메서드(엔진 쪽 이름공간 `_rfcode/chatgpt/`): [정정: 이름·params는 `docs/design/chatgpt-plan-gaps.md` §6이 우선한다]
+- ACP 확장 메서드(엔진 쪽 이름공간 `_rfcode/chatgpt/`): [정정: 이름·params는 `docs/design/chatgpt-plan-gaps.md` §5가 우선한다]
   - `accounts/list` → `{accounts:[{localId,label,email,planEnabled,active}]}`
-  - `login/start {localId?}` → 엔진이 `openUrl` 알림 후 결과를 `login/finished {localId}` 또는 오류 코드로 알림. `localId` 없으면 새 계정.
+  - [정정: `login/start`는 삭제, 시작은 `_rf/login {kind:"codex_app_server", localId?}` → `{attemptId}`. 끝 알림은 `login/finished`가 아니라 `_rf/chatgpt/login/ended {attemptId, ok, localId?, code?}`. gaps §5.1·§5.3] ~~`login/start {localId?}` → 엔진이 `openUrl` 알림 후 결과를 `login/finished {localId}` 또는 오류 코드로 알림.~~ `localId` 없으면 새 계정.
   - `login/cancel`, `accounts/setActive {localId}`, `accounts/rename {localId,label}`, `accounts/signOut {localId}` → `{remoteRevoked: bool}`
 - 로그아웃(공식 순서, §5.4의 계정별 Mutex + flock 안에서 전부 수행. 다른 프로세스가 갱신 중이면 잠금을 기다린다): 해당 계정 요청 중단 → 실행 중 app-server 종료 → `revocation_endpoint`(openid-configuration)에 refresh 토큰 폐기(form, `token_type_hint=refresh_token`, 발급 `client_id`), 네트워크·5xx는 3회 백오프 → 로컬 토큰 삭제 → `remoteRevoked=false`면 "원격 해제를 확인하지 못했습니다. ChatGPT 설정에서 앱 연결을 해제할 수 있습니다" 표시. 메타데이터·발급 `client_id`·host ID는 남긴다(같은 계정 재로그인 시 재사용, 공식).
 - 버튼 문구 "Continue with ChatGPT"와 로고 사용은 UI/UX 가이드라인을 따른다(PIXEL). Claude 쪽 구독 문구 금지 원칙은 그대로다(ChatGPT 경로만 공식 공개 경로).
