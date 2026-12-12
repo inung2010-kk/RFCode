@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vitest/config";
+import { noDebugOutput } from "./build/no-debug-output.mjs";
 import { rfProBoundary, rfProGuard } from "./build/rf-pro-boundary.mjs";
 
 const uiRoot = fileURLToPath(new URL(".", import.meta.url));
@@ -13,7 +14,7 @@ export default defineConfig(({ mode }) => {
   const boundary = rfProBoundary({ checkoutRoot, uiRoot, licensed: mode === "licensed" });
   return {
     base: "./",
-    plugins: [react(), tailwindcss(), rfProGuard(boundary, checkoutRoot)],
+    plugins: [react(), tailwindcss(), rfProGuard(boundary, checkoutRoot), noDebugOutput()],
     resolve: {
       alias: {
         "@rf/pro": boundary.entry,

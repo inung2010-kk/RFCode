@@ -39,3 +39,7 @@ that path. When any `tauri*` crate or `@tauri-apps/*` package changes version:
 - `tools/clipboard-guard.sh -- <command>` restores the text and removes its folder also when it is
   stopped by Ctrl-C, TERM or HUP (GUARD g51-3 M-2). Only KILL skips that.
 
+## Release frontend build (GUARD g51-3 L-4)
+
+- `npm run build` fails if the bundle contains `console.debug` or the local reject log text
+  (`[rf] not run:`); see `apps/desktop/ui/build/no-debug-output.mjs`. Do not remove that plugin.
