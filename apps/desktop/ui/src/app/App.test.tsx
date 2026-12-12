@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { BridgeClient } from "@/bridge/client";
@@ -42,9 +44,11 @@ describe("S0 · no folder", () => {
     client.attach();
     const view = render(<App client={client} commands={new Commands(client)} />);
     expect(view.container.textContent).toBe("");
+    expect(view.container.querySelector("[data-rf-screen]")).toBeNull();
     await act(async () => { clock.advance(5000); await flush(); });
     expect(screen.getByText(S.ipcTimeout)).toBeTruthy();
     expect(screen.queryByText(S.attachRejected)).toBeNull();
+    expect(screen.getByRole("main").dataset.rfScreen).toBe("unavailable");
   });
   it("BUG-G51-1 m3: an attach refused at once shows its own text and no error details", async () => {
     const transport = new FakeTransport();
@@ -59,6 +63,15 @@ describe("S0 · no folder", () => {
     expect(screen.getByRole("status").textContent).toBe(S.attachRejected);
     expect(screen.queryByText(S.ipcTimeout)).toBeNull();
     expect(view.container.textContent).toBe(S.attachRejected);
+    // PIXEL: this empty error page hides the page scrollbar (app.css keys on this attribute).
+    expect(screen.getByRole("main").dataset.rfScreen).toBe("unavailable");
+  });
+  it("PIXEL: only the attach error page hides the page scrollbar", async () => {
+    await mount(snapshot({ project: null, activeConversationHandle: null, conversations: [] }));
+    expect(document.querySelector("[data-rf-screen]")).toBeNull();
+    const css = readFileSync(join(process.cwd(), "src/app.css"), "utf8");
+    expect(css.match(/overflow:\s*hidden/g)).toHaveLength(2); // this rule and .rf-sr-only
+    expect(css).toContain('html:has(main[data-rf-screen="unavailable"]) { overflow: hidden; }');
   });
 });
 

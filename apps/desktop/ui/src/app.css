@@ -71,6 +71,8 @@
 }
 
 html, body, #root { height: 100%; }
+/* The empty error page (no snapshot, attach failed) has nothing to scroll: hide the page scrollbar there only. */
+html:has(main[data-rf-screen="unavailable"]) { overflow: hidden; }
 body {
   margin: 0;
   background: var(--chatcn-bg);

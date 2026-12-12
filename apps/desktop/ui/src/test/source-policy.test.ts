@@ -44,8 +44,8 @@ describe("UI source policy", () => {
     expect(S.ipcTimeout).toBe("RF Code did not receive a response. The action may still be in progress.");
     expect(S.protectedContent).toBe("Protected content · Review natively");
     expect(S.notExecuted).toBe("The action did not run.");
-    // BUG-G51-1 m3 DRAFT, PIXEL review pending.
-    expect(S.attachRejected).toBe("RF Code could not open this window. Quit RF Code and open it again.");
+    // BUG-G51-1 m3, PIXEL final wording.
+    expect(S.attachRejected).toBe("RF Code could not open this window. Quit RF Code and open it again. If this keeps happening, restart your Mac.");
     expect(S.retrySendsOriginal)
       .toBe("Send retries the original message. You can edit it once RF Code knows the result.");
     // Contract v3.1 channel states; [new], PIXEL review pending.

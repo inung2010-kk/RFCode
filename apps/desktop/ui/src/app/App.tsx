@@ -96,7 +96,9 @@ export function App({ client, commands }: { client: BridgeClient; commands: Comm
   const [selectedFile, setSelectedFile] = React.useState<string | null>(null);
   if (view.channelState === "replaceRequired") return <RecoverScreen snapshot={snapshot} commands={commands} />;
   if (!snapshot) {
-    return <main className="grid h-full place-content-center">
+    // PIXEL: the empty error page shows no scrollbar (app.css scopes overflow to this screen only).
+    return <main className="grid h-full place-content-center"
+      data-rf-screen={phase === "unavailable" ? "unavailable" : undefined}>
       {phase === "unavailable" && <p role="status">{view.failure === "rejected" ? S.attachRejected : S.ipcTimeout}</p>}
     </main>;
   }
