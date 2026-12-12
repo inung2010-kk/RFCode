@@ -8,8 +8,13 @@ fn context() -> tauri::Context<tauri::test::MockRuntime> {
     tauri::generate_context!()
 }
 fn request(cmd: &str, body: InvokeBody, id: Option<u32>) -> InvokeRequest {
+    request_with(cmd, body, id, super::transport::ISOLATION_ENVELOPE_CONTENT_TYPE)
+}
+/// The shape Tauri hands to a command under the isolation pattern: the outer header of the
+/// encrypted JSON envelope, with the decrypted raw body (tauri 2.13.0 src/ipc/protocol.rs:460-541).
+fn request_with(cmd: &str, body: InvokeBody, id: Option<u32>, content_type: &'static str) -> InvokeRequest {
     let mut headers = tauri::http::HeaderMap::new();
-    headers.insert("content-type", tauri::http::HeaderValue::from_static("application/octet-stream"));
+    headers.insert("content-type", tauri::http::HeaderValue::from_static(content_type));
     if let Some(id) = id {
         headers.insert("Tauri-Channel-Id", tauri::http::HeaderValue::from_str(&id.to_string()).unwrap());
     }
@@ -84,6 +89,40 @@ fn real_manifest_large_channel_thresholds_and_fetch_isolation() {
     );
     assert!(get_ipc_response(&foreign, request("rf_ui_resync", raw, None)).is_err());
     assert!(get_ipc_response(&main, request("rf_ui_resync", InvokeBody::Json(serde_json::Value::Null), None)).is_err());
+}
+
+#[test]
+fn bug_g51_1_isolation_shaped_attach_is_accepted() {
+    // Real-like attach: the exact body the web sends (src/bridge/raw.ts) with the outer header that
+    // the isolation pattern sets. Before the fix this was InvalidRequest and the UI stayed on
+    // "RF Code did not receive a response" at every launch.
+    let app = mock_builder()
+        .invoke_handler(|invoke| {
+            let result = super::transport::decode_raw::<super::AttachInput>(
+                invoke.message.command(),
+                invoke.message.headers().get("content-type").and_then(|v| v.to_str().ok()),
+                invoke.message.payload(),
+            );
+            match result.and_then(|input| super::transport::channel_id(&input.channel).map(|_| input)) {
+                Ok(input) => invoke.resolver.resolve(input.request.protocol_version),
+                Err(_) => invoke.resolver.reject("invalidRequest"),
+            };
+            true
+        })
+        .build(context())
+        .unwrap();
+    let main = tauri::WebviewWindowBuilder::new(&app, "main", Default::default()).build().unwrap();
+    let body = br#"{"request":{"protocolVersion":1},"channel":"__CHANNEL__:7"}"#.to_vec();
+    let reply = get_ipc_response(&main, request("rf_ui_attach", InvokeBody::Raw(body.clone()), None)).unwrap();
+    assert_eq!(reply.deserialize::<u32>().unwrap(), 1);
+    // Fail closed without the isolation envelope, and for a JSON (non-raw) body.
+    for ct in ["application/octet-stream", "text/plain"] {
+        assert!(
+            get_ipc_response(&main, request_with("rf_ui_attach", InvokeBody::Raw(body.clone()), None, ct)).is_err()
+        );
+    }
+    let json = serde_json::from_slice::<serde_json::Value>(&body).unwrap();
+    assert!(get_ipc_response(&main, request("rf_ui_attach", InvokeBody::Json(json), None)).is_err());
 }
 
 #[test]
