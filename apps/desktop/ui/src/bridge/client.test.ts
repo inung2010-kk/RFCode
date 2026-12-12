@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { FakeClock, FakeTransport, channelMsg, control, controlOk, tokenFor, flush, snapshot } from "@/test/fakes";
 import { ACK_BATCH, BridgeClient, type RejectNote } from "./client";
 import { Commands } from "./commands";
-import type { Settled, Snapshot } from "./dto";
+import type { RejectCode, Settled, Snapshot } from "./dto";
 
 async function attached(snap: Snapshot = snapshot(), epoch = "1") {
   const transport = new FakeTransport();
@@ -1041,5 +1041,64 @@ describe("BUG-G51-2 E: one retry of a window-level action after a stale revision
     expect(notes).toEqual([{ command: "rf_conversation_rename", code: "busy", attempt: 1 }]);
     expect(JSON.stringify(notes)).not.toContain("Secret");
     expect(transport.commands("rf_conversation_rename")).toHaveLength(1);
+  });
+});
+
+describe("BUG-G51-3 M-1: the retry scope is exactly create/choose after staleTarget", () => {
+  // Every condition but the one under test favours a retry: the action targets the window itself,
+  // the window and project are unchanged, and Rust's snapshot proves the first try did not run.
+  async function refused(command: string, code: RejectCode) {
+    const notes: RejectNote[] = [];
+    const transport = new FakeTransport();
+    const client = new BridgeClient(transport, new FakeClock(), note => notes.push(note));
+    client.attach();
+    transport.attaches[0]!.reply.resolve(controlOk("1", "0", { type: "snapshot", snapshot: snapshot() }));
+    await flush();
+    expect(client.run("scope.probe", command, "w1", "7")).toBe(true);
+    transport.last(command).reply.resolve({ accepted: false, code });
+    await flush();
+    const proof = snapshot({
+      revision: "9", nextActionNumber: "2", rejectedActions: [{ clientActionId: "ns.1", notExecuted: true }],
+    });
+    if (code === "staleTarget" || code === "staleView") {
+      transport.last("rf_ui_resync").reply.resolve(controlOk("1", "1", { type: "snapshot", snapshot: proof }));
+    } else {
+      transport.attaches[0]!.send(channelMsg("1", "1", { type: "snapshot", snapshot: proof }));
+    }
+    await flush();
+    return { sends: transport.commands(command).length, control: client.getState().controls["scope.probe"], notes };
+  }
+
+  const OTHER_LEDGER_COMMANDS = [
+    "rf_conversation_select", "rf_conversation_rename", "rf_conversation_delete", "rf_prompt_submit",
+    "rf_connection_check", "rf_consent_review", "rf_approval_review", "rf_request_dismiss", "rf_preferences_update",
+  ];
+  it.each(OTHER_LEDGER_COMMANDS)("%s after staleTarget is sent once and stays not run", async command => {
+    const { sends, control, notes } = await refused(command, "staleTarget");
+    expect(sends).toBe(1);
+    expect(control).toEqual({ status: "notExecuted", code: null });
+    expect(notes).toEqual([{ command, code: "staleTarget", attempt: 1 }]);
+  });
+
+  it("the probe itself retries create and choose (so the cases above test the command set)", async () => {
+    for (const command of ["rf_conversation_create", "rf_project_choose"]) {
+      const { sends, control } = await refused(command, "staleTarget");
+      expect(sends).toBe(2);
+      expect(control).toEqual({ status: "pending" });
+    }
+  });
+
+  const OTHER_CODES: RejectCode[] = ["staleView", "invalidRequest", "busy", "rateLimited", "capacity", "unavailable"];
+  it.each(OTHER_CODES.flatMap(code => [["rf_conversation_create", code], ["rf_project_choose", code]] as const))(
+    "%s refused with %s is never retried", async (command, code) => {
+      const { sends, control } = await refused(command, code);
+      expect(sends).toBe(1);
+      expect(control?.status).toBe("notExecuted");
+    });
+
+  it("staleView then a not-run snapshot logs no staleTarget and sends nothing more", async () => {
+    const { sends, notes } = await refused("rf_conversation_create", "staleView");
+    expect(sends).toBe(1);
+    expect(notes).toEqual([{ command: "rf_conversation_create", code: null, attempt: 1 }]);
   });
 });
