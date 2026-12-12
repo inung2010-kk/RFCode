@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { FakeClock, FakeTransport, channelMsg, control, controlOk, tokenFor, flush, snapshot } from "@/test/fakes";
-import { ACK_BATCH, BridgeClient } from "./client";
+import { ACK_BATCH, BridgeClient, type RejectNote } from "./client";
 import { Commands } from "./commands";
 import type { Settled, Snapshot } from "./dto";
 
@@ -350,18 +350,20 @@ describe("ADR r2.3 L-1: not executed needs evidence", () => {
     expect(client.getState().controls["conversation.create"]).toEqual({ status: "notExecuted", code: "busy" });
   });
   it("staleTarget alone is not evidence: resync, then rejectedActions decides", async () => {
+    // BUG-G51-2 E: create/choose now retry once on staleTarget, so this uses a content action.
     const { transport, commands, client } = await attached();
-    commands.createConversation();
-    transport.last("rf_conversation_create").reply.resolve({ accepted: false, code: "staleTarget" });
+    commands.deleteConversation("c1");
+    transport.last("rf_conversation_delete").reply.resolve({ accepted: false, code: "staleTarget" });
     await flush();
-    expect(client.getState().controls["conversation.create"]).toEqual({ status: "unknown" });
+    expect(client.getState().controls["conversation.delete.c1"]).toEqual({ status: "unknown" });
     // v3.1 M1: one bounded rf_ui_resync for the same generation, never a new attach.
     expect(transport.attaches).toHaveLength(1);
     expect(transport.commands("rf_ui_resync").map(c => c.request)).toEqual([{ viewEpoch: "1", attachGeneration: "1" }]);
     transport.last("rf_ui_resync").reply.resolve(controlOk("1", "1", { type: "snapshot",
       snapshot: snapshot({ rejectedActions: [{ clientActionId: "ns.1", notExecuted: true }] }) }));
     await flush();
-    expect(client.getState().controls["conversation.create"]).toEqual({ status: "notExecuted", code: null });
+    expect(client.getState().controls["conversation.delete.c1"]).toEqual({ status: "notExecuted", code: null });
+    expect(transport.commands("rf_conversation_delete")).toHaveLength(1);
   });
   it("staleTarget with no evidence stays unknown and a retry reuses the same id", async () => {
     const { transport, commands, client } = await attached();
@@ -921,5 +923,123 @@ describe("GUARD v3-m L-1: a resync reply follows the same order and generation r
       expect(client.getState().channelState).toBe(expected);
       expect(client.getState().snapshot?.revision).toBe("7");
     }
+  });
+});
+
+describe("BUG-G51-2 E: one retry of a window-level action after a stale revision", () => {
+  // Rust refused the click only because the window's revision moved on (staleTarget), and its next
+  // snapshot proves the action did not run. Same window and project: one new try on that snapshot.
+  async function staleCreate(over: Partial<Snapshot> = {}) {
+    const notes: RejectNote[] = [];
+    const transport = new FakeTransport();
+    const client = new BridgeClient(transport, new FakeClock(), note => notes.push(note));
+    const commands = new Commands(client);
+    client.attach();
+    transport.attaches[0]!.reply.resolve(controlOk("1", "0", { type: "snapshot", snapshot: snapshot() }));
+    await flush();
+    commands.createConversation();
+    transport.last("rf_conversation_create").reply.resolve({ accepted: false, code: "staleTarget" });
+    await flush();
+    transport.last("rf_ui_resync").reply.resolve(controlOk("1", "1", { type: "snapshot", snapshot: snapshot({
+      revision: "9", nextActionNumber: "2", rejectedActions: [{ clientActionId: "ns.1", notExecuted: true }], ...over,
+    }) }));
+    await flush();
+    return { transport, client, notes, channel: transport.attaches[0]! };
+  }
+  const sent = (t: FakeTransport) => t.commands("rf_conversation_create").map(c => c.request.context);
+
+  it("stale with the same project: one retry on the fresh revision, then success", async () => {
+    const { transport, client, notes } = await staleCreate();
+    expect(sent(transport)).toEqual([
+      { viewEpoch: "1", clientActionId: "ns.1", targetHandle: "w1", revision: "7" },
+      { viewEpoch: "1", clientActionId: "ns.2", targetHandle: "w1", revision: "9" },
+    ]);
+    expect(client.getState().controls["conversation.create"]).toEqual({ status: "pending" });
+    transport.last("rf_conversation_create").reply.resolve({ accepted: true, opId: "o1" });
+    await flush();
+    expect(client.getState().controls["conversation.create"]).toEqual({ status: "accepted", opId: "o1" });
+    expect(notes).toEqual([{ command: "rf_conversation_create", code: "staleTarget", attempt: 1 }]);
+  });
+
+  it("stale with a different project: no retry, the not-run message stays", async () => {
+    const { transport, client, notes } = await staleCreate({
+      project: { handle: "p2", label: { kind: "text", text: "other" }, branch: null },
+    });
+    expect(sent(transport)).toHaveLength(1);
+    expect(client.getState().controls["conversation.create"]).toEqual({ status: "notExecuted", code: null });
+    expect(notes).toEqual([{ command: "rf_conversation_create", code: "staleTarget", attempt: 1 }]);
+  });
+
+  it("stale in another window: no retry", async () => {
+    const { transport, client } = await staleCreate({ windowHandle: "w2" });
+    expect(sent(transport)).toHaveLength(1);
+    expect(client.getState().controls["conversation.create"]).toEqual({ status: "notExecuted", code: null });
+  });
+
+  it("stale twice: notExecuted after exactly 2 attempts", async () => {
+    const { transport, client, notes, channel } = await staleCreate();
+    transport.last("rf_conversation_create").reply.resolve({ accepted: false, code: "staleTarget" });
+    await flush();
+    channel.send(channelMsg("1", "2", { type: "snapshot", snapshot: snapshot({
+      revision: "11", nextActionNumber: "3", rejectedActions: [{ clientActionId: "ns.2", notExecuted: true }],
+    }) }));
+    await flush();
+    expect(sent(transport).map(c => c.clientActionId)).toEqual(["ns.1", "ns.2"]);
+    expect(client.getState().controls["conversation.create"]).toEqual({ status: "notExecuted", code: null });
+    expect(notes).toEqual([
+      { command: "rf_conversation_create", code: "staleTarget", attempt: 1 },
+      { command: "rf_conversation_create", code: "staleTarget", attempt: 2 },
+    ]);
+  });
+
+  it("Choose folder retries the same way", async () => {
+    const transport = new FakeTransport();
+    const client = new BridgeClient(transport, new FakeClock(), () => {});
+    const commands = new Commands(client);
+    client.attach();
+    transport.attaches[0]!.reply.resolve(controlOk("1", "0", { type: "snapshot", snapshot: snapshot() }));
+    await flush();
+    commands.chooseProject();
+    transport.last("rf_project_choose").reply.resolve({ accepted: false, code: "staleTarget" });
+    await flush();
+    transport.last("rf_ui_resync").reply.resolve(controlOk("1", "1", { type: "snapshot", snapshot: snapshot({
+      revision: "9", rejectedActions: [{ clientActionId: "ns.1", notExecuted: true }] }) }));
+    await flush();
+    expect(transport.commands("rf_project_choose").map(c => c.request.context.revision)).toEqual(["7", "9"]);
+  });
+
+  it("a rejection without a staleTarget receipt (lost reply) is not retried", async () => {
+    const notes: RejectNote[] = [];
+    const transport = new FakeTransport();
+    const clock = new FakeClock();
+    const client = new BridgeClient(transport, clock, note => notes.push(note));
+    const commands = new Commands(client);
+    client.attach();
+    transport.attaches[0]!.reply.resolve(controlOk("1", "0", { type: "snapshot", snapshot: snapshot() }));
+    await flush();
+    commands.createConversation();
+    clock.advance(5000);
+    await flush();
+    transport.attaches[0]!.send(channelMsg("1", "1", { type: "snapshot",
+      snapshot: snapshot({ rejectedActions: [{ clientActionId: "ns.1", notExecuted: true }] }) }));
+    expect(transport.commands("rf_conversation_create")).toHaveLength(1);
+    expect(client.getState().controls["conversation.create"]).toEqual({ status: "notExecuted", code: null });
+    expect(notes).toEqual([{ command: "rf_conversation_create", code: null, attempt: 1 }]);
+  });
+
+  it("other refusals are logged with their code and never retried; the log holds no body", async () => {
+    const notes: RejectNote[] = [];
+    const transport = new FakeTransport();
+    const client = new BridgeClient(transport, new FakeClock(), note => notes.push(note));
+    const commands = new Commands(client);
+    client.attach();
+    transport.attaches[0]!.reply.resolve(controlOk("1", "0", { type: "snapshot", snapshot: snapshot() }));
+    await flush();
+    commands.renameConversation("c1", "Secret title");
+    transport.last("rf_conversation_rename").reply.resolve({ accepted: false, code: "busy" });
+    await flush();
+    expect(notes).toEqual([{ command: "rf_conversation_rename", code: "busy", attempt: 1 }]);
+    expect(JSON.stringify(notes)).not.toContain("Secret");
+    expect(transport.commands("rf_conversation_rename")).toHaveLength(1);
   });
 });

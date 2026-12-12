@@ -59,7 +59,27 @@ interface ActionRecord {
   targetHandle: string;
   revision: string;
   fields: Readonly<Fields>;
+  /** 1 for the user's click, 2 for the one automatic retry after a stale revision (BUG-G51-2 E). */
+  attempt: 1 | 2;
+  /** The project handle the user saw when the action was made (null: no project). */
+  project: string | null;
 }
+
+/**
+ * BUG-G51-2 E (GUARD/ATLAS): window-level actions that do not act on what the user is looking at.
+ * When Rust refuses one only because the window's revision moved on (staleTarget) and its snapshot
+ * proves it did not run, it is sent once more against the fresh snapshot, and only while the window
+ * and project are the same. The revision check itself is unchanged.
+ */
+const RETRY_ONCE_ON_STALE = new Set(["rf_conversation_create", "rf_project_choose"]);
+
+/** One local debug line about an action Rust did not run: never shown, no path, no body. */
+export interface RejectNote { command: string; code: RejectCode | null; attempt: 1 | 2 }
+export type RejectLog = (note: RejectNote) => void;
+/** Development builds only (the web inspector console); a release build logs nothing. */
+export const localRejectLog: RejectLog = note => {
+  if (import.meta.env.DEV) console.debug(`[rf] not run: ${note.command} code=${note.code ?? "none"} attempt=${note.attempt}`);
+};
 type AckState = "queued" | "inflight" | "done" | "failed";
 
 /**
@@ -108,8 +128,14 @@ export class BridgeClient {
   private acks = new Map<string, { token: string; state: AckState }>();
   private ackFlushQueued = false;
   private disposed = false;
+  /** clientActionIds whose own receipt was staleTarget: the only rejections that may be retried. */
+  private staleReceipts = new Set<string>();
 
-  constructor(private readonly transport: Transport, private readonly clock: Clock) {}
+  constructor(
+    private readonly transport: Transport,
+    private readonly clock: Clock,
+    private readonly rejectLog: RejectLog = localRejectLog,
+  ) {}
 
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
@@ -348,17 +374,27 @@ export class BridgeClient {
       this.namespace = snapshot.replayNamespace;
       this.nextNumber = BigInt(snapshot.nextActionNumber);
       this.records.clear();
+      this.staleReceipts.clear();
     } else if (BigInt(snapshot.nextActionNumber) > this.nextNumber) {
       this.nextNumber = BigInt(snapshot.nextActionNumber);
     }
     const controls: Record<string, ControlStatus> = { ...this.state.controls };
+    const retries: [string, ActionRecord][] = [];
     for (const [key, record] of this.records) {
       const current = controls[key];
       if (current?.status !== "unknown" && current?.status !== "timeout") continue;
       const resolved = this.resolveFromSnapshot(snapshot, record.clientActionId);
       if (!resolved) continue;
-      controls[key] = resolved;
       this.records.delete(key);
+      const stale = this.staleReceipts.delete(record.clientActionId);
+      if (resolved.status === "notExecuted" && stale && this.mayRetry(record, snapshot)) {
+        // Rust proved the first try did not run, so sending a new id cannot run it twice.
+        retries.push([key, record]);
+        controls[key] = { status: "pending" };
+        continue;
+      }
+      if (resolved.status === "notExecuted") this.rejectLog({ command: record.command, code: stale ? "staleTarget" : null, attempt: record.attempt });
+      controls[key] = resolved;
     }
     // GUARD recheck M-1: a prompt whose conversation is gone can never be retried, and Rust may
     // never report it. Its record is let go; the control keeps "no answer" (never notExecuted).
@@ -385,6 +421,18 @@ export class BridgeClient {
       }
     }
     this.set({ ...this.state, phase: "ready", failure: null, snapshot, controls, display });
+    for (const [key, record] of retries) {
+      this.rejectLog({ command: record.command, code: "staleTarget", attempt: 1 });
+      this.send(key, record.command, snapshot.windowHandle, snapshot.revision, { ...record.fields }, 2);
+    }
+  }
+
+  /** BUG-G51-2 E: one retry, only for a window-level action, and only in the same window and project. */
+  private mayRetry(record: ActionRecord, snapshot: Snapshot): boolean {
+    return record.attempt === 1
+      && RETRY_ONCE_ON_STALE.has(record.command)
+      && record.targetHandle === snapshot.windowHandle
+      && record.project === (snapshot.project?.handle ?? null);
   }
 
   /** ADR r2.3 L-1: "not executed" only with Rust evidence; an operation proves it was received. */
@@ -468,9 +516,20 @@ export class BridgeClient {
     if (this.disposed || !snapshot || this.viewEpoch === null || this.namespace === null) return false;
     const safety = SAFETY_COMMANDS.has(command);
     if (!safety && this.isPending(controlKey)) return false;
-    let record = safety ? undefined : this.records.get(controlKey);
+    const record = safety ? undefined : this.records.get(controlKey);
     if (record && (record.command !== command || record.targetHandle !== targetHandle
       || !sameValue(record.fields, fields))) return false;
+    this.send(controlKey, command, targetHandle, revision, fields, 1, record);
+    return true;
+  }
+
+  /** Send a new action (a new id unless `existing` is resent) and settle its control from the reply. */
+  private send(
+    controlKey: string, command: string, targetHandle: string, revision: string, fields: Fields,
+    attempt: 1 | 2, existing?: ActionRecord,
+  ): void {
+    const safety = SAFETY_COMMANDS.has(command);
+    let record = existing;
     if (!record) {
       // Ledger numbers are canonical positive decimals; safety ids never take one.
       let clientActionId: string;
@@ -482,7 +541,10 @@ export class BridgeClient {
         clientActionId = `${this.namespace}.${this.nextNumber}`;
         this.nextNumber += 1n;
       }
-      record = Object.freeze({ command, clientActionId, targetHandle, revision, fields: Object.freeze({ ...fields }) });
+      const project = this.state.snapshot?.project?.handle ?? null;
+      record = Object.freeze({
+        command, clientActionId, targetHandle, revision, fields: Object.freeze({ ...fields }), attempt, project,
+      });
       if (!safety) {
         this.records.set(controlKey, record);
         this.missingOnce.delete(controlKey);
@@ -517,14 +579,15 @@ export class BridgeClient {
       if (receipt.code === "staleTarget" || receipt.code === "staleView") {
         // The rejection may belong to a reply that was lost earlier: resolve it from the next
         // snapshot (pushed by Rust, or one bounded resync; never an unbounded attach loop).
+        if (receipt.code === "staleTarget") this.staleReceipts.add(sent.clientActionId);
         this.setControl(controlKey, { status: "unknown" });
         this.recoveryNeeded();
         return;
       }
       this.records.delete(controlKey);
+      this.rejectLog({ command, code: receipt.code, attempt: sent.attempt });
       this.setControl(controlKey, { status: "notExecuted", code: receipt.code });
     });
-    return true;
   }
 
   /**
