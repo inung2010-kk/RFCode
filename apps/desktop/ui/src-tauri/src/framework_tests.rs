@@ -126,6 +126,22 @@ fn bug_g51_1_isolation_shaped_attach_is_accepted() {
 }
 
 #[test]
+fn bug_g51_1_isolation_pattern_is_pinned() {
+    // ISOLATION_ENVELOPE_CONTENT_TYPE is only the header Tauri puts on the isolation envelope.
+    // If tauri.conf.json (or a TAURI_CONFIG override) stops using the isolation pattern from
+    // src/isolation, that header changes and every raw command would fail closed again, so this
+    // pins the pattern that the transport policy was written for (GUARD BUG-G51-1 L-2).
+    let context = context();
+    match &context.config().app.security.pattern {
+        tauri::utils::config::PatternKind::Isolation { dir } => {
+            assert_eq!(dir, std::path::Path::new("../src/isolation"));
+        }
+        other => panic!("tauri.conf.json must use the isolation pattern, found {other:?}"),
+    }
+    assert_eq!(super::transport::ISOLATION_ENVELOPE_CONTENT_TYPE, "application/json");
+}
+
+#[test]
 fn unfetched_real_framework_bodies_cannot_recycle_credit_with_forged_seq() {
     use rf_ui_core::{
         credit::Credit,
