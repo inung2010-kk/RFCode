@@ -1018,6 +1018,50 @@ MUTATIONS = [
         '''def _is_registry_source(source):
     return isinstance(source, str) and source.startswith("registry+")''',
     ),
+    (
+        "startup env denylist removed",
+        HERE / "g5_npm_lock_check.py",
+        '''    if folded in ENV_STARTUP_NAMES or folded.startswith(ENV_STARTUP_PREFIXES):
+        return "environment variable changes process startup: " + name''',
+        '''    if False:
+        return "environment variable changes process startup: " + name''',
+    ),
+    (
+        "startup env name casing ignored",
+        HERE / "g5_npm_lock_check.py",
+        '''    folded = name.casefold()''',
+        '''    folded = name''',
+    ),
+    (
+        "env non-mapping check removed",
+        HERE / "g5_npm_lock_check.py",
+        '''    if value:
+        return "env value must be a plain block mapping"''',
+        '''    if False:
+        return "env value must be a plain block mapping"''',
+    ),
+    (
+        "NODE_OPTIONS danger check removed",
+        HERE / "g5_npm_lock_check.py",
+        '''        if "${{" in value or "\\\\" in value or ENV_NODE_OPTIONS_DANGER.search(value):''',
+        '''        if False:''',
+    ),
+    (
+        "step env level detection removed",
+        HERE / "g5_npm_lock_check.py",
+        '''        is_step_env = "steps" in parents''',
+        '''        is_step_env = False''',
+    ),
+    (
+        "shell continuation rule removed",
+        HERE / "g5_npm_lock_check.py",
+        '''        if key == "shell" and any(
+            parent in ("steps", "runs", "defaults") for parent in parents
+        ):''',
+        '''        if False and key == "shell" and any(
+            parent in ("steps", "runs", "defaults") for parent in parents
+        ):''',
+    ),
 ]
 
 

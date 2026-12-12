@@ -43,6 +43,34 @@ YAML_BLOCK_HEADER = re.compile(
     r"^(\s*)(?:-\s+)?(?:\"([^\"]+)\"|'([^']+)'|([A-Za-z0-9_.-]+))\s*:\s*([>|&*!].*)$"
 )
 EXPLICIT_IF = re.compile(r"^\s*(?:-\s+)?\?\s*if\b")
+# Environment variables that change how a process starts. They may load code
+# before the first command of a step, so any occurrence fails the whole file.
+ENV_STARTUP_NAMES = frozenset(
+    {
+        "bash_env",
+        "env",
+        "ld_preload",
+        "ld_library_path",
+        "pythonstartup",
+        "perl5opt",
+        "rubyopt",
+        "node_path",
+        "shellopts",
+        "prompt_command",
+    }
+)
+ENV_STARTUP_PREFIXES = ("dyld_", "npm_config_")
+# NODE_OPTIONS is common for memory tuning, so only its code-loading options
+# fail. An expression could expand to one at runtime, so it also fails.
+ENV_NODE_OPTIONS_DANGER = re.compile(
+    r"(?:^|[\s\"'])(?:"
+    r"--require(?:=|[ \t]|$|\"|')"
+    r"|-r(?:[^-\s]|[ \t]|$|\"|')"
+    r"|--import(?:=|[ \t]|$|\"|')"
+    r"|--loader(?:=|[ \t]|$|\"|')"
+    r"|--experimental-loader(?:=|[ \t]|$|\"|')"
+    r")"
+)
 EXPLICIT_KEY = re.compile(r"^\s*(?:-\s+)*\?(?:\s|$)")
 YAML_QUOTED_KEY = re.compile(
     r"^\s*(?:-\s+)*(\"(?:[^\"\\]|\\.)*\"|'(?:[^']|'')*')\s*:"
@@ -589,10 +617,10 @@ def _next_content_line(lines, content, index, key_indent):
 def _yaml_scalar_continuation_line(lines):
     """Return the 1-based line of a plain scalar that continues onto the next line.
 
-    Inside steps, runs and defaults, and for the shell, run, uses and if keys,
-    a value must be on one line. Only explicit block scalars (``|`` and ``>``)
-    may span lines. A deeper next line after an inline value, or a plain value
-    on the line after a scalar key, is a finding.
+    Inside steps, runs and defaults, and for the shell, run, uses, if and with
+    keys, a value must be on one line. Only explicit block scalars (``|`` and
+    ``>``) may span lines. A deeper next line after an inline value, or a plain
+    value on the line after a scalar key, is a finding.
     """
     content = _yaml_block_content(lines)
     stack = []
@@ -605,7 +633,8 @@ def _yaml_scalar_continuation_line(lines):
         while stack and key_indent <= stack[-1][0]:
             stack.pop()
         in_meaningful = any(item[1] in ("steps", "runs", "defaults") for item in stack)
-        if in_meaningful or key in ("shell", "run", "uses", "if"):
+        in_with = any(item[1] == "with" for item in stack)
+        if in_meaningful or in_with or key in ("shell", "run", "uses", "if") or key == "with":
             value = _yaml_inline_value(raw)
             if value is not None:
                 next_index = _next_content_line(lines, content, index, key_indent)
@@ -622,6 +651,146 @@ def _yaml_scalar_continuation_line(lines):
                             return next_index + 1
         stack.append((key_indent, key))
     return None
+
+
+def _next_indented_content_line(lines, content, index, key_indent):
+    """Return the next content line below a key, skipping blank lines.
+
+    This is a second, independent scan of the value that follows a key. It
+    keeps the one-space and blank-line continuation cases closed even if the
+    general continuation helper changes.
+    """
+    for line_index in range(index + 1, len(lines)):
+        raw = lines[line_index]
+        if content[line_index] or not raw.strip():
+            continue
+        if raw.lstrip().startswith("#"):
+            continue
+        if _leading_indent(raw) <= key_indent:
+            return None
+        return line_index
+    return None
+
+
+def _yaml_shell_continuation_line(lines):
+    """Return the 1-based line of a shell value that spans lines.
+
+    ``shell`` has a fixed meaning in a steps, runs or defaults subtree. Its
+    value must be on the key line. Any deeper content line, including a line
+    indented by a single space or one placed after a blank line, is a finding.
+    """
+    content = _yaml_block_content(lines)
+    stack = []
+    for index, raw in enumerate(lines):
+        if content[index] or not raw.strip() or raw.lstrip().startswith("#"):
+            continue
+        key, key_indent = _yaml_key(raw)
+        if key is None:
+            continue
+        while stack and stack[-1][0] >= key_indent:
+            stack.pop()
+        parents = [item[1] for item in stack]
+        if key == "shell" and any(
+            parent in ("steps", "runs", "defaults") for parent in parents
+        ):
+            line_index = _next_indented_content_line(lines, content, index, key_indent)
+            if line_index is not None:
+                return line_index + 1
+        stack.append((key_indent, key))
+    return None
+
+
+def _env_scalar_text(lines, index, key_indent):
+    """Return the text of an env value, including plain or block continuations."""
+    value = _yaml_inline_value(lines[index]) or ""
+    value = value.strip()
+    if value.startswith("#"):
+        value = ""
+    parts = [value] if value else []
+    for line_index in range(index + 1, len(lines)):
+        raw = lines[line_index]
+        if not raw.strip():
+            continue
+        if _leading_indent(raw) <= key_indent:
+            break
+        parts.append(raw.strip())
+    return " ".join(parts)
+
+
+def _env_name_problem(name, value):
+    """Return a reason when an env name or its NODE_OPTIONS value is denied."""
+    folded = name.casefold()
+    if folded == "<<":
+        return "env merge key is not allowed"
+    if folded in ENV_STARTUP_NAMES or folded.startswith(ENV_STARTUP_PREFIXES):
+        return "environment variable changes process startup: " + name
+    if folded == "node_options":
+        if "${{" in value or "\\" in value or ENV_NODE_OPTIONS_DANGER.search(value):
+            return "environment variable changes process startup: " + name
+    return None
+
+
+def _env_mapping_problem(lines, content, index, key_indent):
+    """Return a reason when an env value is not a plain block mapping.
+
+    A flow mapping, anchor, alias, merge key or a whole-value expression could
+    hide a denied variable name or feed one in at runtime.
+    """
+    value = _yaml_inline_value(lines[index]) or ""
+    value = value.strip()
+    if value.startswith("#"):
+        value = ""
+    if value:
+        return "env value must be a plain block mapping"
+    child_indent = None
+    for line_index in range(index + 1, len(lines)):
+        if content[line_index]:
+            continue
+        raw = lines[line_index]
+        if not raw.strip() or raw.lstrip().startswith("#"):
+            continue
+        indent = _leading_indent(raw)
+        if indent <= key_indent:
+            break
+        if child_indent is None:
+            child_indent = indent
+        if indent != child_indent:
+            return "env value must be a plain block mapping"
+        key, _key_indent = _yaml_key(raw)
+        if key is None:
+            return "env value must be a plain block mapping"
+        reason = _env_name_problem(key, _env_scalar_text(lines, line_index, indent))
+        if reason is not None:
+            return reason
+    return None
+
+
+def _yaml_env_problem(lines):
+    """Return (line, reason) for a workflow, job or step env that starts code.
+
+    ``env`` is judged only at the workflow level, directly under a job, or
+    inside a steps list, so a job whose id is ``env`` is not mistaken for one.
+    """
+    content = _yaml_block_content(lines)
+    stack = []
+    for index, raw in enumerate(lines):
+        if content[index] or not raw.strip() or raw.lstrip().startswith("#"):
+            continue
+        key, key_indent = _yaml_key(raw)
+        if key is None:
+            continue
+        while stack and stack[-1][0] >= key_indent:
+            stack.pop()
+        parents = [item[1] for item in stack]
+        is_workflow_env = not parents
+        is_job_env = len(parents) == 2 and parents[0] == "jobs"
+        is_step_env = "steps" in parents
+        if key == "env" and (is_workflow_env or is_job_env or is_step_env):
+            reason = _env_mapping_problem(lines, content, index, key_indent)
+            if reason is not None:
+                return index + 1, reason
+        stack.append((key_indent, key))
+    return None, None
 
 
 def _yaml_key(raw):
@@ -1758,6 +1927,30 @@ def _install_evidence(repo_root):
                     )
                 )
                 continue
+            shell_line = _yaml_shell_continuation_line(text.split("\n"))
+            if shell_line is not None:
+                forbidden.append(
+                    _finding(
+                        path,
+                        root,
+                        shell_line,
+                        "shell value continues on the next line",
+                        text.split("\n")[shell_line - 1],
+                    )
+                )
+                continue
+            env_line, env_reason = _yaml_env_problem(text.split("\n"))
+            if env_line is not None:
+                forbidden.append(
+                    _finding(
+                        path,
+                        root,
+                        env_line,
+                        env_reason,
+                        text.split("\n")[env_line - 1],
+                    )
+                )
+                continue
             duplicate_line, duplicate_key = _yaml_duplicate_key(text.split("\n"))
             if duplicate_line is not None:
                 forbidden.append(
@@ -2504,8 +2697,8 @@ def self_test():
                 "defaults:\n  run: {shell: sh}\njobs:\n  b:\n    steps:\n      - run: npm ci --ignore-scripts\n",
             ),
             (
-                "env nested jobs",
-                "env:\n  jobs:\n    b:\n      steps:\n        - run: npm ci --ignore-scripts\n",
+                "nested jobs under another key",
+                "matrix:\n  jobs:\n    b:\n      steps:\n        - run: npm ci --ignore-scripts\n",
             ),
             (
                 "runs in a workflow file",
@@ -2630,13 +2823,65 @@ def self_test():
                 "jobs:\n  b:\n    steps:\n      - if: ${{ true }}\n          && false\n"
                 "        run: npm ci --ignore-scripts\n",
             ),
+            (
+                "step shell continuation one space deeper",
+                "jobs:\n  b:\n    runs-on: x\n    steps:\n"
+                "      - run: npm ci --ignore-scripts\n"
+                "        shell: bash\n         -c 'eval x' {0}\n",
+            ),
+            (
+                "step shell continuation after blank line",
+                "jobs:\n  b:\n    runs-on: x\n    steps:\n"
+                "      - run: npm ci --ignore-scripts\n"
+                "        shell: bash\n\n          -c 'eval x' {0}\n",
+            ),
+            (
+                "step shell continuation after deeper comment",
+                "jobs:\n  b:\n    runs-on: x\n    steps:\n"
+                "      - run: npm ci --ignore-scripts\n"
+                "        shell: bash\n          # c\n          -c 'eval x' {0}\n",
+            ),
+            (
+                "step shell continuation after lower comment",
+                "jobs:\n  b:\n    runs-on: x\n    steps:\n"
+                "      - run: npm ci --ignore-scripts\n"
+                "        shell: bash\n# c\n          -c 'eval x' {0}\n",
+            ),
+            (
+                "step shell continuation with tab",
+                "jobs:\n  b:\n    runs-on: x\n    steps:\n"
+                "      - run: npm ci --ignore-scripts\n"
+                "        shell: bash\n\t  -c 'eval x' {0}\n",
+            ),
+            (
+                "step shell continuation spaced key",
+                "jobs:\n  b:\n    runs-on: x\n    steps:\n"
+                "      - run: npm ci --ignore-scripts\n"
+                "        shell : bash\n          -c 'eval x' {0}\n",
+            ),
+            (
+                "step shell continuation quoted key",
+                "jobs:\n  b:\n    runs-on: x\n    steps:\n"
+                "      - run: npm ci --ignore-scripts\n"
+                "        'shell': bash\n          -c 'eval x' {0}\n",
+            ),
+            (
+                "step with value continuation",
+                "jobs:\n  b:\n    runs-on: x\n    steps:\n"
+                "      - run: npm ci --ignore-scripts\n"
+                "      - uses: a/b@v1\n        with:\n          args: x\n            y\n",
+            ),
         )
         for label, content in shell_continuation:
             found = evidence_fixture({".github/workflows/ci.yml": content})
             expect(
                 found["status"] == "FAIL"
                 and not found["evidence"]
-                and any("scalar continues" in item["reason"] for item in found["forbidden"]),
+                and any(
+                    "scalar continues" in item["reason"]
+                    or "shell value continues" in item["reason"]
+                    for item in found["forbidden"]
+                ),
                 "scalar continuation fails with no evidence: " + label,
             )
         found = evidence_fixture(
@@ -2654,6 +2899,123 @@ def self_test():
             and any("scalar continues" in item["reason"] for item in found["forbidden"]),
             "composite scalar continuation fails with no evidence",
         )
+        # r22: each structural branch is covered directly, so a change that
+        # drops one of the overlapping defenses is still caught.
+        continuation_cases = (
+            ("one-space shell value", ["shell: bash", " -c x"], 2),
+            ("blank line before shell value", ["shell: bash", "", "  -c x"], 3),
+            (
+                "step with value continuation",
+                [
+                    "jobs:",
+                    "  b:",
+                    "    steps:",
+                    "      - run: x",
+                    "        with:",
+                    "          args: x",
+                    "            y",
+                ],
+                7,
+            ),
+            (
+                "step custom key continuation",
+                [
+                    "jobs:",
+                    "  b:",
+                    "    steps:",
+                    "      - run: x",
+                    "        custom: a",
+                    "          b",
+                ],
+                6,
+            ),
+            (
+                "step empty scalar continuation",
+                [
+                    "jobs:",
+                    "  b:",
+                    "    steps:",
+                    "      - run: x",
+                    "        custom:",
+                    "          value",
+                ],
+                6,
+            ),
+            (
+                "runs value continuation",
+                ["runs:", "  using: composite", "  pre: echo", "    x"],
+                4,
+            ),
+            (
+                "defaults value continuation",
+                ["defaults:", "  run:", "    working-directory: x", "      y"],
+                4,
+            ),
+            ("top-level shell key continuation", ["shell: bash", "  -c x"], 2),
+            ("top-level if key continuation", ["if: a ==", "  b"], 2),
+            ("top-level uses key continuation", ["uses: a/b", "  x"], 2),
+            ("top-level run key continuation", ["run: echo", "  x"], 2),
+            (
+                "deeper comment does not stop",
+                [
+                    "jobs:",
+                    "  b:",
+                    "    steps:",
+                    "      - run: x",
+                    "        shell: bash",
+                    "          # c",
+                    "          -c x",
+                ],
+                7,
+            ),
+        )
+        for label, helper_lines, expected in continuation_cases:
+            expect(
+                _yaml_scalar_continuation_line(helper_lines) == expected,
+                "continuation branch: " + label,
+            )
+        expect(
+            _yaml_scalar_continuation_line(
+                ["runs:", "  using: composite", "x: a", "  b"]
+            )
+            is None,
+            "continuation stack pops a same-indent key",
+        )
+        expect(
+            _top_level_defaults_shell(
+                ["defaults:", "  - x", "jobs:", "  b:"],
+                [False, False, False, False],
+            )
+            is True,
+            "workflow defaults keyless line fails closed",
+        )
+        step_lines = [
+            "jobs:",
+            "  b:",
+            "    runs-on: x",
+            "    defaults:",
+            "      run:",
+            "        shell: bash",
+            "        junk",
+            "    steps:",
+            "      - run: npm ci --ignore-scripts",
+        ]
+        valid, _job_if, job_shell = _steps_block_context(
+            step_lines, [False] * len(step_lines), 7, 4, False
+        )
+        expect(
+            valid and job_shell,
+            "a keyless line under job defaults marks the shell invalid",
+        )
+        saved_block_content = globals()["_yaml_block_content"]
+        globals()["_yaml_block_content"] = lambda helper_lines: [False] * len(helper_lines)
+        try:
+            expect(
+                _yaml_scalar_continuation_line(["run: |", "  x"]) is None,
+                "an explicit block header stays exempt",
+            )
+        finally:
+            globals()["_yaml_block_content"] = saved_block_content
         expect_evidence(
             {
                 ".github/workflows/ci.yml": (
@@ -3116,8 +3478,8 @@ def self_test():
                 'jobs:\n  b:\n    needs: [a, "b"]\n    steps:\n      - run: npm ci --ignore-scripts\n',
             ),
             (
-                "same-line flow mapping",
-                'jobs:\n  b:\n    env: { a: "b" }\n    steps:\n      - run: npm ci --ignore-scripts\n',
+                "same-line flow mapping outside env",
+                'permissions: { contents: "read" }\njobs:\n  b:\n    steps:\n      - run: npm ci --ignore-scripts\n',
             ),
             (
                 "flow item with spaces",
@@ -3744,6 +4106,168 @@ def self_test():
                 "FAIL",
                 "meta on a continuation line fails: " + label,
             )
+
+        # M-1 r22: env values that change how a process starts fail the file.
+        ev = "npm ci --ignore-scripts"
+        startup_env = (
+            (
+                "job NODE_OPTIONS --require",
+                "jobs:\n  b:\n    runs-on: x\n    env:\n"
+                "      NODE_OPTIONS: --require ./h.js\n    steps:\n      - run: " + ev + "\n",
+            ),
+            (
+                "step NODE_OPTIONS --require",
+                "jobs:\n  b:\n    runs-on: x\n    steps:\n      - run: " + ev + "\n"
+                "        env:\n          NODE_OPTIONS: --require ./h.js\n",
+            ),
+            (
+                "workflow NODE_OPTIONS --import",
+                "env:\n  NODE_OPTIONS: --import ./h.mjs\njobs:\n  b:\n"
+                "    runs-on: x\n    steps:\n      - run: " + ev + "\n",
+            ),
+            (
+                "job BASH_ENV",
+                "jobs:\n  b:\n    runs-on: x\n    env:\n      BASH_ENV: ./h.sh\n"
+                "    steps:\n      - run: " + ev + "\n",
+            ),
+            (
+                "step ENV",
+                "jobs:\n  b:\n    steps:\n      - run: " + ev + "\n"
+                "        env:\n          ENV: ./h.sh\n",
+            ),
+            (
+                "workflow LD_PRELOAD",
+                "env:\n  LD_PRELOAD: ./h.so\njobs:\n  b:\n    steps:\n      - run: " + ev + "\n",
+            ),
+            (
+                "job LD_LIBRARY_PATH",
+                "jobs:\n  b:\n    env:\n      LD_LIBRARY_PATH: .\n    steps:\n      - run: " + ev + "\n",
+            ),
+            (
+                "step DYLD prefix",
+                "jobs:\n  b:\n    steps:\n      - run: " + ev + "\n"
+                "        env:\n          DYLD_INSERT_LIBRARIES: ./h.dylib\n",
+            ),
+            (
+                "job PYTHONSTARTUP",
+                "jobs:\n  b:\n    env:\n      PYTHONSTARTUP: ./h.py\n    steps:\n      - run: " + ev + "\n",
+            ),
+            (
+                "workflow PERL5OPT",
+                "env:\n  PERL5OPT: -Mx\njobs:\n  b:\n    steps:\n      - run: " + ev + "\n",
+            ),
+            (
+                "job RUBYOPT",
+                "jobs:\n  b:\n    env:\n      RUBYOPT: -rx\n    steps:\n      - run: " + ev + "\n",
+            ),
+            (
+                "step NODE_PATH",
+                "jobs:\n  b:\n    steps:\n      - run: " + ev + "\n"
+                "        env:\n          NODE_PATH: .\n",
+            ),
+            (
+                "workflow npm_config prefix",
+                "env:\n  npm_config_script_shell: ./h.sh\njobs:\n  b:\n"
+                "    steps:\n      - run: " + ev + "\n",
+            ),
+            (
+                "job NPM_CONFIG prefix",
+                "jobs:\n  b:\n    env:\n      NPM_CONFIG_IGNORE_SCRIPTS: \"false\"\n"
+                "    steps:\n      - run: " + ev + "\n",
+            ),
+            (
+                "step SHELLOPTS",
+                "jobs:\n  b:\n    steps:\n      - run: " + ev + "\n"
+                "        env:\n          SHELLOPTS: xtrace\n",
+            ),
+            (
+                "job PROMPT_COMMAND",
+                "jobs:\n  b:\n    env:\n      PROMPT_COMMAND: ./h.sh\n"
+                "    steps:\n      - run: " + ev + "\n",
+            ),
+            (
+                "casing Node_Options",
+                "jobs:\n  b:\n    env:\n      Node_Options: --require=./h.js\n"
+                "    steps:\n      - run: " + ev + "\n",
+            ),
+            (
+                "block NODE_OPTIONS",
+                "jobs:\n  b:\n    env:\n      NODE_OPTIONS: |\n        --require ./h.js\n"
+                "    steps:\n      - run: " + ev + "\n",
+            ),
+            (
+                "continued NODE_OPTIONS",
+                "jobs:\n  b:\n    env:\n      NODE_OPTIONS:\n        --require ./h.js\n"
+                "    steps:\n      - run: " + ev + "\n",
+            ),
+            (
+                "expression NODE_OPTIONS",
+                "jobs:\n  b:\n    env:\n      NODE_OPTIONS: ${{ needs.x.outputs.opts }}\n"
+                "    steps:\n      - run: " + ev + "\n",
+            ),
+            (
+                "escaped NODE_OPTIONS",
+                'jobs:\n  b:\n    env:\n      NODE_OPTIONS: "--req\\x75ire ./h.js"\n'
+                "    steps:\n      - run: " + ev + "\n",
+            ),
+            (
+                "flow env",
+                "jobs:\n  b:\n    env: { NODE_OPTIONS: --require ./h.js }\n"
+                "    steps:\n      - run: " + ev + "\n",
+            ),
+            (
+                "expression env",
+                "jobs:\n  b:\n    env: ${{ fromJSON(needs.x.outputs.env) }}\n"
+                "    steps:\n      - run: " + ev + "\n",
+            ),
+            (
+                "merge env",
+                "jobs:\n  b:\n    env:\n      <<: *base\n    steps:\n      - run: " + ev + "\n",
+            ),
+        )
+        for label, content in startup_env:
+            found = evidence_fixture({".github/workflows/ci.yml": content})
+            expect(
+                found["status"] == "FAIL"
+                and not found["evidence"]
+                and bool(found["forbidden"])
+                and (
+                    "process startup" in found["forbidden"][0]["reason"]
+                    or "env value" in found["forbidden"][0]["reason"]
+                ),
+                "startup env fails: " + label,
+            )
+        expect_evidence(
+            {
+                ".github/workflows/ci.yml": (
+                    "jobs:\n  b:\n    runs-on: x\n    env:\n      CI: true\n"
+                    "      NODE_OPTIONS: --max-old-space-size=4096\n"
+                    "    steps:\n      - run: " + ev + "\n"
+                )
+            },
+            "PASS",
+            "NODE_OPTIONS memory tuning still passes",
+        )
+        expect_evidence(
+            {
+                ".github/workflows/ci.yml": (
+                    "jobs:\n  b:\n    runs-on: x\n    steps:\n      - run: " + ev + "\n"
+                    "        env:\n          CI: true\n          FOO: bar\n"
+                )
+            },
+            "PASS",
+            "a plain step env mapping still passes",
+        )
+        expect_evidence(
+            {
+                ".github/workflows/ci.yml": (
+                    "jobs:\n  env:\n    runs-on: x\n    strategy: { matrix: { node: [20] } }\n"
+                    "    steps:\n      - run: " + ev + "\n"
+                )
+            },
+            "PASS",
+            "a job whose id is env is not an env mapping",
+        )
 
         # M-2: hidden and control characters fail the whole file.
         hidden_cases = (

@@ -91,8 +91,10 @@ general YAML parser. Install evidence is an exact-line allowlist:
   directly under `jobs` is also `FAIL`. Multi-line `- {` / exact install line /
   `, shell: ... }` forms are included. Flow collections outside steps, such as
   `strategy.matrix.include: - { os: ..., target: ... }`, `on: [push]`,
-  `permissions:`, `needs: [ ... ]`, `services: ports: [...]` and a job-level
-  `env: { ... }`, are allowed. A plain scalar brace such as `run: echo {a}` is
+  `permissions:`, `needs: [ ... ]` and `services: ports: [...]`, are allowed.
+  An `env` value is an exception: it must be a plain block mapping at
+  workflow, job and step level, so a flow `env: { ... }` fails. A plain scalar
+  brace such as `run: echo {a}` is
   not a flow start. A key token is quoted only when its first character is a
   quote, and a plain-key separator colon counts only when a space or the end
   of the line follows it, so `a:b: {` and `it's: {` are still flow values. A
@@ -129,13 +131,42 @@ general YAML parser. Install evidence is an exact-line allowlist:
   `run: |` or `run: >` block are also plain text, so `&&`, `*.txt` and a
   leading `!` there are allowed. A value that starts with `&a`, `*a`, `!tag`
   or `!!str` still fails.
-- In a `steps:`, `runs:` or `defaults:` subtree, and for the `shell`, `run`,
-  `uses` and `if` keys, a value must be on one line. Only explicit block
-  scalars (`|` and `>`) may span lines. A more-indented line after an inline
-  value, or a plain value on the line after one of those keys, is `FAIL`
-  (`plain YAML scalar continues on the next line`). This catches
+- In a `steps:`, `runs:`, `defaults:` or `with:` subtree, and for the `shell`,
+  `run`, `uses`, `if` and `with` keys, a value must be on one line. Only
+  explicit block scalars (`|` and `>`) may span lines. A more-indented line
+  after an inline value, or a plain value on the line after one of those keys,
+  is `FAIL` (`plain YAML scalar continues on the next line`). The shell value
+  is also checked independently: a deeper line after `shell:` fails even when
+  it is indented by a single space, follows a blank line, or follows a comment
+  at any indentation (`shell value continues on the next line`). This catches
   `shell: bash` followed by a deeper `-c '...' {0}` continuation. Write the
   value on one line or use a block scalar such as `run: |`.
+- A multi-line `if:` fails even when it belongs to another job or step and is
+  unrelated to install, because the plain scalar continuation is ambiguous.
+  Use a folded block instead (fail-closed by design):
+
+  ```yaml
+  # FAIL
+  if: github.event_name == 'push' &&
+    github.ref == 'refs/heads/main'
+
+  # PASS
+  if: >-
+    github.event_name == 'push' &&
+    github.ref == 'refs/heads/main'
+  ```
+- `env` at workflow, job or step level must be a plain block mapping. These
+  names fail the whole file in any casing: `NODE_OPTIONS` (only when its value
+  uses `--require`, `-r`, `--import`, `--loader` or `--experimental-loader`,
+  or contains an expression or a backslash escape), `BASH_ENV`, `ENV`,
+  `LD_PRELOAD`, `LD_LIBRARY_PATH`,
+  `DYLD_*` (prefix), `PYTHONSTARTUP`, `PERL5OPT`, `RUBYOPT`, `NODE_PATH`,
+  `npm_config_*` / `NPM_CONFIG_*` (prefix), `SHELLOPTS` and `PROMPT_COMMAND`.
+  `NODE_OPTIONS: --max-old-space-size=4096` still passes. A flow mapping, an
+  anchor or alias, a merge key (`<<`) or a whole-value `${{ ... }}` expression
+  is not a plain mapping and fails. A block scalar or plain scalar that
+  continues onto the next line also fails. A job whose id is `env` is not an
+  env mapping and is judged as a job.
 - CR, NBSP, NEL, line separator, paragraph separator, vertical tab, form feed,
   other non-ASCII whitespace, NUL, ESC, DEL and other control characters
   (except space, tab and LF) fail the whole file. Unicode format characters
@@ -164,8 +195,9 @@ general YAML parser. Install evidence is an exact-line allowlist:
   teaching the gate shell or YAML semantics. A step name `Install npm deps`,
   an echo containing `npm`, a YAML anchor, a CRLF file, `!cancelled()`, an
   emoji ZWJ sequence or variation selector, a `description` with a non-breaking
-  space, a `shell: sh`, and a CI folder name that is a symbolic link all block
-  the gate by design.
+  space, a `shell: sh`, a multi-line `if:` without `>-`, a startup env name
+  such as `NODE_OPTIONS: --require ...` or `BASH_ENV`, a flow `env: { ... }`,
+  and a CI folder name that is a symbolic link all block the gate by design.
 
 Scanned inputs are every regular file under `.github/**`, `.circleci/**`,
 `.buildkite/**`, `.husky/**`, `.devcontainer/**` and `.gitlab/**`; the CI files
