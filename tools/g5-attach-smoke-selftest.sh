@@ -29,6 +29,7 @@ check() { # name expected-status actual-status output-file [required-text...]
 cat >"$WORK/app.c" <<'C'
 #include <signal.h>
 #include <spawn.h>
+#include <sys/stat.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -46,6 +47,9 @@ int main(int argc, char **argv) {
     pid_t child;
     if (posix_spawn(&child, engine, NULL, NULL, args, environ) != 0) return 4;
     system("printf 'rf-selftest-overwritten' | /usr/bin/pbcopy");
+    /* Like a helper that ignores HOME: one folder under the account's real Library (test id only). */
+    const char *real = getenv("RF_SELFTEST_REAL_WRITE");
+    if (real && *real) mkdir(real, 0700);
     for (;;) pause();
 }
 C
@@ -83,19 +87,28 @@ marker="rf-selftest-marker-$$-$RANDOM"
 printf '%s' "$marker" | pbcopy
 # GUARD g51-3 L-1: run with HOME pointing at a temp folder; the smoke must still check the account's
 # own Library (getpwnam via ~user here, the user record via dscl in the smoke).
-mkdir -p "$WORK/caller-home"
+# The fake app also makes the test id's Caches folder in the account's real Library, as a helper that
+# ignores HOME would: the smoke must report that write and delete it, though the caller's HOME is a
+# temp folder (a smoke that trusted HOME would look in caller-home/Library and say "none").
+mkdir -p "$WORK/caller-home/Library"
 ACCOUNT_LIBRARY="$(eval "echo ~$(id -un)")/Library"
-HOME="$WORK/caller-home" "$SMOKE" "$WORK/Fake.app" 2 >"$WORK/out" 2>&1
+REAL_WRITE="$ACCOUNT_LIBRARY/Caches/$TEST_ID"
+[ -e "$REAL_WRITE" ] && { echo "FAIL: $REAL_WRITE exists before the run"; exit 1; }
+trap 'rm -rf "$WORK"; [ -d "$REAL_WRITE" ] && rmdir "$REAL_WRITE"' EXIT
+HOME="$WORK/caller-home" RF_SELFTEST_REAL_WRITE="$REAL_WRITE" "$SMOKE" "$WORK/Fake.app" 2 >"$WORK/out" 2>&1
 status=$?
 check "KILLs an app that ignores TERM" 1 "$status" "$WORK/out" \
     "real ~/Library: $ACCOUNT_LIBRARY (from the user record)" \
     "note: the caller's HOME is not the account home folder" \
+    "FAIL: the run wrote under the real ~/Library for $TEST_ID:" "  ~/Library/Caches/$TEST_ID" \
     "cleanup: app " "did not stop on TERM; sending KILL" \
     "cleanup: rf-engine children seen: 1" "outlived the app; stopping it" \
     "cleanup: rf-engine processes of this bundle left: 0" \
     "cleanup: test-id paths left in the real ~/Library: 0" \
     "clipboard: restored (text matches the saved text)"
 sed 's/^/     | /' "$WORK/out"
+if [ -e "$REAL_WRITE" ]; then echo "FAIL real ~/Library/Caches/$TEST_ID left after the smoke"; failures=$((failures + 1))
+else echo "ok   the write to the real ~/Library was caught and deleted (ls)"; fi
 left=$(ps -axo comm= | grep -cxF -- "$WORK/Fake.app/Contents/Helpers/rf-engine")
 [ "$left" = 0 ] && echo "ok   no fake rf-engine left (ps)" || { echo "FAIL fake rf-engine left: $left"; failures=$((failures + 1)); }
 if [ "$(pbpaste -Prefer txt)" = "$marker" ]; then echo "ok   clipboard text equals the marker again"; else
