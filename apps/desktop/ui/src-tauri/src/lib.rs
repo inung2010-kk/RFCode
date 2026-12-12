@@ -138,6 +138,38 @@ fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync + 
         rf_preferences_update
     ]
 }
+/// Title of the standard Edit menu (BUG-G51-2).
+pub const EDIT_MENU_TITLE: &str = "Edit";
+
+/// The native menu bar: RF Code, Edit, View. BUG-G51-2: without an Edit menu that carries the
+/// standard AppKit actions (undo:, redo:, cut:, copy:, paste:, selectAll:), WKWebView never receives
+/// them, so ⌘A in the composer did not select all. The Edit items are Tauri predefined items: AppKit
+/// sends their actions down the responder chain to the focused web view; no IPC command and no JS.
+pub fn app_menu<R: tauri::Runtime, M: Manager<R>>(app: &M) -> tauri::Result<tauri::menu::Menu<R>> {
+    use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
+    let stop = MenuItem::with_id(app, "rf-stop", "Stop", true, Some("CmdOrCtrl+."))?;
+    let disconnect = MenuItem::with_id(app, "rf-disconnect", "Disconnect", true, None::<&str>)?;
+    let recover = MenuItem::with_id(app, "rf-recover", RECOVERY_ITEM_TITLE, true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "rf-quit", "Quit RF Code", true, Some("CmdOrCtrl+Q"))?;
+    let actions = Submenu::with_items(app, "RF Code", true, &[&stop, &disconnect, &quit])?;
+    let edit = Submenu::with_items(
+        app,
+        EDIT_MENU_TITLE,
+        true,
+        &[
+            &PredefinedMenuItem::undo(app, None)?,
+            &PredefinedMenuItem::redo(app, None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::cut(app, None)?,
+            &PredefinedMenuItem::copy(app, None)?,
+            &PredefinedMenuItem::paste(app, None)?,
+            &PredefinedMenuItem::select_all(app, None)?,
+        ],
+    )?;
+    let view = Submenu::with_items(app, RECOVERY_MENU_TITLE, true, &[&recover])?;
+    Menu::with_items(app, &[&actions, &edit, &view])
+}
+
 pub fn run(context: tauri::Context<tauri::Wry>) {
     let builder = tauri::Builder::default()
         .invoke_handler(handler())
@@ -164,13 +196,7 @@ pub fn run(context: tauri::Context<tauri::Wry>) {
                 state.host.watch(&window, identity);
             }
             window.show()?;
-            let stop = tauri::menu::MenuItem::with_id(app, "rf-stop", "Stop", true, Some("CmdOrCtrl+."))?;
-            let disconnect = tauri::menu::MenuItem::with_id(app, "rf-disconnect", "Disconnect", true, None::<&str>)?;
-            let recover = tauri::menu::MenuItem::with_id(app, "rf-recover", RECOVERY_ITEM_TITLE, true, None::<&str>)?;
-            let quit = tauri::menu::MenuItem::with_id(app, "rf-quit", "Quit RF Code", true, Some("CmdOrCtrl+Q"))?;
-            let actions = tauri::menu::Submenu::with_items(app, "RF Code", true, &[&stop, &disconnect, &quit])?;
-            let view = tauri::menu::Submenu::with_items(app, RECOVERY_MENU_TITLE, true, &[&recover])?;
-            app.set_menu(tauri::menu::Menu::with_items(app, &[&actions, &view])?)?;
+            app.set_menu(app_menu(app)?)?;
             Ok(())
         })
         .on_menu_event(|app, event| {

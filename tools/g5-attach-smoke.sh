@@ -5,7 +5,9 @@
 #
 # Usage: tools/g5-attach-smoke.sh <RFCode.app> [timeout-seconds]
 #   The bundle must be Contents/MacOS/rf-code-tauri + Contents/Helpers/rf-engine with a test
-#   identifier whose Application Support folder is empty (a fresh run shows the no-folder screen).
+#   identifier. The app runs with HOME set to an empty temp folder, so its Application Support data
+#   starts empty (the no-folder screen) and never touches the real one (GUARD m2 L-1). WebKit may
+#   still keep its own cache under the real ~/Library for that test identifier.
 # Exit: 0 PASS, 1 FAIL (error screen, no UI, or early exit), 2 BLOCKED (no accessibility trust or
 #   no window server), 64 usage. Nothing here runs codex or codesign, reads HOME files, or uses the
 #   network. Needs a logged-in, unlocked GUI session and Accessibility permission for the caller.
@@ -56,7 +58,8 @@ if ! xcrun swiftc -O -o "$WORK/ax" "$ROOT/tools/g5-attach-smoke-ax.swift" 2>"$WO
     exit 2
 fi
 
-"$APP/Contents/MacOS/rf-code-tauri" >"$WORK/app.log" 2>&1 &
+mkdir "$WORK/home"
+HOME="$WORK/home" "$APP/Contents/MacOS/rf-code-tauri" >"$WORK/app.log" 2>&1 &
 APP_PID=$!
 disown "$APP_PID" 2>/dev/null
 echo "launched pid $APP_PID: $APP"
