@@ -32,6 +32,7 @@ export const S = {
   hideChanges: "Hide Changes Panel", // [new]
   protectedContent: "Protected content · Review natively", // [ADR §4.3]
   ipcTimeout: "RF Code did not receive a response. The action may still be in progress.", // [ADR ui_ipc_timeout]
+  attachRejected: "RF Code could not open this window. Quit RF Code and open it again.", // [new] DRAFT, PIXEL review pending (BUG-G51-1 m3): attach refused at once, not a timeout
   notExecuted: "The action did not run.", // [new] ADR r2.3 L-1 state; pairs with ipcTimeout
   retrySendsOriginal: "Send retries the original message. You can edit it once RF Code knows the result.", // [new] GUARD H-1 (PIXEL)
   // Contract v3.1 channel states. [new] PIXEL review pending (SWIFT3 g5-1 v3).

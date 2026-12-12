@@ -97,7 +97,7 @@ export function App({ client, commands }: { client: BridgeClient; commands: Comm
   if (view.channelState === "replaceRequired") return <RecoverScreen snapshot={snapshot} commands={commands} />;
   if (!snapshot) {
     return <main className="grid h-full place-content-center">
-      {phase === "unavailable" && <p role="status">{S.ipcTimeout}</p>}
+      {phase === "unavailable" && <p role="status">{view.failure === "rejected" ? S.attachRejected : S.ipcTimeout}</p>}
     </main>;
   }
   const items = snapshot.items ?? [];

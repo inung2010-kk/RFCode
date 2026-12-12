@@ -37,6 +37,12 @@ export type DisplayState = "current" | "recovering" | "stale";
 
 export interface ViewState {
   phase: "attaching" | "ready" | "unavailable";
+  /**
+   * Why phase is unavailable. rejected: the attach call was refused at once (the IPC promise rejected
+   * before the 5000 ms limit), so waiting will not help. noResponse: everything else (timeout, or a
+   * reply that carried no snapshot). Null while not unavailable. The UI never shows the error itself.
+   */
+  failure: "noResponse" | "rejected" | null;
   snapshot: Snapshot | null;
   controls: Readonly<Record<string, ControlStatus>>;
   /** Controls whose last action is unresolved, with its frozen target and body. */
@@ -76,7 +82,7 @@ function sameValue(a: unknown, b: unknown): boolean {
 
 export class BridgeClient {
   private state: ViewState = {
-    phase: "attaching", snapshot: null, controls: {}, frozen: {}, channelState: "ok", display: "current",
+    phase: "attaching", failure: null, snapshot: null, controls: {}, frozen: {}, channelState: "ok", display: "current",
   };
   private listeners = new Set<() => void>();
   /** The current attach generation; attachGeneration always equals it (contract v3.1 line 38). */
@@ -134,7 +140,7 @@ export class BridgeClient {
     const call = ++this.attachCall;
     this.early = [];
     this.earlyOverflow = false;
-    this.set({ ...this.state, phase: this.state.snapshot ? this.state.phase : "attaching" });
+    this.set({ ...this.state, phase: this.state.snapshot ? this.state.phase : "attaching", failure: null });
     void callWithTimeout(this.clock, () => this.transport.attach({ protocolVersion: 1 }, message => {
       if (call === this.attachCall) this.onMessage(message);
     })).then(result => {
@@ -146,7 +152,7 @@ export class BridgeClient {
         // The channel of a failed attach is never used: its later messages are ignored.
         this.attachCall++;
         this.early = [];
-        this.controlFailed(reply);
+        this.controlFailed(reply, result.kind === "error" ? "rejected" : "noResponse");
         return;
       }
       if (this.viewEpoch !== envelope.viewEpoch) {
@@ -225,9 +231,10 @@ export class BridgeClient {
     try { return decodeControlReply(result.value); } catch { return null; }
   }
 
-  private controlFailed(reply: ControlReply | null): void {
+  private controlFailed(reply: ControlReply | null, failure: "noResponse" | "rejected" = "noResponse"): void {
     if (reply) this.setChannelState(reply.channelState);
-    this.set({ ...this.state, phase: this.state.snapshot ? this.state.phase : "unavailable", display: "stale" });
+    if (this.state.snapshot) this.set({ ...this.state, display: "stale" });
+    else this.set({ ...this.state, phase: "unavailable", failure, display: "stale" });
   }
 
   /** replaceRequired is sticky: once Rust says so, no web call can bring the window back. */
@@ -377,7 +384,7 @@ export class BridgeClient {
         }
       }
     }
-    this.set({ ...this.state, phase: "ready", snapshot, controls, display });
+    this.set({ ...this.state, phase: "ready", failure: null, snapshot, controls, display });
   }
 
   /** ADR r2.3 L-1: "not executed" only with Rust evidence; an operation proves it was received. */

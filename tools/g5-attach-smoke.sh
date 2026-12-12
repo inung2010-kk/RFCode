@@ -25,6 +25,12 @@ STRINGS="$ROOT/apps/desktop/ui/src/strings.ts"
 READY_1="Open a folder to start."
 READY_2="Conversations are kept on this Mac only."
 ERROR_TEXT="RF Code did not receive a response. The action may still be in progress."
+# The refused-attach text (BUG-G51-1 m3) is read by key, so a PIXEL wording change needs no edit here.
+REJECT_TEXT=$(sed -n 's/^  attachRejected: "\([^"]*\)",.*/\1/p' "$STRINGS")
+if [ -z "$REJECT_TEXT" ]; then
+    echo "FAIL: attachRejected is not in strings.ts" >&2
+    exit 1
+fi
 for text in "$READY_1" "$READY_2" "$ERROR_TEXT"; do
     if ! grep -qF -- "\"$text\"" "$STRINGS"; then
         echo "FAIL: smoke text is not in strings.ts: $text" >&2
@@ -68,6 +74,10 @@ while :; do
     if [ $rc -eq 2 ]; then
         echo "BLOCKED: this process has no Accessibility permission" >&2
         exit 2
+    fi
+    if grep -qxF -- "$REJECT_TEXT" "$WORK/screen.txt"; then
+        echo "FAIL: initial attach was refused; the window shows: $REJECT_TEXT" >&2
+        exit 1
     fi
     if grep -qxF -- "$ERROR_TEXT" "$WORK/screen.txt"; then
         echo "FAIL: initial attach failed; the window shows: $ERROR_TEXT" >&2

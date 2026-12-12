@@ -44,6 +44,21 @@ describe("S0 · no folder", () => {
     expect(view.container.textContent).toBe("");
     await act(async () => { clock.advance(5000); await flush(); });
     expect(screen.getByText(S.ipcTimeout)).toBeTruthy();
+    expect(screen.queryByText(S.attachRejected)).toBeNull();
+  });
+  it("BUG-G51-1 m3: an attach refused at once shows its own text and no error details", async () => {
+    const transport = new FakeTransport();
+    const clock = new FakeClock();
+    const client = new BridgeClient(transport, clock);
+    client.attach();
+    const view = render(<App client={client} commands={new Commands(client)} />);
+    await act(async () => {
+      transport.attaches[0]!.reply.reject(new Error("invalidRequest /private/path {\"raw\":1}"));
+      await flush();
+    });
+    expect(screen.getByRole("status").textContent).toBe(S.attachRejected);
+    expect(screen.queryByText(S.ipcTimeout)).toBeNull();
+    expect(view.container.textContent).toBe(S.attachRejected);
   });
 });
 

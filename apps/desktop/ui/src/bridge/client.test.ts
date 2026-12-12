@@ -32,9 +32,53 @@ describe("attach", () => {
     clock.advance(5000);
     await flush();
     expect(client.getState().phase).toBe("unavailable");
+    expect(client.getState().failure).toBe("noResponse");
     clock.advance(60000);
     await flush();
     expect(transport.attaches).toHaveLength(1);
+  });
+  it("BUG-G51-1 m3: an attach refused at once is rejected, not a timeout, and is not retried", async () => {
+    const transport = new FakeTransport();
+    const clock = new FakeClock();
+    const client = new BridgeClient(transport, clock);
+    client.attach();
+    expect(client.getState().failure).toBeNull();
+    transport.attaches[0]!.reply.reject(new Error("invalidRequest"));
+    await flush();
+    expect(client.getState().phase).toBe("unavailable");
+    expect(client.getState().failure).toBe("rejected");
+    clock.advance(60000);
+    await flush();
+    expect(transport.attaches).toHaveLength(1);
+    // A manual retry clears the reason while it runs; its own result decides the next one.
+    expect(client.refreshDisplay()).toBe(true);
+    expect(client.getState()).toMatchObject({ phase: "attaching", failure: null });
+    clock.advance(5000);
+    await flush();
+    expect(client.getState()).toMatchObject({ phase: "unavailable", failure: "noResponse" });
+  });
+  it("BUG-G51-1 m3: a rejection at or after the limit is still a timeout", async () => {
+    const transport = new FakeTransport();
+    const clock = new FakeClock();
+    const client = new BridgeClient(transport, clock);
+    client.attach();
+    clock.advance(5000);
+    transport.attaches[0]!.reply.reject(new Error("late"));
+    await flush();
+    expect(client.getState()).toMatchObject({ phase: "unavailable", failure: "noResponse" });
+  });
+  it("BUG-G51-1 m3: a reply without a snapshot keeps the no-response reason", async () => {
+    const transport = new FakeTransport();
+    const clock = new FakeClock();
+    const client = new BridgeClient(transport, clock);
+    client.attach();
+    transport.attaches[0]!.reply.resolve({ nonsense: true });
+    await flush();
+    expect(client.getState()).toMatchObject({ phase: "unavailable", failure: "noResponse" });
+  });
+  it("BUG-G51-1 m3: a snapshot clears the failure reason", async () => {
+    const { client } = await attached();
+    expect(client.getState()).toMatchObject({ phase: "ready", failure: null });
   });
 });
 
