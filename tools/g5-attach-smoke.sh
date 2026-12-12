@@ -24,7 +24,8 @@
 # Exit: 0 PASS, 1 FAIL (error screen, no UI, early exit, or an isolation check failed), 2 BLOCKED
 #   (no accessibility trust or no window server), 64 usage or refused bundle. Nothing here runs
 #   codex or codesign or uses the network. It reads no file under HOME; it only checks whether the
-#   test-id paths above exist and deletes them. Needs a logged-in, unlocked GUI session and
+#   test-id paths above exist and deletes them. That Library is the account home's, from the user
+#   record (dscl), not the caller's $HOME (GUARD g51-3 L-1). Needs a logged-in, unlocked GUI session and
 #   Accessibility permission for the caller.
 set -u
 
@@ -87,8 +88,25 @@ for text in "$READY_1" "$READY_2" "$ERROR_TEXT" "$REJECT_TEXT"; do
     fi
 done
 
+# GUARD g51-3 L-1: "the real ~/Library" is the Library of this account's home folder as the user
+# record (Directory Services) has it, never the caller's $HOME: a caller with HOME set to a temp
+# folder would otherwise check the wrong folder and hide writes to the real one.
+ACCOUNT_HOME=$(dscl . -read "/Users/$(id -un)" NFSHomeDirectory 2>/dev/null \
+    | awk 'NR == 1 { sub(/^NFSHomeDirectory:[ ]?/, ""); if ($0 != "") print; next } { sub(/^ /, ""); print }')
+case "$ACCOUNT_HOME" in
+    /?*) ;;
+    *) echo "REFUSED: cannot read this account's home folder from the user record" >&2; exit 64 ;;
+esac
+if [ "$(printf '%s\n' "$ACCOUNT_HOME" | wc -l | tr -d ' ')" != 1 ] || [ ! -d "$ACCOUNT_HOME/Library" ]; then
+    echo "REFUSED: the account home folder from the user record has no Library folder" >&2
+    exit 64
+fi
+REAL_LIBRARY="$ACCOUNT_HOME/Library"
+echo "real ~/Library: $REAL_LIBRARY (from the user record)"
+if [ "${HOME:-}" != "$ACCOUNT_HOME" ]; then
+    echo "note: the caller's HOME is not the account home folder; it is not used for these checks"
+fi
 # The real ~/Library paths of this test id only. Exact names: no glob ever reaches rm.
-REAL_LIBRARY="$HOME/Library"
 TEST_PATHS=(
     "WebKit/$ID"
     "Caches/$ID"

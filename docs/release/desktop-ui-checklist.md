@@ -14,7 +14,8 @@ that path. When any `tauri*` crate or `@tauri-apps/*` package changes version:
 2. Run `tools/g5-attach-smoke-selftest.sh`. All checks must be `ok`.
 3. Run `tools/g5-attach-smoke.sh <bundle>`. It must print `PASS`, `rf-engine processes of this bundle
    left: 0`, `real ~/Library paths written for <id>: none` and `test-id paths left in the real
-   ~/Library: 0`, and exit 0.
+   ~/Library: 0`, and exit 0. The real `~/Library` is the account home's from the user record
+   (`real ~/Library: … (from the user record)`), not the caller's `$HOME` (GUARD g51-3 L-1).
 4. Keep the output with the release evidence.
 
 ## Test bundles (GUARD g51-2 M-1, m2 L-1)
@@ -29,6 +30,12 @@ that path. When any `tauri*` crate or `@tauri-apps/*` package changes version:
 
 ## Manual copy, cut and paste checks (GUARD g51-2 L-2)
 
-- Before any manual ⌘C, ⌘X or ⌘V check, run `tools/clipboard-guard.sh save`.
-- After the check, run `tools/clipboard-guard.sh restore`; it must say `restored`.
-- Only text is kept. Do not log or screenshot clipboard contents; use synthetic text only.
+- Before any manual ⌘C, ⌘X or ⌘V check, run `store=$(tools/clipboard-guard.sh save)`. It prints a
+  new mktemp folder (mode 0700) that holds the saved text.
+- After the check, run `tools/clipboard-guard.sh restore "$store"`; it must say `restored`, and it
+  removes the folder. It refuses any folder that `save` did not make.
+- Only text is kept: rich text or images on the clipboard are not saved or restored (known limit).
+  Do not log or screenshot clipboard contents; use synthetic text only.
+- `tools/clipboard-guard.sh -- <command>` restores the text and removes its folder also when it is
+  stopped by Ctrl-C, TERM or HUP (GUARD g51-3 M-2). Only KILL skips that.
+

@@ -81,9 +81,15 @@ check "refuses an escaped attachRejected text" 1 $? "$WORK/out" "escaped charact
 # 3. KILL path, orphaned helper, clipboard: the fake app shows no window, so the smoke times out (1).
 marker="rf-selftest-marker-$$-$RANDOM"
 printf '%s' "$marker" | pbcopy
-"$SMOKE" "$WORK/Fake.app" 2 >"$WORK/out" 2>&1
+# GUARD g51-3 L-1: run with HOME pointing at a temp folder; the smoke must still check the account's
+# own Library (getpwnam via ~user here, the user record via dscl in the smoke).
+mkdir -p "$WORK/caller-home"
+ACCOUNT_LIBRARY="$(eval "echo ~$(id -un)")/Library"
+HOME="$WORK/caller-home" "$SMOKE" "$WORK/Fake.app" 2 >"$WORK/out" 2>&1
 status=$?
 check "KILLs an app that ignores TERM" 1 "$status" "$WORK/out" \
+    "real ~/Library: $ACCOUNT_LIBRARY (from the user record)" \
+    "note: the caller's HOME is not the account home folder" \
     "cleanup: app " "did not stop on TERM; sending KILL" \
     "cleanup: rf-engine children seen: 1" "outlived the app; stopping it" \
     "cleanup: rf-engine processes of this bundle left: 0" \
@@ -94,6 +100,76 @@ left=$(ps -axo comm= | grep -cxF -- "$WORK/Fake.app/Contents/Helpers/rf-engine")
 [ "$left" = 0 ] && echo "ok   no fake rf-engine left (ps)" || { echo "FAIL fake rf-engine left: $left"; failures=$((failures + 1)); }
 if [ "$(pbpaste -Prefer txt)" = "$marker" ]; then echo "ok   clipboard text equals the marker again"; else
     echo "FAIL clipboard text was not restored"; failures=$((failures + 1)); fi
+
+# 4. GUARD g51-3 M-2/L-2: tools/clipboard-guard.sh with fake pbcopy/pbpaste (a file stands in for
+# the clipboard, so the real one is never touched here). Stopped by TERM, HUP or INT, it must put the
+# saved text back, stop its command, and leave no store folder behind.
+GUARD="$ROOT/tools/clipboard-guard.sh"
+FAKEBIN="$WORK/fakebin"
+GTMP="$WORK/guard-tmp"
+CLIP="$WORK/fake-clipboard"
+mkdir -p "$FAKEBIN" "$GTMP"
+printf '#!/bin/sh\ncat >"%s.new" && mv "%s.new" "%s"\n' "$CLIP" "$CLIP" "$CLIP" >"$FAKEBIN/pbcopy"
+printf '#!/bin/sh\ncat "%s" 2>/dev/null\n' "$CLIP" >"$FAKEBIN/pbpaste"
+chmod 755 "$FAKEBIN/pbcopy" "$FAKEBIN/pbpaste"
+# Signals back at their defaults: a background job of this script starts with INT ignored, and bash
+# cannot trap a signal that was ignored when it started.
+DEFAULT_SIGNALS='$SIG{$_} = "DEFAULT" for qw(INT TERM HUP); exec @ARGV or exit 127'
+fake_guard() { # args...
+    PATH="$FAKEBIN:$PATH" TMPDIR="$GTMP" /usr/bin/perl -e "$DEFAULT_SIGNALS" "$GUARD" "$@"
+}
+gcheck() { # name ok(0/1) detail
+    if [ "$2" = 1 ]; then echo "ok   $1"; else echo "FAIL $1: $3"; failures=$((failures + 1)); fi
+}
+for pair in TERM:15 HUP:1 INT:2; do
+    sig=${pair%%:*} num=${pair##*:}
+    original="rf-fake-original-$sig-$RANDOM"
+    printf '%s' "$original" >"$CLIP"
+    # Started directly (not through the fake_guard function) so $! is the guard itself.
+    PATH="$FAKEBIN:$PATH" TMPDIR="$GTMP" /usr/bin/perl -e "$DEFAULT_SIGNALS" "$GUARD" \
+        -- /bin/sh -c 'printf rf-fake-overwritten | pbcopy; exec sleep 30' >"$WORK/out" 2>&1 &
+    gpid=$!
+    n=0
+    until [ "$(cat "$CLIP")" = rf-fake-overwritten ] || [ $n -ge 100 ]; do sleep 0.1; n=$((n + 1)); done
+    cmd=$(pgrep -P "$gpid" | head -1)
+    kill -"$sig" "$gpid"
+    wait "$gpid"
+    status=$?
+    left=$(find "$GTMP" -mindepth 1 | wc -l | tr -d ' ')
+    alive=0
+    [ -n "$cmd" ] && kill -0 "$cmd" 2>/dev/null && { alive=1; kill -KILL "$cmd" 2>/dev/null; }
+    ok=1 why=
+    [ "$status" = $((128 + num)) ] || { ok=0 why="$why exit $status;"; }
+    [ "$(cat "$CLIP")" = "$original" ] || { ok=0 why="$why clipboard not restored;"; }
+    [ "$left" = 0 ] || { ok=0 why="$why $left file(s) left in the temp folder;"; }
+    [ -n "$cmd" ] && [ $alive = 0 ] || { ok=0 why="$why command not stopped;"; }
+    grep -qF "clipboard: restored (text matches the saved text)" "$WORK/out" || { ok=0 why="$why no restore line;"; }
+    gcheck "guard stopped by $sig: clipboard restored, command stopped, no file left (exit $status)" $ok "$why"
+    [ $ok = 1 ] || sed 's/^/     | /' "$WORK/out"
+    rm -rf "$GTMP"; mkdir -p "$GTMP"
+done
+
+# Manual save/restore: a new mktemp folder each time, removed by restore; restore takes only that folder.
+printf 'rf-fake-manual' >"$CLIP"
+store=$(fake_guard save 2>/dev/null)
+mode=$(stat -f '%Lp' "$store" 2>/dev/null)
+printf 'rf-fake-overwritten' | PATH="$FAKEBIN:$PATH" pbcopy
+fake_guard restore "$store" >"$WORK/out" 2>&1
+status=$?
+ok=1 why=
+case "$store" in "$(cd "$GTMP" && pwd -P)"/rf-clipboard-guard.??????) ;; *) ok=0 why="store folder is not a fresh mktemp folder;" ;; esac
+[ "$mode" = 700 ] || { ok=0 why="$why mode $mode;"; }
+[ "$status" = 0 ] && [ "$(cat "$CLIP")" = rf-fake-manual ] || { ok=0 why="$why not restored (exit $status);"; }
+[ ! -e "$store" ] || { ok=0 why="$why store folder left;"; }
+gcheck "manual save/restore uses a 0700 mktemp folder and removes it" $ok "$why"
+mkdir -p "$WORK/not-a-store"
+for bad in "$GTMP" "$WORK/not-a-store" "/tmp" "$GTMP/rf-clipboard-guard.absent"; do
+    fake_guard restore "$bad" >"$WORK/out" 2>&1
+    status=$?
+    ok=0
+    [ "$status" = 64 ] && { [ -e "$bad" ] || [ "$bad" = "$GTMP/rf-clipboard-guard.absent" ]; } && ok=1
+    gcheck "restore refuses a folder save did not make: $bad (exit $status)" $ok "want exit 64 and the folder kept"
+done
 
 echo "selftest failures: $failures"
 [ $failures = 0 ]
